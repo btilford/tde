@@ -1205,8 +1205,19 @@ pub struct Exports {
     /// The command line's key, `:` (decision 22): `prefix :` in Rex and tmux alike.
     /// In tmux, tmux's own prompt moves to `prefix M-:`.
     pub command: Vec<Key>,
-    /// Your actions that have a `key`, bound after `prefix <sub> x` ([`ACTIONS_TABLE`]).
+    /// Your actions that have a `key`, bound after `prefix <sub> x` ([`ACTIONS_TABLE`]):
+    /// `keys.global`, each action's `key` and its `bind:` with no scope or `global`.
     pub actions: Vec<(String, Key)>,
+    /// Your actions on a key with no prefix, in the root table (`keys.root`, a
+    /// `bind:` with scope `root`), each with the config entry that set it.
+    pub root: Vec<(String, Key, String)>,
+    /// Your actions' keys inside tde's surfaces (portal, nav, sidebar), for `tde keys`,
+    /// the key menu and `--check`; not exported.
+    pub inside: Vec<tde_core::custom_actions::binds::Bound>,
+    /// Your actions in the nav's and the sidebar's menus (`menus.nav`,
+    /// `menus.context`, `menu: [nav]`). Those surfaces draw no menu yet: the key
+    /// menu lists them, as `:run <name>` there.
+    pub menu_only: Vec<(tde_core::custom_actions::binds::Surface, String)>,
 }
 
 /// The tmux key table `prefix <sub> x` switches to: one bind per action with a
@@ -1326,6 +1337,7 @@ impl Exports {
             )
             .map_err(|e| ("keys.context_toggle", e))?
             + &export_tmux_sub(self)
+            + &export_tmux_root(&self.root)
             + note
             + &export_tmux_views(&self.views).map_err(|e| ("views.<name>.key", e))?
             + &export_tmux_jump(&self.jump).map_err(|e| ("keys.jump", e))?
@@ -1341,6 +1353,10 @@ impl Exports {
             + &export_rex_dash(prefix, &self.dash)
             + &export_rex_context(prefix, &self.context_toggle)
             + &export_rex_sub(prefix, self)
+            + &export_rex_root(
+                &self.root,
+                self.actions.is_empty() || self.sub_prefix().is_none(),
+            )
             + note
             + &export_rex_views(prefix, &self.views)
             + &export_rex_jump(prefix, &self.jump)
@@ -1810,6 +1826,131 @@ fn which_key_action() -> String {
     )
 }
 
+/// What `prefix a x` runs in tmux: the which-key again, listing your actions' keys
+/// (`tde keys --which-key --actions`), then the chosen key replayed in the
+/// [`ACTIONS_TABLE`] table, where each runs `tde run <name>` on the pane.
+fn actions_which_key_action() -> String {
+    popup_then_run(
+        |opt| {
+            format!(
+                "display-popup -B -EE -w 100% -h {WHICH_KEY_ROWS} -y S \
+                 'tde keys --which-key --actions --tmux-option {opt}'"
+            )
+        },
+        &format!("switch-client -T {ACTIONS_TABLE} ; "),
+        |value| format!("send-keys -K {value}"),
+    )
+}
+
+impl Exports {
+    /// Your actions after `prefix <sub> x`, as which-key lists them.
+    pub fn action_entries(&self) -> Vec<SubEntry> {
+        self.actions
+            .iter()
+            .map(|(name, key)| SubEntry {
+                key: *key,
+                label: format!("run {name}"),
+                live: true,
+            })
+            .collect()
+    }
+}
+
+/// The `.tmux.conf` lines for your actions' root keys: each runs `tde run <name>`
+/// on the pane it was pressed in, with no prefix.
+pub fn export_tmux_root(root: &[(String, Key, String)]) -> String {
+    if root.is_empty() {
+        return String::new();
+    }
+    let mut out = "# tde actions with no prefix (keys.root): the key no longer reaches the pane.\n"
+        .to_owned();
+    for (name, key, _) in root {
+        let _ = writeln!(
+            out,
+            "bind-key -n {} run-shell -b \"tde run {name} --target '#{{pane_id}}'\"",
+            tmux_key_arg(*key)
+        );
+    }
+    out
+}
+
+/// The `keys.lua` lines for the same keys ([`export_tmux_root`]): each names the
+/// `tde_run_<name>` action, with how to define one when `how` (no `prefix a x`
+/// line printed it already).
+pub fn export_rex_root(root: &[(String, Key, String)], how: bool) -> String {
+    if root.is_empty() {
+        return String::new();
+    }
+    let mut out = "-- tde actions with no prefix (keys.root)\n".to_owned();
+    for (name, key, _) in root {
+        let _ = writeln!(
+            out,
+            "rex.bind(\"{}\", \"{}\") -- tde run {name}",
+            to_rex(*key),
+            rex_action_name(name)
+        );
+    }
+    if how {
+        out.push_str(REX_RUN_ACTION);
+    }
+    out
+}
+
+/// Your actions' keys the multiplexer takes first, as `tde keys --check` prints
+/// them: a root key (`keys.root`) that something else binds there too, and a key
+/// inside a surface that the multiplexer's root table or prefix holds, so tde
+/// never receives it. tde's own export line for the same action is no collision.
+/// Each is `(who, line)`: `who` is the key and the entry, the same for the bind
+/// file and the live table, so a caller can list a collision once.
+pub fn action_collisions(exports: &Exports, binds: &MuxBinds, file: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let keys = exports
+        .root
+        .iter()
+        .map(|(name, key, by)| (name.as_str(), *key, by.as_str(), true))
+        .chain(
+            exports
+                .inside
+                .iter()
+                .map(|b| (b.action.as_str(), b.key, b.entry.as_str(), false)),
+        );
+    for (name, key, by, root) in keys {
+        let shown = if binds.mux == "tmux" {
+            to_tmux(key)
+        } else {
+            to_rex(key)
+        };
+        let who = format!("{shown} {by}");
+        if binds.prefix.contains(&key) {
+            out.push((
+                who.clone(),
+                format!(
+                    "{shown:<10} {by:<16} collides with the {} prefix",
+                    binds.mux
+                ),
+            ));
+        }
+        let own = |text: &str| root && text.contains(&format!("tde run {name} "));
+        let own_rex = |text: &str| root && text.contains(&format!("\"{}\"", rex_action_name(name)));
+        for r in binds.root.iter().filter(|r| r.key == key) {
+            if own(&r.text) || own_rex(&r.text) {
+                continue;
+            }
+            let at = match (&r.file, r.line) {
+                _ if binds.live => format!("{} root (live): {}", binds.mux, r.text),
+                (Some(f), n) => format!("{} ({f}:{n})", r.text),
+                (None, 0) => r.text.clone(),
+                (None, n) => format!("{} ({file}:{n})", r.text),
+            };
+            out.push((
+                who.clone(),
+                format!("{shown:<10} {by:<16} collides with {at}"),
+            ));
+        }
+    }
+    out
+}
+
 /// The skeleton the which-key's and the key menu's bind lines share: `run-shell
 /// -C` unsets this client's [`WHICH_KEY_OPTION`], runs `popup(option)` (the popup
 /// that leaves its answer in the option), then, if the popup left one, `lead` and
@@ -2257,12 +2398,12 @@ pub const SUB_KEYS: [SubKey; 6] = [
 const SUB_KEYS_LEAD: usize = 3;
 
 /// One key after the sub-prefix as which-key and `tde keys` list it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubEntry {
     /// The key after the sub-prefix.
     pub key: Key,
     /// What it does.
-    pub label: &'static str,
+    pub label: String,
     /// Whether the export binds it: a key that is not live is listed muted and
     /// does nothing.
     pub live: bool,
@@ -2352,7 +2493,7 @@ impl Exports {
         }
         let own = |s: &SubKey| SubEntry {
             key: Key::Char(s.key),
-            label: s.label,
+            label: s.label.to_owned(),
             live: self.sub_key_live(s.kind),
         };
         let (lead, tail) = SUB_KEYS.split_at(SUB_KEYS_LEAD);
@@ -2367,7 +2508,7 @@ impl Exports {
                     .into_iter()
                     .map(|(key, label)| SubEntry {
                         key,
-                        label,
+                        label: label.to_owned(),
                         live: true,
                     }),
             )
@@ -2496,8 +2637,16 @@ pub fn export_tmux_sub(exports: &Exports) -> String {
     };
     let mut out = sub_header(exports, sub, "#");
     for s in &SUB_KEYS {
+        // `x` shows which-key again, over your actions' keys, when it can replay
+        // every one of them; else it opens their table as it is.
+        let which = (s.kind == SubKind::Actions
+            && exports
+                .actions
+                .iter()
+                .all(|(_, k)| which_key_replay(*k).is_some()))
+        .then(actions_which_key_action);
         if exports.sub_key_live(s.kind)
-            && let Some(action) = tmux_sub_action(s.kind)
+            && let Some(action) = which.or_else(|| tmux_sub_action(s.kind))
         {
             let _ = writeln!(
                 out,
@@ -2896,6 +3045,9 @@ mod prefix_tests {
             context_toggle: keys("a c"),
             command: vec![Key::Char(':')],
             actions: Vec::new(),
+            root: Vec::new(),
+            inside: Vec::new(),
+            menu_only: Vec::new(),
         }
     }
 
@@ -3101,6 +3253,9 @@ mod followup_tests {
             context_toggle: keys("a c"),
             command: vec![Key::Char(':')],
             actions: Vec::new(),
+            root: Vec::new(),
+            inside: Vec::new(),
+            menu_only: Vec::new(),
         }
     }
 
@@ -3526,7 +3681,7 @@ mod jump_tests {
             let sub = e.sub_prefix().expect("sub-prefix");
             let entries = e.sub_entries();
             for key in &bound {
-                let mut w = WhichKey::new(sub, entries.clone());
+                let mut w = WhichKey::new(sub.to_string(), entries.clone());
                 assert_eq!(w.key(*key), Outcome::Chosen(*key), "{key} in {entries:?}");
                 assert!(which_key_replay(*key).is_some(), "{key}");
             }
@@ -3753,6 +3908,9 @@ mod jump_tests {
             context_toggle: parse_keys("a c").expect("keys"),
             command: Vec::new(),
             actions: Vec::new(),
+            root: Vec::new(),
+            inside: Vec::new(),
+            menu_only: Vec::new(),
         };
         let by = |mux: &str| -> Vec<String> {
             e.prefix_keys(mux, &parse_keys("C-b").expect("prefix"))
@@ -3817,9 +3975,29 @@ mod jump_tests {
                 .any(|s| s.key == Key::Char('x') && s.live && s.label == "actions")
         );
         let t = export_tmux_sub(&e);
+        // `x` shows which-key over the actions' keys, then replays the key in
+        // their table.
+        let x = t
+            .lines()
+            .find(|l| l.starts_with("bind-key -T tde-nav x "))
+            .expect("x bound");
         assert!(
-            t.contains("bind-key -T tde-nav x switch-client -T tde-actions\n"),
-            "{t}"
+            x.contains("'tde keys --which-key --actions --tmux-option @tde-key-#{client_pid}'"),
+            "{x}"
+        );
+        assert!(
+            x.contains("switch-client -T tde-actions ; run-shell -C"),
+            "{x}"
+        );
+        assert_eq!(
+            e.action_entries()
+                .iter()
+                .map(|s| (s.key.to_string(), s.label.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("g".to_owned(), "run lazygit"),
+                ("r".to_owned(), "run pr-review")
+            ]
         );
         assert!(
             t.contains(
@@ -3834,5 +4012,95 @@ mod jump_tests {
         );
         assert!(r.contains(REX_RUN_ACTION), "{r}");
         assert!(REX_RUN_ACTION.lines().all(|l| l.starts_with("-- ")));
+    }
+
+    #[test]
+    fn an_action_key_tmux_cannot_replay_opens_its_table_without_which_key() {
+        let e = Exports {
+            nav_toggle: parse_keys("a n").expect("keys"),
+            actions: vec![("odd".to_owned(), Key::Other)],
+            ..Exports::default()
+        };
+        let t = export_tmux_sub(&e);
+        assert!(
+            t.contains("bind-key -T tde-nav x switch-client -T tde-actions\n"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn root_keys_bind_with_no_prefix_in_tmux_and_rex() {
+        let root = vec![(
+            "lazygit".to_owned(),
+            Key::Alt('g'),
+            "keys.root.M-g".to_owned(),
+        )];
+        let t = export_tmux_root(&root);
+        assert!(
+            t.contains("bind-key -n M-g run-shell -b \"tde run lazygit --target '#{pane_id}'\"\n"),
+            "{t}"
+        );
+        let r = export_rex_root(&root, true);
+        assert!(
+            r.contains("rex.bind(\"alt+g\", \"tde_run_lazygit\") -- tde run lazygit"),
+            "{r}"
+        );
+        assert!(r.contains(REX_RUN_ACTION));
+        assert!(!export_rex_root(&root, false).contains(REX_RUN_ACTION));
+        assert!(export_tmux_root(&[]).is_empty());
+        // The whole export carries them.
+        let e = Exports {
+            root,
+            ..Exports::default()
+        };
+        assert!(e.tmux_text("").expect("text").contains("bind-key -n M-g"));
+        assert!(e.rex_text(&[Key::Ctrl('b')], "").contains("\"alt+g\""));
+    }
+
+    #[test]
+    fn check_reports_action_keys_the_multiplexer_takes_first() {
+        let binds = parse_tmux(
+            "bind -n M-g display-popup lazygit\n\
+             bind -n M-r run-shell -b \"tde run review --target '#{pane_id}'\"\n\
+             bind -n G new-window\n",
+        );
+        let bound =
+            |scope, key, action: &str, entry: &str| tde_core::custom_actions::binds::Bound {
+                scope,
+                key,
+                action: action.to_owned(),
+                take: true,
+                entry: entry.to_owned(),
+            };
+        use tde_core::custom_actions::binds::Scope;
+        let e = Exports {
+            root: vec![
+                (
+                    "lazygit".to_owned(),
+                    Key::Alt('g'),
+                    "keys.root.M-g".to_owned(),
+                ),
+                (
+                    "review".to_owned(),
+                    Key::Alt('r'),
+                    "keys.root.M-r".to_owned(),
+                ),
+            ],
+            inside: vec![bound(Scope::Nav, Key::Char('G'), "lazygit", "keys.nav.G")],
+            ..Exports::default()
+        };
+        let got: Vec<String> = action_collisions(&e, &binds, "tmux.conf")
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got[0].starts_with("M-g        keys.root.M-g    collides with bind -n M-g display-popup lazygit (tmux.conf:1)"),
+            "{got:?}"
+        );
+        assert!(
+            got[1].contains("keys.nav.G") && got[1].contains("new-window"),
+            "{got:?}"
+        );
     }
 }

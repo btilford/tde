@@ -10516,8 +10516,11 @@ fn an_action_key_is_bound_after_prefix_a_x() {
     ]);
     assert!(o.status.success(), "{}", stderr(&o));
     let out = stdout(&o);
+    // `x` opens the which-key over the actions' keys, then their table.
     assert!(
-        out.contains("bind-key -T tde-nav x switch-client -T tde-actions\n"),
+        out.lines().any(|l| l.starts_with("bind-key -T tde-nav x ")
+            && l.contains("tde keys --which-key --actions")
+            && l.contains("switch-client -T tde-actions")),
         "{out}"
     );
     assert!(
@@ -10525,5 +10528,113 @@ fn an_action_key_is_bound_after_prefix_a_x() {
             "bind-key -T tde-actions g run-shell -b \"tde run lazygit --target '#{pane_id}'\"\n"
         ),
         "{out}"
+    );
+}
+
+#[test]
+fn action_keys_in_every_scope_are_exported_listed_and_checked() {
+    let dir = scratch("action-keys-scopes");
+    fs::write(
+        dir.join("tmux.conf"),
+        "# fixture\nbind-key -n M-g display-popup lazygit\n",
+    )
+    .expect("write");
+    let p = dir.join("config.yaml");
+    fs::write(
+        &p,
+        "keys:\n  tmux: tmux.conf\n  global: {r: review}\n  root: {M-g: lazygit}\n  nav: {G: lazygit}\n\
+         actions:\n  - name: lazygit\n    run: lazygit\n    bind: [{key: M-l, scope: context}]\n  \
+         - name: review\n    run: tuicr\n    menu: [nav]\n",
+    )
+    .expect("write");
+    let o = tde_with(&p, &["keys", "export", "tmux"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains(
+            "bind-key -T tde-actions r run-shell -b \"tde run review --target '#{pane_id}'\"\n"
+        ),
+        "keys.global is after prefix a x: {out}"
+    );
+    assert!(
+        out.contains("bind-key -n M-g run-shell -b \"tde run lazygit --target '#{pane_id}'\"\n"),
+        "keys.root has no prefix: {out}"
+    );
+    assert!(out.contains("tde keys --which-key --actions"), "{out}");
+    let o = tde_with(&p, &["keys", "export", "rex"]);
+    let out = stdout(&o);
+    assert!(
+        out.contains("rex.bind(\"alt+g\", \"tde_run_lazygit\")"),
+        "{out}"
+    );
+    assert!(out.contains(">a>x>r\", \"tde_run_review\")"), "{out}");
+
+    let o = tde_with(&p, &["keys"]);
+    let out = stdout(&o);
+    assert!(
+        out.contains("a x r") && out.contains("tde run review"),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("lazygit") && l.contains("M-g") && l.contains("no prefix")),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("lazygit") && l.contains("the nav (keys.nav.G)")),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("review") && l.contains("menus.nav")),
+        "{out}"
+    );
+
+    let o = tde_with(&p, &["keys", "--check"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    let out = stdout(&o);
+    assert!(
+        out.lines().any(|l| l.contains("M-g")
+            && l.contains("keys.root.M-g")
+            && l.contains("display-popup lazygit (")
+            && l.contains("tmux.conf:2)")),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_bind_on_a_tde_key_is_refused_unless_it_overrides() {
+    let dir = scratch("action-bind-override");
+    let p = dir.join("config.yaml");
+    let write = |extra: &str| {
+        fs::write(
+            &p,
+            format!(
+                "actions:\n  - name: lazygit\n    run: lazygit\n    bind: [{{key: x, scope: nav{extra}}}]\n"
+            ),
+        )
+        .expect("write");
+    };
+    write("");
+    let o = tde_with(&p, &["keys", "export", "tmux"]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(
+        err.contains("actions[lazygit].bind[0]: x is the nav's nav:close")
+            && err.contains("override: true"),
+        "{err}"
+    );
+    write(", override: true");
+    let o = tde_with(&p, &["keys", "export", "tmux"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    // An unknown name names its line and column.
+    fs::write(&p, "keys:\n  global:\n    g: nosuch\n").expect("write");
+    let o = tde_with(&p, &["keys"]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(
+        err.contains("config.yaml:3:8: keys.global.g: no action named \"nosuch\""),
+        "{err}"
     );
 }

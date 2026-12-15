@@ -249,6 +249,55 @@ pub fn tde_entries(keymap: &Keymap, nav: &NavKeys, exports: Option<&Exports>) ->
             });
         }
     }
+    if let Some(e) = exports {
+        use tde_core::custom_actions::binds::{Scope, Surface};
+        for (name, key, by) in &e.root {
+            let keys = key.to_string();
+            out.push(Entry {
+                source: Source::Tde,
+                copy: format!("{keys}  tde run {name}"),
+                note: format!("{keys}: tde run {name} on the pane, with no prefix ({by})"),
+                keys,
+                what: format!("run {name}"),
+                detail: format!("tde run {name}, no prefix"),
+                run: Run::None,
+            });
+        }
+        for b in &e.inside {
+            let surface = match b.scope {
+                Scope::Portal => "the portal",
+                Scope::Nav => "the nav",
+                _ => "the context sidebar",
+            };
+            let keys = b.key.to_string();
+            out.push(Entry {
+                source: Source::Tde,
+                copy: format!("{keys}  {}", b.action),
+                note: format!("{keys}: run {} (in {surface})", b.action),
+                keys,
+                what: format!("run {}", b.action),
+                detail: format!("{} · {}", b.action, b.entry),
+                run: Run::None,
+            });
+        }
+        for (surface, name) in &e.menu_only {
+            let where_ = if *surface == Surface::Nav {
+                "the nav"
+            } else {
+                "the context sidebar"
+            };
+            let keys = format!(":run {name}");
+            out.push(Entry {
+                source: Source::Tde,
+                copy: keys.clone(),
+                note: format!("{keys}: in {where_}'s menu (menus.{})", surface.name()),
+                keys,
+                what: format!("run {name}"),
+                detail: format!("menus.{}", surface.name()),
+                run: Run::None,
+            });
+        }
+    }
     let menu = crate::portal::MENU.iter().map(|(k, a, _)| (*k, *a));
     for a in Action::ALL {
         let mut keys = crate::portal::action_keys(
