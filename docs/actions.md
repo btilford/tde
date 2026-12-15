@@ -22,7 +22,7 @@ actions:
 | Field | What it is |
 | --- | --- |
 | `name` | Letters, digits, `-` and `_`. What `:run` and `tde run` take. Unique across the config and its drop-ins, also with `-` read as `_` (Rex names its action `tde_run_<name>` with `_` for `-`, so `lazy-git` and `lazy_git` would collide). |
-| `run` | The command line, with variables in braces (below). |
+| `run` | The command line: a simple one with variables in braces, or any shell that reads them as `"$TDE_FILE"` (below). |
 | `when` | Where it applies. Every part set must hold; with none set it applies everywhere. |
 | `open` | `popup` (the default) or `split`. |
 | `key` | One key after `prefix a x`. Two actions may not share one. In the portal's actions menu, a key the menu reads itself (`q`, `j`, `k`, or a built-in item's letter) gives the action a digit there instead. |
@@ -33,14 +33,14 @@ whole; a new name is added ([drop-ins](config.md#drop-ins-and-merge-rules)).
 
 ## Variables
 
-| Variable | Its value |
-| --- | --- |
-| `{worktree}` | The top of the git checkout the row's directory is in |
-| `{repo}` | `owner/name` from the checkout's `origin` |
-| `{branch}` | The branch checked out there |
-| `{mr}` | The number of the branch's change request, as git-spice knows it |
-| `{file}`, `{plan}` | Only what `--set` gives |
-| `{host}` | The row's host |
+| Variable | In the environment | Its value |
+| --- | --- | --- |
+| `{worktree}` | `TDE_WORKTREE` | The top of the git checkout the row's directory is in |
+| `{repo}` | `TDE_REPO` | `owner/name` from the checkout's `origin` |
+| `{branch}` | `TDE_BRANCH` | The branch checked out there |
+| `{mr}` | `TDE_MR` | The number of the branch's change request, as git-spice knows it |
+| `{file}`, `{plan}` | `TDE_FILE`, `TDE_PLAN` | Only what `--set` gives |
+| `{host}` | `TDE_HOST` | The row's host |
 
 **A variable with no value hides the action.** It is never run with an empty one:
 the actions menu leaves it out, and `:run` and `tde run` say which variable is
@@ -55,35 +55,57 @@ Where the values come from today:
   for them yet, so an action that needs one is hidden in the menus.
 - `--set worktree=…` is also the directory the action runs in.
 
-**Every value is quoted.** Each one goes in single-quoted, and the line runs as
-`sh -c '<line>'`, whatever your login shell is. A branch named `x; rm -rf ~` or a
-file named `$(reboot)` is one word to the command. For that to hold, a variable may
-only stand bare: one inside quotes or a here-document is refused when the config
-loads, with its line and column. So is one in a `#` comment: the shell would not
-read it, and a newline in its value would end the comment and run what follows.
-A `run` with a control character other than tab and newline, or a non-ASCII space,
-is refused too: `sh` would split its words differently from the check.
-`{{` and `}}` are literal braces; `${HOME}` is the shell's own (and a nested context, below).
+**Two ways to write `run`.** tde never reads your template as shell. It puts every
+variable the action uses in the environment, then appends your template as written.
+The line `sh -c` runs, whatever your login shell is, starts with a prefix tde writes:
 
-**No variable after a nested context.** Once a `run` has a `$(`, `${`, backtick,
-`$[`, `((` (`$((` included), `<(` or `>(` outside a comment, no variable may follow
-it anywhere in the line, even after it closes. The shell reads those by rules of its
-own: quotes nest inside them, and arithmetic expands a value again, so a quoted value
-could still run there. A variable before one is fine. To use a value inside one,
-assign it first and use the shell variable:
-
-```yaml
-run: f={file}; echo "$(wc -l < "$f")"
+```sh
+TDE_WORKTREE='/path/to/api'; TDE_FILE='src/main.rs'; export TDE_WORKTREE TDE_FILE;
+nvim "$TDE_FILE"
 ```
 
-`f={file}` is one assignment whatever the value holds, and `"$f"` is never read as
-code.
+Each value is single-quoted there, so a branch named `x; rm -rf ~` or a file named
+`$(reboot)` is only data. `tde run <name> --print` shows the whole line.
 
-**Quoting holds for one shell only.** A command that reads its argument as shell
-again undoes it: `eval {file}`, `sh -c {file}`, `bash -c {branch}`, `ssh my-host
-{file}` (ssh joins its arguments into a line the far shell reads), `tmux
-run-shell {file}`, `xargs sh -c`. The value then runs as code there. Pass a value
-to such a command as data (`sh -c 'nvim "$1"' sh {file}`), or not at all.
+1. **A simple command line may use `{file}`.** `lazygit -p {worktree}`,
+   `tuicr {mr} --branch={branch}`. Each placeholder is replaced by its
+   single-quoted value. Every other character in such a template must be a letter,
+   a digit, a space, a tab, a newline or one of `- _ . / : = , @ % + ; & | < >`,
+   and `<<` is not allowed. Anything else (a quote, `$`, `\`, a backtick, `[ ]`,
+   `( )`, `{ }`, `#`, `~`, `!`, `*`, `?`, `^`, a non-ASCII or control character)
+   is shell syntax. The shell would read a value placed beside it by rules of its
+   own, so a template with both is refused when the config loads, with its line and
+   column.
+2. **Anything with shell syntax uses `"$TDE_FILE"`.** A template with no `{…}`
+   placeholder may be any shell. It reads its values from the environment:
+
+   ```yaml
+   - name: lines
+     run: echo "$(wc -l < "$TDE_FILE")"
+   - name: where
+     run: |
+       cat <<EOF
+       on branch $TDE_BRANCH
+       EOF
+   ```
+
+   **Always double-quote** `"$TDE_FILE"`. Unquoted, the shell splits the value on
+   blanks and expands `*` in it.
+
+`{{` and `}}` are literal braces, and `${HOME}` is the shell's own. They count as
+shell syntax next to a placeholder.
+
+**A variable is needed when the template names it,** as `{file}` or as `TDE_FILE`
+anywhere in its text. tde does not parse the shell to check: a `TDE_FILE` in a
+comment still counts, and still hides the action when `{file}` has no value.
+
+**Some commands run their argument as code.** Neither form helps then. `eval`,
+`sh -c`, `bash -c`, `ssh my-host …` (ssh joins its arguments into a line the far
+shell reads), `tmux run-shell`, `xargs sh -c`, and `let`. Bash also evaluates
+arithmetic, and `$(…)` inside it, in `[[ $TDE_FILE -eq 1 ]]`, `(( … ))`, an array
+subscript `a[$TDE_FILE]`, and in commands that take a variable name
+(`printf -v "$TDE_FILE"`, `read`, `declare`, `unset`, `test -v`). Pass a value to
+such a command as data (`sh -c 'nvim "$1"' sh "$TDE_FILE"`), or not at all.
 
 **Actions need a POSIX shell.** They run through `sh -c`. On macOS and Linux that is
 always there; Windows is not supported yet.
@@ -128,7 +150,7 @@ tde run lazygit                           # run it on the pane you are in
 tde run review --target web               # on a session or agent, by name
 tde run review --target %3                # on a tmux pane
 tde run notes --set file=src/main.rs      # give a variable a value
-tde run review --print                    # the line it would run, quoted, and nothing else
+tde run review --print                    # the line it would run, values included, and nothing else
 tde run lazygit --here                    # in this terminal, whatever open says
 tde run --fake --target web               # the built-in sample data and a recording multiplexer
 ```

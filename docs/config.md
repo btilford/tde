@@ -1014,8 +1014,8 @@ mcp:
 ## Actions
 
 `actions:` declares your own tools, opened on the row you picked or the pane you
-are in: a `name`, the command to `run` with `{worktree}`, `{repo}`, `{branch}`,
-`{file}`, `{mr}`, `{plan}` and `{host}` put in quoted, `when` it applies, where it
+are in: a `name`, the command to `run` (it reads `"$TDE_WORKTREE"`, `"$TDE_BRANCH"`,
+`"$TDE_FILE"` …, or a simple one writes `{worktree}`), `when` it applies, where it
 `open`s, and a `key` after `prefix a x`. A variable with no value hides the action.
 See [actions.md](actions.md).
 

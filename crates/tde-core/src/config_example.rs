@@ -381,13 +381,15 @@ const EXAMPLES: &[(&str, &str)] = &[
         "actions",
         "actions:
   - name: lazygit
-    run: lazygit -p {worktree}     # values are put in quoted: never quote a variable
+    run: lazygit -p {worktree}     # {var}: a simple line only; values go in quoted
     when: {in: repo}               # in, remote, files, kind, state
     key: g                         # prefix a x g, for tde keys export
   - name: review
     run: tuicr {mr}                # no change request: hidden, never run empty
     when: {remote: [github, gitlab]}
-    open: split                    # popup (the default) or split",
+    open: split                    # popup (the default) or split
+  - name: lines
+    run: wc -l \"$TDE_FILE\"         # shell syntax: read \"$TDE_…\", never {file}",
     ),
     (
         "keys.normal",

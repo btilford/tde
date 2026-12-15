@@ -6,24 +6,27 @@
 //! where it `open`s (a popup or a split), an optional `key` after `prefix a x`, and
 //! the events it is suggested on (`on`, `auto`).
 //!
-//! The rules that keep a template safe:
+//! The rules that keep a template safe ([`RunTemplate`]):
 //!
-//! - `run` names variables as `{worktree}`, `{repo}`, `{branch}`, `{file}`, `{mr}`,
-//!   `{plan}` and `{host}` ([`Var`]). `{{` and `}}` are literal braces, and a `{`
-//!   after `$` is the shell's own (`${HOME}`).
-//! - Every value is single-quoted when it is put in ([`shell_quote`]), and the line
-//!   is run by `sh -c` as one argument, never by the user's shell (which may be
-//!   fish). A variable may therefore only stand where a quoted word means the value
-//!   and nothing else: bare, outside quotes, here-documents and `#` comments (a
-//!   newline in a value would end the comment and run what follows), and before
-//!   any `$(`, `${`, backtick, `$[`, `((`, `<(` or `>(`. Those open contexts the
-//!   shell reads by rules of their own (quotes nest in them; arithmetic expands a
-//!   value again), so this check does not follow them: a value used there is
-//!   assigned first (`f={file}; echo "$(wc -l < "$f")"`). A template that puts
-//!   one anywhere else is refused when the config loads, with its line and column
-//!   ([`RunTemplate::parse`]).
-//! - A variable with no value hides the action: it is never run with an empty one
-//!   ([`ActionDef::prepare`]).
+//! - Every variable the template uses reaches the command as an environment
+//!   variable: `{file}` as `TDE_FILE`, `{worktree}` as `TDE_WORKTREE` ([`Var::env`]).
+//!   tde writes the line `sh -c` runs as `TDE_FILE='…'; export TDE_FILE;`, a
+//!   newline, then the template. That prefix is tde's alone: the names are its own
+//!   and every value is single-quoted ([`shell_quote`]). A template with shell
+//!   syntax reads the value as `"$TDE_FILE"`, which the shell never reads as code.
+//! - `{file}` and the other placeholders are for simple command lines only. In a
+//!   template with one, every other character must be a letter, a digit, a blank
+//!   or one of `- _ . / : = , @ % + ; & | < >`, and `<<` is refused: no quote, `$`,
+//!   backslash, bracket, brace or `#` that would make the shell read a value
+//!   placed there as anything but one word. A placeholder is replaced by its
+//!   single-quoted value. Any other template is refused when the config loads,
+//!   with its line and column, and told to use `"$TDE_…"` instead.
+//! - A variable is needed when the template names it as `{file}` or mentions
+//!   `TDE_FILE`. One with no value hides the action: it is never run with an empty
+//!   one ([`ActionDef::prepare`]).
+//!
+//! tde does not read the shell's grammar: the line `sh -c` runs is the prefix plus
+//! the template, as written.
 //!
 //! What a surface knows of its row is a [`Context`]; what git knows of the row's
 //! directory comes from a [`Facts`], which the adapters implement by running git,
@@ -91,6 +94,11 @@ impl Var {
         }
     }
 
+    /// The environment variable the action's command reads it from: `TDE_FILE`.
+    pub fn env(self) -> String {
+        format!("TDE_{}", self.name().to_ascii_uppercase())
+    }
+
     /// The variable named `name`.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|v| v.name() == name)
@@ -117,15 +125,14 @@ enum Part {
 pub struct RunTemplate {
     text: String,
     parts: Vec<Part>,
+    /// Every variable it needs: a placeholder, or its `TDE_` name in the text.
+    vars: BTreeSet<Var>,
 }
 
-/// Where a template's scan is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Quote {
-    None,
-    Single,
-    Double,
-    Backtick,
+/// Whether `c` may stand beside a placeholder: no character the shell reads as
+/// quoting, expansion, a glob, a comment or a grouping.
+fn plain(c: char) -> bool {
+    c.is_ascii_alphanumeric() || " \t\n-_./:=,@%+;&|<>".contains(c)
 }
 
 impl RunTemplate {
@@ -134,169 +141,85 @@ impl RunTemplate {
         if text.trim().is_empty() {
             return Err("run is empty".to_owned());
         }
-        // sh's blanks are space, tab and newline only. Any other control character
-        // or Unicode space would read as a word break here and not to sh (or the
-        // other way round), and so move where a comment or a quote starts.
-        if let Some(c) = text.chars().find(|&c| {
-            (c.is_control() && c != '\t' && c != '\n') || (!c.is_ascii() && c.is_whitespace())
-        }) {
-            return Err(format!(
-                "run has the character {c:?}: use spaces, tabs and newlines only"
-            ));
-        }
         let chars: Vec<char> = text.chars().collect();
         let mut parts = Vec::new();
         let mut lit = String::new();
-        let mut quote = Quote::None;
-        let mut heredoc = false;
-        // In a `#` comment, to the end of its line: the shell reads nothing there,
-        // and a newline in a value would end the comment and run what follows.
-        let mut comment = false;
-        // Whether the next character starts a word: only there does `#` start a
-        // comment (`a#b` is one word, `$#` a parameter).
-        let mut word_start = true;
-        // The first opener of a context the shell reads on its own terms (`$(`,
-        // `${`, a backtick, `$[`, `((`, `<(`, `>(`), outside a comment. Past one, no
-        // variable is allowed: this scan does not follow such contexts (quotes nest
-        // in them, arithmetic expands a quoted value again), so it cannot tell
-        // where one ends. A variable before it is fine: nothing opening later
-        // encloses it.
-        let mut nested: Option<&'static str> = None;
+        // The characters outside placeholders, each with its line and column, for
+        // the check a template with a placeholder gets.
+        let mut outside: Vec<(char, usize, usize)> = Vec::new();
+        let (mut line, mut col) = (1, 1);
         let mut i = 0;
         while i < chars.len() {
             let c = chars[i];
             let next = chars.get(i + 1).copied();
-            // `{{` and `}}` are literal braces wherever they are.
-            if (c == '{' || c == '}') && next == Some(c) {
+            let width = if (c == '{' || c == '}') && next == Some(c) {
+                // `{{` and `}}` are literal braces wherever they are.
                 lit.push(c);
-                word_start = false;
-                i += 2;
-                continue;
-            }
-            if c == '{'
-                && (i == 0 || chars[i - 1] != '$')
-                && let Some(len) = chars[i + 1..].iter().position(|&c| c == '}')
-            {
-                let name: String = chars[i + 1..i + 1 + len].iter().collect();
-                if !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase()) {
-                    let known = Var::from_name(&name);
-                    match known {
-                        Some(var) if comment => {
-                            return Err(format!(
-                                "{var} is in a shell comment (after #): the shell would not \
-                                 read it, and a newline in its value would end the comment"
-                            ));
-                        }
-                        // An unknown name in a comment is only words.
-                        None if comment => {}
-                        None => {
-                            return Err(format!(
-                                "unknown variable {{{name}}}: the variables are {}",
-                                Var::ALL.map(|v| v.to_string()).join(" ")
-                            ));
-                        }
-                        Some(var) => {
-                            if let Some(opener) = nested {
-                                return Err(format!(
-                                    "{var} comes after {opener}, which opens a context the \
-                                     shell reads by its own rules, where tde's quoting of \
-                                     the value may not hold: put the value in a shell \
-                                     variable first and use that, e.g. \
-                                     `f={var}; echo \"$(wc -l < \"$f\")\"`"
-                                ));
-                            }
-                            match quote {
-                                Quote::None if heredoc => {
-                                    return Err(format!(
-                                        "{var} is after a here-document (`<<`), where the \
-                                         shell would expand what is in its value"
-                                    ));
-                                }
-                                Quote::None => {}
-                                Quote::Single | Quote::Double => {
-                                    return Err(format!(
-                                        "{var} is inside quotes: write it bare, tde quotes its value"
-                                    ));
-                                }
-                                // Refused above already: a backtick is an opener.
-                                Quote::Backtick => {
-                                    return Err(format!("{var} is inside backticks"));
-                                }
-                            }
-                            if !lit.is_empty() {
-                                parts.push(Part::Lit(std::mem::take(&mut lit)));
-                            }
-                            parts.push(Part::Var(var));
-                            word_start = false;
-                            i += len + 2;
-                            continue;
-                        }
-                    }
+                outside.push((c, line, col));
+                2
+            } else if let Some(var) = placeholder(&chars, i)? {
+                if !lit.is_empty() {
+                    parts.push(Part::Lit(std::mem::take(&mut lit)));
                 }
-            }
-            if !comment && nested.is_none() {
-                nested = match (c, next) {
-                    ('$', Some('(')) => Some("`$(`"),
-                    ('$', Some('{')) => Some("`${`"),
-                    ('$', Some('[')) => Some("`$[`"),
-                    ('`', _) => Some("a backtick"),
-                    ('(', Some('(')) => Some("`((`"),
-                    ('<', Some('(')) => Some("`<(`"),
-                    ('>', Some('(')) => Some("`>(`"),
-                    _ => None,
-                };
-            }
-            lit.push(c);
-            if comment {
-                // Quotes and backslashes mean nothing here; only a newline ends it.
+                parts.push(Part::Var(var));
+                var.name().len() + 2
+            } else {
+                lit.push(c);
+                outside.push((c, line, col));
+                1
+            };
+            for &c in &chars[i..i + width] {
                 if c == '\n' {
-                    comment = false;
-                    word_start = true;
+                    (line, col) = (line + 1, 1);
+                } else {
+                    col += 1;
                 }
-                i += 1;
-                continue;
             }
-            match (quote, c) {
-                (Quote::None | Quote::Double | Quote::Backtick, '\\') => {
-                    if let Some(n) = next {
-                        lit.push(n);
-                        i += 1;
-                        // `\` then a newline joins the lines: the word goes on as
-                        // it was.
-                        if n != '\n' {
-                            word_start = false;
-                        }
-                    }
-                    i += 1;
-                    continue;
-                }
-                (Quote::None, '#') if word_start => comment = true,
-                (Quote::None, '\'') => quote = Quote::Single,
-                (Quote::None, '"') => quote = Quote::Double,
-                (Quote::None, '`') => quote = Quote::Backtick,
-                (Quote::None, '<') if next == Some('<') => heredoc = true,
-                (Quote::Single, '\'') | (Quote::Double, '"') | (Quote::Backtick, '`') => {
-                    quote = Quote::None;
-                }
-                _ => {}
-            }
-            word_start = quote == Quote::None
-                && !comment
-                && matches!(
-                    c,
-                    ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>'
-                );
-            i += 1;
-        }
-        if quote != Quote::None {
-            return Err("run has an unclosed quote or backtick".to_owned());
+            i += width;
         }
         if !lit.is_empty() {
             parts.push(Part::Lit(lit));
         }
+        let placed: BTreeSet<Var> = parts
+            .iter()
+            .filter_map(|p| match p {
+                Part::Var(v) => Some(*v),
+                Part::Lit(_) => None,
+            })
+            .collect();
+        if !placed.is_empty() {
+            let bad = outside.iter().enumerate().find(|(k, (c, ..))| {
+                !plain(*c) || (*c == '<' && outside.get(k + 1).is_some_and(|n| n.0 == '<'))
+            });
+            if let Some((_, &(c, line, col))) = bad {
+                let what = if c == '<' {
+                    "`<<`".to_owned()
+                } else if c.is_ascii_graphic() {
+                    format!("`{c}`")
+                } else {
+                    format!("{c:?}")
+                };
+                let instead = placed
+                    .iter()
+                    .map(|v| format!("\"${}\" instead of {v}", v.env()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!(
+                    "line {line} column {col} of run: {what} is shell syntax, and {{…}} \
+                     placeholders are only for simple command lines (letters, digits, \
+                     blanks and - _ . / : = , @ % + ; & | < >). Use {instead}: tde sets \
+                     it in the environment"
+                ));
+            }
+        }
+        let vars = Var::ALL
+            .into_iter()
+            .filter(|v| placed.contains(v) || text.contains(&v.env()))
+            .collect();
         Ok(Self {
             text: text.to_owned(),
             parts,
+            vars,
         })
     }
 
@@ -305,32 +228,60 @@ impl RunTemplate {
         &self.text
     }
 
-    /// The variables it names, each once, in the order [`Var::ALL`] lists them.
+    /// The variables it needs, each once, in the order [`Var::ALL`] lists them: the
+    /// placeholders it has and the `TDE_` names it mentions.
     pub fn vars(&self) -> BTreeSet<Var> {
-        self.parts
-            .iter()
-            .filter_map(|p| match p {
-                Part::Var(v) => Some(*v),
-                Part::Lit(_) => None,
-            })
-            .collect()
+        self.vars.clone()
     }
 
-    /// The command line with every variable put in, quoted. `Err` names the first
-    /// variable that has no value (or one that holds a NUL, which no argument can).
+    /// The command line `sh -c` runs: every variable it needs set and exported as
+    /// `TDE_…='value'`, a newline, then the template with each placeholder replaced
+    /// by its quoted value. `Err` names the first variable that has no value (or
+    /// one that holds a NUL, which no argument can).
     pub fn expand(&self, value: impl Fn(Var) -> Option<String>) -> Result<String, Var> {
+        let mut values = BTreeMap::new();
+        for v in &self.vars {
+            let val = value(*v).filter(|s| !s.is_empty() && !s.contains('\0'));
+            values.insert(*v, val.ok_or(*v)?);
+        }
         let mut out = String::new();
+        if !values.is_empty() {
+            for (v, val) in &values {
+                out.push_str(&format!("{}={}; ", v.env(), shell_quote(val)));
+            }
+            let names: Vec<String> = values.keys().map(|v| v.env()).collect();
+            out.push_str(&format!("export {};\n", names.join(" ")));
+        }
         for p in &self.parts {
             match p {
                 Part::Lit(l) => out.push_str(l),
-                Part::Var(v) => {
-                    let val = value(*v).filter(|s| !s.is_empty() && !s.contains('\0'));
-                    out.push_str(&shell_quote(&val.ok_or(*v)?));
-                }
+                Part::Var(v) => out.push_str(&shell_quote(&values[v])),
             }
         }
         Ok(out)
     }
+}
+
+/// The variable a placeholder at `i` names: `{name}`, lowercase letters, not after
+/// a `$` (`${HOME}` is the shell's own). `Err` for a name tde has no variable for.
+fn placeholder(chars: &[char], i: usize) -> Result<Option<Var>, String> {
+    if chars[i] != '{' || (i > 0 && chars[i - 1] == '$') {
+        return Ok(None);
+    }
+    let Some(len) = chars[i + 1..].iter().position(|&c| c == '}') else {
+        return Ok(None);
+    };
+    let name: String = chars[i + 1..i + 1 + len].iter().collect();
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase()) {
+        return Ok(None);
+    }
+    Var::from_name(&name).map(Some).ok_or_else(|| {
+        format!(
+            "unknown variable {{{name}}}: the variables are {} (write {{{{ and }}}} for a \
+             literal brace)",
+            Var::ALL.map(|v| v.to_string()).join(" ")
+        )
+    })
 }
 
 /// `value` as one POSIX `sh` word that means exactly `value`: single-quoted, with
@@ -608,10 +559,12 @@ pub struct ActionDef {
     /// run it; a drop-in with the same name replaces it.
     #[serde(deserialize_with = "action_name")]
     pub name: String,
-    /// The command, run by `sh -c` in the row's checkout (or its directory), with
-    /// `{worktree}` `{repo}` `{branch}` `{file}` `{mr}` `{plan}` `{host}` put in
-    /// quoted. Write a variable bare, never inside quotes. A variable with no value
-    /// hides the action.
+    /// The command, run by `sh -c` in the row's checkout (or its directory). Each
+    /// variable it uses is in the environment as `TDE_WORKTREE` `TDE_REPO`
+    /// `TDE_BRANCH` `TDE_FILE` `TDE_MR` `TDE_PLAN` `TDE_HOST`: read it as
+    /// `"$TDE_FILE"`. A simple command line may write `{file}` instead, put in
+    /// quoted; one with shell syntax (quotes, `$`, brackets …) may not. A variable
+    /// with no value hides the action.
     #[schemars(with = "String")]
     pub run: RunTemplate,
     /// Where it applies: `in`, `remote`, `files`, `kind`, `state`. Unset: everywhere
@@ -685,7 +638,8 @@ pub struct Prepared {
     pub name: String,
     /// The title its popup or pane shows: `tde · <name>`.
     pub title: String,
-    /// The command line, every value quoted: what `sh -c` runs.
+    /// The command line `sh -c` runs: the variables set and exported, each value
+    /// quoted, then the template.
     pub line: String,
     /// The program and its arguments: `sh -c <line>`. Never read by another shell.
     pub argv: Vec<String>,

@@ -102,8 +102,8 @@ pub struct Config {
     /// `tde observe`: `observe.sources`, sources of logs and metrics of your own,
     /// beside the ones adapters find.
     pub observe: ObserveConfig,
-    /// Your own actions: a `name`, the command to `run` with `{worktree}`, `{repo}`,
-    /// `{branch}`, `{file}`, `{mr}`, `{plan}` and `{host}` put in quoted, `when` it
+    /// Your own actions: a `name`, the command to `run` (it reads `"$TDE_WORKTREE"`,
+    /// `"$TDE_BRANCH"`, `"$TDE_FILE"` …, or a simple one writes `{worktree}`), `when` it
     /// applies, where it `open`s (`popup` or `split`), and a `key` after `prefix a x`.
     /// Run one with `:run <name>` or `tde run <name>`; the actions menu offers the
     /// ones that apply to the row.
@@ -683,7 +683,14 @@ mod tests {
         let (line, column, message) =
             parse_err("actions:\n  - name: a\n    run: echo '{branch}'\n");
         assert_eq!((line, column), (3, 10), "{message}");
-        assert!(message.contains("inside quotes"), "{message}");
+        assert!(
+            message.contains("line 1 column 6 of run: `'` is shell syntax"),
+            "{message}"
+        );
+        assert!(
+            message.contains("\"$TDE_BRANCH\" instead of {branch}"),
+            "{message}"
+        );
         let (line, _, message) = parse_err("actions:\n  - name: tde:kill\n    run: x\n");
         assert_eq!(line, 2, "{message}");
         let (line, _, message) = parse_err("actions:\n  - name: a\n    rnu: x\n");

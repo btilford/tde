@@ -32,7 +32,7 @@
           "description": "Where it opens: `popup` (the default) or `split`."
         },
         "run": {
-          "description": "The command, run by `sh -c` in the row's checkout (or its directory), with\n`{worktree}` `{repo}` `{branch}` `{file}` `{mr}` `{plan}` `{host}` put in\nquoted. Write a variable bare, never inside quotes. A variable with no value\nhides the action.",
+          "description": "The command, run by `sh -c` in the row's checkout (or its directory). Each\nvariable it uses is in the environment as `TDE_WORKTREE` `TDE_REPO`\n`TDE_BRANCH` `TDE_FILE` `TDE_MR` `TDE_PLAN` `TDE_HOST`: read it as\n`\"$TDE_FILE\"`. A simple command line may write `{file}` instead, put in\nquoted; one with shell syntax (quotes, `$`, brackets …) may not. A variable\nwith no value hides the action.",
           "type": "string"
         },
         "when": {
@@ -2547,7 +2547,7 @@
   "properties": {
     "actions": {
       "default": [],
-      "description": "Your own actions: a `name`, the command to `run` with `{worktree}`, `{repo}`,\n`{branch}`, `{file}`, `{mr}`, `{plan}` and `{host}` put in quoted, `when` it\napplies, where it `open`s (`popup` or `split`), and a `key` after `prefix a x`.\nRun one with `:run <name>` or `tde run <name>`; the actions menu offers the\nones that apply to the row.",
+      "description": "Your own actions: a `name`, the command to `run` (it reads `\"$TDE_WORKTREE\"`,\n`\"$TDE_BRANCH\"`, `\"$TDE_FILE\"` …, or a simple one writes `{worktree}`), `when` it\napplies, where it `open`s (`popup` or `split`), and a `key` after `prefix a x`.\nRun one with `:run <name>` or `tde run <name>`; the actions menu offers the\nones that apply to the row.",
       "items": {
         "$ref": "#/$defs/ActionDef"
       },

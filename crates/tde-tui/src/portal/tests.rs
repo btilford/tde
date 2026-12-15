@@ -1457,7 +1457,8 @@ fn the_actions_menu_offers_your_actions_that_apply_and_runs_one_by_its_key() {
         Outcome::Run(Request::Open(prep)) => {
             assert_eq!(prep.name, "lazygit");
             assert!(
-                prep.line.starts_with("lazygit -p '/path/to/"),
+                prep.line.starts_with("TDE_WORKTREE='/path/to/")
+                    && prep.line.contains(";\nlazygit -p '/path/to/"),
                 "{row}: {}",
                 prep.line
             );

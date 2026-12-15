@@ -10445,14 +10445,21 @@ fn tde_run_prints_every_value_quoted() {
     let config = actions_config("run-print");
     let o = run_with(&config, &["review", "--fake", "--target", "web", "--print"]);
     assert!(o.status.success(), "{}", stderr(&o));
-    assert_eq!(stdout(&o), "tuicr '12' --branch 'feat/login'\n");
+    assert_eq!(
+        stdout(&o),
+        "TDE_BRANCH='feat/login'; TDE_MR='12'; export TDE_BRANCH TDE_MR;\n\
+         tuicr '12' --branch 'feat/login'\n"
+    );
     // A hostile value stays one quoted word.
     let o = run_with(
         &config,
         &["notes", "--fake", "--set", "file=a'b; $(x) `y`", "--print"],
     );
     assert!(o.status.success(), "{}", stderr(&o));
-    assert_eq!(stdout(&o), "nvim 'a'\\''b; $(x) `y`'\n");
+    assert_eq!(
+        stdout(&o),
+        "TDE_FILE='a'\\''b; $(x) `y`'; export TDE_FILE;\nnvim 'a'\\''b; $(x) `y`'\n"
+    );
 }
 
 #[test]
@@ -10480,8 +10487,9 @@ fn tde_run_opens_through_the_multiplexer_where_open_says() {
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(
         stdout(&o),
-        "open split review in /path/to/src/web: tuicr '12' --branch 'feat/login' \
-         (sample data: nothing opened)\n"
+        "open split review in /path/to/src/web: \
+         TDE_BRANCH='feat/login'; TDE_MR='12'; export TDE_BRANCH TDE_MR;\n\
+         tuicr '12' --branch 'feat/login' (sample data: nothing opened)\n"
     );
 }
 

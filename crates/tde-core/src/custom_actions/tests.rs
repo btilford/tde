@@ -69,7 +69,11 @@ fn a_template_splits_into_text_and_variables() {
             _ => None,
         })
         .expect("all set");
-    assert_eq!(line, "lazygit -p '/path/to/api' --branch='feat/x'");
+    assert_eq!(
+        line,
+        "TDE_WORKTREE='/path/to/api'; TDE_BRANCH='feat/x'; export TDE_WORKTREE TDE_BRANCH;\n\
+         lazygit -p '/path/to/api' --branch='feat/x'"
+    );
 }
 
 #[test]
@@ -83,142 +87,139 @@ fn braces_double_to_escape_and_the_shells_own_stay() {
 }
 
 #[test]
-fn a_variable_in_quotes_backticks_or_a_heredoc_is_refused() {
-    for (t, says) in [
-        ("echo '{branch}'", "inside quotes"),
-        ("echo \"{branch}\"", "inside quotes"),
-        ("echo \"x $(y {branch})\"", "after `$(`"),
-        ("echo `echo {branch}`", "after a backtick"),
-        ("cat <<EOF\n{branch}\nEOF", "here-document"),
-        ("echo {brnach}", "unknown variable {brnach}"),
-        ("echo 'unclosed", "unclosed"),
-        ("echo hi # {file}", "shell comment"),
-        ("echo hi;#{file}", "shell comment"),
-        ("echo x # it's {file}", "shell comment"),
-        ("echo a\n  # open {file}\necho b", "shell comment"),
-        ("   ", "empty"),
-        // A blank sh does not split on: refused, so no comment can hide a quote.
-        ("a\r#'\n{file}'", "character"),
-        ("a\u{b}#'\n{file}'", "character"),
-        ("a\u{c}#'\n{file}'", "character"),
-        ("a\u{a0}#'\n{file}'", "character"),
-        ("echo {file}\u{2003}x", "character"),
-        ("echo \u{1}{file}", "character"),
-    ] {
-        let err = RunTemplate::parse(t).expect_err(t);
-        assert!(err.contains(says), "{t}: {err}");
-    }
-    // Bare is fine anywhere else, and before any nested context.
+fn a_template_without_placeholders_may_be_any_shell_and_reads_tde_names() {
+    let t = RunTemplate::parse("echo \"$(wc -l < \"$TDE_FILE\")\" # on $TDE_BRANCH").expect("ok");
+    assert_eq!(t.vars(), BTreeSet::from([Var::Branch, Var::File]));
+    let line = t
+        .expand(|v| Some(format!("v-{}", v.name())))
+        .expect("all set");
+    assert_eq!(
+        line,
+        "TDE_BRANCH='v-branch'; TDE_FILE='v-file'; export TDE_BRANCH TDE_FILE;\n\
+         echo \"$(wc -l < \"$TDE_FILE\")\" # on $TDE_BRANCH"
+    );
     for t in [
-        "f={file}; echo \"$(printf %s \"$f\")\"",
-        "echo {file} $(date) ${HOME} `id` $((1 + 1))",
-        "x=1; echo {branch} && echo 'a' {file}",
-        "echo \\\"{branch}",
-        "echo a#{file} $# ${#x}",
-        "echo a # it's {curly} words\nlazygit -p {worktree}",
-        "echo a \\\n  {file}",
-        // A `\` does not carry a comment on to the next line.
-        "echo a # x \\\necho {file}",
+        "cat <<EOF\n$TDE_FILE\nEOF",
+        "echo '{{curly}}' `id` $((1 + 1)) [[ x ]] a#b",
+        "awk '{{print $1}}' \"$TDE_FILE\"",
     ] {
         assert!(RunTemplate::parse(t).is_ok(), "{t}");
     }
 }
 
 #[test]
-fn a_variable_after_a_nested_context_opens_is_refused() {
-    // The scan keeps one flat quote state; inside these the shell nests quotes or
-    // expands a value again, so a variable after one is refused, closed or not.
-    for (t, opener) in [
-        ("echo \"$(echo \" {file} \")\"", "`$(`"),
-        ("echo \"${x:-\"{file}\"}\"", "`${`"),
-        ("echo $(( {file} ))", "`$(`"),
-        ("(( {file} ))", "`((`"),
-        ("$[ {file} ]", "`$[`"),
-        ("cat <( {file} )", "`<(`"),
-        ("tee >( {file} )", "`>(`"),
-        ("echo `true` {file}", "a backtick"),
-        ("x $(true) {file}", "`$(`"),
-        ("echo ${HOME} {file}", "`${`"),
-    ] {
+fn a_placeholder_beside_shell_syntax_is_refused_with_its_line_and_column() {
+    let bypasses = [
+        // The first gate round's.
+        "echo \"$(echo \" {file} \")\"",
+        "echo \"${x:-\"{file}\"}\"",
+        "echo $(( {file} ))",
+        "(( {file} ))",
+        "$[ {file} ]",
+        "echo hi # {file}",
+        "a\u{b}#'\n{file}'",
+        "a\u{a0}#'\n{file}'",
+        "a\r#'\n{file}'",
+        "echo {file}\u{2003}x",
+        // The second's: a backslash-newline hiding an opener, ANSI-C quotes,
+        // arithmetic subscripts and `[[`.
+        "echo \"$\\\n(echo \" {file} \")\"",
+        "echo \"$\\\n{x:-\"{file}\"}\"",
+        "(\\\n( {file} ))",
+        "cat <\\\n<EOF\n{file}\nEOF",
+        "echo $'\\' {file} $'\\'",
+        "a[{file}]=x",
+        "[[ {file} -eq 1 ]]",
+        // And the rest of what the shell reads specially.
+        "echo '{file}'",
+        "echo \"{file}\"",
+        "echo `echo {file}`",
+        "cat <<EOF\n{file}\nEOF",
+        "echo ~{file}",
+        "echo * {file}",
+        "echo {file} ?",
+        "echo {file} !x",
+        "echo {file} ^x",
+        "echo {{x}} {file}",
+        "echo \u{e9} {file}",
+        "echo \u{1}{file}",
+    ];
+    for t in bypasses {
         let err = RunTemplate::parse(t).expect_err(t);
-        assert!(err.contains(&format!("after {opener}")), "{t}: {err}");
+        assert!(err.contains("shell syntax"), "{t:?}: {err}");
         assert!(
-            err.contains("f={file}; echo"),
-            "{t}: says what to do: {err}"
+            err.contains("\"$TDE_FILE\" instead of {file}"),
+            "{t:?}: {err}"
         );
     }
-    // An opener in a comment is only words.
-    assert!(RunTemplate::parse("# uses $(x)\nnvim {file}").is_ok());
+    let err = RunTemplate::parse("nvim {file}\necho \"x\"").expect_err("quote");
+    assert!(err.starts_with("line 2 column 6 of run: `\"`"), "{err}");
+    let err = RunTemplate::parse("tuicr {mr} <<x").expect_err("heredoc");
+    assert!(err.starts_with("line 1 column 12 of run: `<<`"), "{err}");
+    assert!(err.contains("\"$TDE_MR\" instead of {mr}"), "{err}");
+    for (t, says) in [
+        ("echo {brnach}", "unknown variable {brnach}"),
+        ("   ", "empty"),
+    ] {
+        let err = RunTemplate::parse(t).expect_err(t);
+        assert!(err.contains(says), "{t}: {err}");
+    }
+    // Simple lines are fine.
+    for t in [
+        "lazygit -p {worktree}",
+        "tuicr {mr} --branch={branch}",
+        "x=1; echo {branch} && nvim {file} || true",
+        "cd {worktree}\ngit log -1 > out.txt 2>&1 | cat",
+        "printf %s {file}",
+        "echo 50% +1 @here a,b {host}",
+    ] {
+        assert!(RunTemplate::parse(t).is_ok(), "{t}");
+    }
+}
+
+/// Runs `line` with `sh -c` in `dir`: its standard output.
+#[cfg(unix)]
+fn sh(dir: &std::path::Path, line: &str) -> String {
+    let out = std::process::Command::new("sh")
+        .args(["-c", line])
+        .current_dir(dir)
+        .output()
+        .expect("sh runs");
+    assert!(out.status.success(), "{line}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 #[cfg(unix)]
 #[test]
-fn a_value_assigned_first_stays_literal_in_a_nested_context() {
-    let dir = scratch("assigned");
+fn hostile_values_stay_literal_in_both_forms() {
+    let dir = scratch("hostile");
     let p = dir.join("P");
     let p = p.to_str().expect("utf-8 path");
-    let t = RunTemplate::parse("f={file}; printf '%s\\n' \"$(printf %s \"$f\")\"").expect("ok");
-    for h in [
+    let hostile = [
         format!("$(touch {p})"),
         format!("a[$(touch {p})]"),
         format!("'; touch {p}; '"),
-        "a b".to_owned(),
-    ] {
-        let line = t.expand(|_| Some(h.clone())).expect("set");
-        let out = std::process::Command::new("sh")
-            .args(["-c", &line])
-            .current_dir(&dir)
-            .output()
-            .expect("sh runs");
-        assert!(out.status.success(), "{h:?}: {line}");
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            format!("{h}\n"),
-            "{line}"
-        );
-        assert!(!std::path::Path::new(p).exists(), "{h:?} ran: {line}");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn hostile_values_stay_one_word_for_sh() {
-    // Each payload, if it ran, would make a file in the scratch directory the shell
-    // runs in: the check that nothing ran looks there.
-    let hostile = [
-        "x; rm -rf ~",
-        "$(touch pwned)",
-        "x\ntouch pwned-newline",
-        "x # c\ntouch pwned-comment",
-        "x\n#\ntouch pwned-after",
-        "x <<EOF\ntouch pwned-heredoc\nEOF",
-        "'\ntouch pwned-quote\n'",
-        "`id`",
-        "it's",
-        "a\"b",
-        "line\nnext",
-        "--flag",
-        "*",
-        "a b",
-        "#{pane_id}",
+        format!("`touch {p}`"),
+        format!("x\ntouch {p}"),
+        "x\ny".to_owned(),
+        "it's \"a\" \\b".to_owned(),
+        "--flag".to_owned(),
+        "*".to_owned(),
+        "#{pane_id}".to_owned(),
     ];
-    let dir = scratch("hostile");
-    let t =
-        RunTemplate::parse("# a comment line first, then\nprintf '%s\\n' {branch} # and one after")
-            .expect("ok");
-    for h in hostile {
-        let line = t.expand(|_| Some(h.to_owned())).expect("set");
-        let out = std::process::Command::new("sh")
-            .args(["-c", &line])
-            .current_dir(&dir)
-            .output()
-            .expect("sh runs");
-        assert!(out.status.success(), "{h:?}: {line}");
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            format!("{h}\n"),
-            "{h:?} came back as itself: {line}"
-        );
+    for (template, heredoc) in [
+        ("printf %s \"$TDE_FILE\"", false),
+        ("printf %s \"$(printf %s \"$TDE_FILE\")\"", false),
+        ("cat <<EOF\n$TDE_FILE\nEOF", true),
+        ("printf %s {file}", false),
+    ] {
+        let t = RunTemplate::parse(template).expect(template);
+        for h in &hostile {
+            let line = t.expand(|_| Some(h.clone())).expect("set");
+            let want = if heredoc { format!("{h}\n") } else { h.clone() };
+            assert_eq!(sh(&dir, &line), want, "{h:?} came back as itself: {line}");
+            assert!(!std::path::Path::new(p).exists(), "{h:?} ran: {line}");
+        }
     }
     assert_eq!(
         std::fs::read_dir(&dir).expect("dir").count(),
@@ -262,8 +263,9 @@ fn a_missing_or_empty_variable_hides_the_action_and_never_runs_it_empty() {
         Some("36"),
     );
     let p = a.prepare(&with).expect("shown");
-    assert_eq!(p.line, "tuicr '36'");
-    assert_eq!(p.argv, ["sh", "-c", "tuicr '36'"]);
+    let line = "TDE_MR='36'; export TDE_MR;\ntuicr '36'";
+    assert_eq!(p.line, line);
+    assert_eq!(p.argv, ["sh", "-c", line]);
     assert_eq!(p.cwd.as_deref(), Some("/path/to/api"));
     // A worktree given over the checkout's is where it runs, too.
     let mut moved = with.clone();
@@ -273,6 +275,32 @@ fn a_missing_or_empty_variable_hides_the_action_and_never_runs_it_empty() {
     assert_eq!(
         a.prepare(&moved).expect("shown").cwd.as_deref(),
         Some("/path/to/other")
+    );
+}
+
+#[test]
+fn a_tde_name_in_the_template_needs_its_variable_too() {
+    let a = def("name: review\nrun: 'tuicr \"$TDE_MR\" --notes \"$(cat \"$TDE_PLAN\")\"'\n");
+    assert_eq!(a.run.vars(), BTreeSet::from([Var::Mr, Var::Plan]));
+    assert!(a.needs_change());
+    let mut cx = pane_in(
+        Some(checkout(
+            "/path/to/api",
+            "main",
+            "git@example.com:team/api.git",
+        )),
+        Some("36"),
+    );
+    assert_eq!(a.check(&cx), Err(Hidden::Missing(Var::Plan)));
+    assert_eq!(a.prepare(&cx), Err(Hidden::Missing(Var::Plan)));
+    assert!(matching(std::slice::from_ref(&a), &cx).is_empty());
+    cx.values.insert(Var::Plan, "plan.md".to_owned());
+    let p = a.prepare(&cx).expect("shown");
+    assert!(
+        p.line
+            .starts_with("TDE_MR='36'; TDE_PLAN='plan.md'; export TDE_MR TDE_PLAN;\n"),
+        "{}",
+        p.line
     );
 }
 

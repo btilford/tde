@@ -3,9 +3,10 @@
 //! and `prefix a x <key>` from `tde keys export` come here too.
 //!
 //! The target is read like `tde cmd` reads it ([`crate::read_local`]); git is asked
-//! about its directory ([`GitFacts`]); the action's variables are put in quoted, and
-//! the command opens where its `open` says ([`MuxActions::open`]). A variable with
-//! no value is refused, never run empty. Outside a multiplexer the action runs in
+//! about its directory ([`GitFacts`]); the action's variables are set in its
+//! environment (and put in quoted for a `{var}`), and the command opens where its
+//! `open` says ([`MuxActions::open`]). A variable with no value is refused, never
+//! run empty. Outside a multiplexer the action runs in
 //! this terminal, on this directory.
 
 use std::collections::BTreeMap;
@@ -41,7 +42,8 @@ pub struct RunArgs {
     /// Repeat for more. The variables: worktree, repo, branch, file, mr, plan, host.
     #[arg(long = "set", value_name = "VAR=VALUE")]
     set: Vec<String>,
-    /// Print the command line it would run, every value quoted, and open nothing.
+    /// Print the command line it would run, the variables it sets included, and open
+    /// nothing.
     #[arg(long)]
     print: bool,
     /// Run it in this terminal, whatever its `open` says: how a Rex float bound to
