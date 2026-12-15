@@ -77,8 +77,9 @@ pub struct NavArgs {
     /// `prefix a n` bind from `tde keys export` runs.
     #[arg(long, conflicts_with_all = ["fake", "full", "dense", "no_dense"])]
     toggle: bool,
-    /// With --toggle or --back: the tmux client that pressed the key
-    /// (`#{client_name}`).
+    /// The client that pressed the key: tmux `#{client_name}`, Rex
+    /// `ctx.client_id`. The nav follows and acts for it; with --toggle or --back,
+    /// the window it opens in or the pane it goes back to is that client's.
     #[arg(long, value_name = "NAME")]
     client: Option<String>,
     /// Go back to the nav the last go (`o`) left: switch the client to its pane.
@@ -766,9 +767,8 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     if args.back {
         return back(&config, args);
     }
-    if args.client.is_some() && !args.toggle {
-        eprintln!("tde nav: --client goes with --toggle or --back");
-        return Ok(ExitCode::FAILURE);
+    if let Some(c) = &args.client {
+        tde_adapters::mux::capture_client(c);
     }
     if args.toggle {
         return toggle(args, &config, config_path);
@@ -813,7 +813,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     // Wake on the daemon's `changed` lines, instead of the timers alone.
-    crate::feed::start();
+    crate::feed::start(config_path);
     // Read before the first frame, but cheap: the hostname, and the environment
     // (a tmux `display-message` only when both TMUX and ZELLIJ are set).
     let host_read = LocalHost::new(SystemRunner, Profile::Personal)

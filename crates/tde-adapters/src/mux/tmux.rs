@@ -795,6 +795,42 @@ fn is_session_id(key: &str) -> bool {
 }
 
 /// tmux's target for a session key: the `$N` id as it is, a name matched exactly.
+/// The tmux client a surface started without `--client` acts for, from `env`
+/// (`$TMUX`): the client tmux names as current where it runs (a popup's own
+/// client), unless that is a control client (tde's own, `_tde`: never a user's
+/// view); else the most recently active non-control client of its own session
+/// (`$TMUX`'s third field). `None` outside tmux, or where tmux does not say.
+pub fn own_client(runner: &impl Runner, env: &Env) -> Option<String> {
+    let mut fields = env.tmux.as_deref()?.split(',');
+    let socket = fields.next().filter(|s| !s.is_empty())?;
+    let session = fields.nth(1);
+    let ask = |args: &[&str]| -> Option<String> {
+        let mut full = vec!["-S", socket];
+        full.extend_from_slice(args);
+        runner.stdout("tmux", &full).ok()
+    };
+    let user = |line: &str| -> Option<(u64, String)> {
+        let mut f = line.splitn(3, "|~|");
+        let activity = f.next()?.trim().parse().unwrap_or(0);
+        let control = f.next()? == "1";
+        let name = f.next()?.trim();
+        (!control && !name.is_empty()).then(|| (activity, name.to_owned()))
+    };
+    const FORMAT: &str = "#{client_activity}|~|#{client_control_mode}|~|#{client_name}";
+    if let Some((_, name)) = ask(&["display-message", "-p", FORMAT])
+        .as_deref()
+        .and_then(|o| user(o.lines().next()?))
+    {
+        return Some(name);
+    }
+    let target = format!("${}", session?);
+    ask(&["list-clients", "-t", &target, "-F", FORMAT])?
+        .lines()
+        .filter_map(user)
+        .max_by_key(|(activity, _)| *activity)
+        .map(|(_, name)| name)
+}
+
 fn session_target(key: &str) -> String {
     if is_session_id(key) {
         key.to_owned()
@@ -1079,6 +1115,33 @@ mod tests {
             tmux_pane: Some(pane.to_owned()),
             ..Env::default()
         }
+    }
+
+    #[test]
+    fn a_surface_without_client_acts_for_a_user_client_never_the_control_one() {
+        const F: &str = "#{client_activity}|~|#{client_control_mode}|~|#{client_name}";
+        let env = Env {
+            tmux: Some("/path/to/sock,1,4".to_owned()),
+            ..Env::default()
+        };
+        // A popup: tmux names the popup's client.
+        let r = FixtureRunner::new().with(
+            &key(&["-S", "/path/to/sock", "display-message", "-p", F]),
+            CommandOutput::ok("10|~|0|~|/dev/pts/3\n"),
+        );
+        assert_eq!(own_client(&r, &env).as_deref(), Some("/dev/pts/3"));
+        // A run-shell where tmux picks the control client: the session's latest user.
+        let r = FixtureRunner::new()
+            .with(
+                &key(&["-S", "/path/to/sock", "display-message", "-p", F]),
+                CommandOutput::ok("99|~|1|~|client-77\n"),
+            )
+            .with(
+                &key(&["-S", "/path/to/sock", "list-clients", "-t", "$4", "-F", F]),
+                CommandOutput::ok("5|~|0|~|/dev/pts/1\n9|~|0|~|/dev/pts/2\n99|~|1|~|client-77\n"),
+            );
+        assert_eq!(own_client(&r, &env).as_deref(), Some("/dev/pts/2"));
+        assert_eq!(own_client(&FixtureRunner::new(), &Env::default()), None);
     }
 
     #[test]

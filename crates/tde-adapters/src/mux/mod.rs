@@ -63,6 +63,20 @@ pub struct Env {
     pub rex_cache: Option<std::path::PathBuf>,
 }
 
+/// The client this process's surface follows, captured at launch
+/// ([`capture_client`]).
+static CLIENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Capture the client a surface was started for (its key bind's `--client`: tmux
+/// `#{client_name}`, Rex `ctx.client_id`), once per process: every
+/// [`Env::from_process`] after it acts for that client, so a switch from the
+/// surface moves the client that opened it, not whichever tmux would pick.
+pub fn capture_client(name: &str) {
+    if !name.is_empty() {
+        let _ = CLIENT.set(name.to_owned());
+    }
+}
+
 impl Env {
     /// The variables of this process. Empty values count as unset.
     ///
@@ -71,8 +85,22 @@ impl Env {
     /// asked of `rex` once per process ([`Env::with_rex_session`]).
     pub fn from_process() -> Self {
         static SESSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        static OWN_CLIENT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         let mut env = Self::from_lookup(|k| std::env::var(k).ok());
         env.rex_cache = rex_poll::default_dir();
+        if let Some(c) = CLIENT.get() {
+            if env.tmux.is_some() {
+                env.tmux_client = Some(c.clone());
+            } else if env.rex_client.is_none() {
+                env.rex_client = Some(c.clone());
+            }
+        } else if env.tmux.is_some() && env.tmux_pane.is_none() {
+            // A popup or a run-shell, not a client's own pane: which client is
+            // ambiguous to tmux, and may be tde's control client.
+            env.tmux_client = OWN_CLIENT
+                .get_or_init(|| tmux::own_client(&crate::SystemRunner, &env))
+                .clone();
+        }
         if env.needs_rex_session() {
             env.rex_session = SESSION
                 .get_or_init(|| {

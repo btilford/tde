@@ -1344,6 +1344,24 @@ impl Exports {
             + &export_tmux_cmd(&self.command).map_err(|e| ("tde cmd", e))?)
     }
 
+    /// The `prefix s` session picker without tde's own control session: tmux's
+    /// default bind (`choose-tree -Zs`) with a filter on [`CONTROL_FILTER`]. Printed
+    /// after [`Exports::tmux_text`], and only when the export binds no `prefix s`
+    /// of its own.
+    pub fn tmux_session_picker(&self) -> String {
+        if self
+            .own("tmux", &[])
+            .iter()
+            .any(|(keys, _)| keys.as_slice() == [Key::Char('s')])
+        {
+            return String::new();
+        }
+        format!(
+            "# tmux's session picker (prefix s) without tde's control session `_tde`.\n\
+             bind-key s choose-tree -Zs -f '{CONTROL_FILTER}'\n"
+        )
+    }
+
     /// The `keys.lua` lines `tde keys export rex` prints after `prefix`, with `note`
     /// after the attention bind.
     pub fn rex_text(&self, prefix: &[Key], note: &str) -> String {
@@ -1542,6 +1560,10 @@ fn lua_key(k: Key) -> String {
     to_rex(k).replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// The tmux filter that hides tde's control session (`_tde`, marked
+/// `@tde-control 1`) from a session picker: `choose-tree -f`, sesh, a sessionizer.
+pub const CONTROL_FILTER: &str = "#{?@tde-control,0,1}";
+
 /// The tmux condition every exported popup sizes by: the client is narrower than 60
 /// columns. It must be numeric (`#{e|<|:...}`): tmux's plain `#{<:...}` compares
 /// strings, so `100` sorts before `60` and a 100-column client would get the phone
@@ -1561,6 +1583,18 @@ fn sized_popup(title: &str, narrow: &str, wide: &str) -> String {
     )
 }
 
+/// [`sized_popup`] for a surface that follows its client: `narrow` and `wide` get
+/// `--client #{client_name}`, the client that pressed the key, so the surface
+/// switches and follows that client rather than the one tmux would pick. tmux does
+/// not expand formats in a popup's command, so the whole popup runs through
+/// `run-shell -C`, which expands them once (the width test too) and then runs it.
+/// A client's name has no spaces or quotes (`/dev/pts/3`, `client-123`).
+fn client_popup(title: &str, narrow: &str, wide: &str) -> String {
+    let with = |cmd: &str| format!("{} --client #{{client_name}}'", cmd.trim_end_matches('\''));
+    let popup = sized_popup(title, &with(narrow), &with(wide)).replace('"', "\\\"");
+    format!("run-shell -C \"{popup}\"")
+}
+
 /// The `.tmux.conf` lines that open the portal on `prefix <launch>`. tmux binds
 /// one key after the prefix, so a sequence (`g g`) is refused.
 pub fn export_tmux(launch: &[Vec<Key>]) -> Result<String, KeyError> {
@@ -1572,7 +1606,7 @@ pub fn export_tmux(launch: &[Vec<Key>]) -> Result<String, KeyError> {
          # tde never writes this file: keep these lines in your dotfiles.\n",
     );
     for keys in launch {
-        let popup = sized_popup("tde · portal", "'tde portal'", "'tde portal'");
+        let popup = client_popup("tde · portal", "'tde portal'", "'tde portal'");
         let _ = writeln!(out, "bind-key {} {popup}", tmux_key_arg(keys[0]));
     }
     Ok(out)
@@ -1585,7 +1619,7 @@ pub fn export_rex(prefix: &[Key], launch: &[Vec<Key>]) -> String {
     let mut out = String::from(
         "-- tde key bindings for keys.lua, printed by `tde keys export rex`.\n\
          -- tde never writes this file: keep these lines in your dotfiles.\n\
-         -- tde_portal is your action that runs `tde portal --float`, which opens the\n         -- floating layer at 80% x 70% (the whole window below 60 columns).\n",
+         -- tde_portal is your action that runs `tde portal --float`, which opens the\n         -- floating layer at 80% x 70% (the whole window below 60 columns). Pass it\n         -- `--client ` .. ctx.client_id, so the portal follows the client that pressed\n         -- the key.\n",
     );
     let p: Vec<String> = prefix.iter().map(|k| lua_key(*k)).collect();
     for keys in launch {
@@ -1659,7 +1693,7 @@ pub fn export_tmux_views(views: &[(String, Vec<Key>)]) -> Result<String, KeyErro
             continue;
         }
         let cmd = format!("'tde portal --view {name}'");
-        let popup = sized_popup("tde · portal", &cmd, &cmd);
+        let popup = client_popup("tde · portal", &cmd, &cmd);
         let _ = writeln!(out, "bind-key {} {popup}", tmux_key_arg(keys[0]));
     }
     Ok(out)
@@ -2067,7 +2101,7 @@ pub fn export_rex_nav(prefix: &[Key], keys: &[Key]) -> String {
 /// bind's popup, running `tde portal --attention`.
 fn attention_popup() -> String {
     let cmd = "'tde portal --attention'";
-    sized_popup("tde · attention", cmd, cmd)
+    client_popup("tde · attention", cmd, cmd)
 }
 
 /// The `.tmux.conf` lines that open the portal on the first item that needs you, on
@@ -2144,7 +2178,7 @@ pub fn export_rex_attention(prefix: &[Key], keys: &[Key]) -> String {
 /// gives a surface (80% x 70%, the whole window below 60 columns),
 /// running `tde dash`, or `tde dash --full`, the phone's layout, when it is narrow.
 fn dash_popup() -> String {
-    sized_popup("tde · dash", "'tde dash --full'", "'tde dash'")
+    client_popup("tde · dash", "'tde dash --full'", "'tde dash'")
 }
 
 /// The key table a two-key dashboard bind goes in when another bind already opened
@@ -2569,7 +2603,7 @@ impl Exports {
 /// is the whole window.
 fn tmux_sub_action(kind: SubKind) -> Option<String> {
     match kind {
-        SubKind::Portal => Some(sized_popup("tde · portal", "'tde portal'", "'tde portal'")),
+        SubKind::Portal => Some(client_popup("tde · portal", "'tde portal'", "'tde portal'")),
         SubKind::Mark => Some("switch-client -T tde-jump".to_owned()),
         SubKind::Command => {
             Some("run-shell -b \"tde cmd --open --client '#{client_name}'\"".to_owned())
@@ -2954,13 +2988,15 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
         );
         assert!(
             t.contains(
-                "bind-key C-s if-shell -F \"#{e|<|:#{client_width},60}\" \
-                 \"display-popup -E -w 100% -h 100% -T 'tde · portal' 'tde portal'\" \
-                 \"display-popup -E -w 80% -h 70% -T 'tde · portal' 'tde portal'\"\n"
+                "bind-key C-s run-shell -C \"if-shell -F \\\"#{e|<|:#{client_width},60}\\\" \
+                 \\\"display-popup -E -w 100% -h 100% -T 'tde · portal' \
+                 'tde portal --client #{client_name}'\\\" \
+                 \\\"display-popup -E -w 80% -h 70% -T 'tde · portal' \
+                 'tde portal --client #{client_name}'\\\"\"\n"
             ),
             "{t}"
         );
-        assert!(t.contains("bind-key S if-shell"), "{t}");
+        assert!(t.contains("bind-key S run-shell -C"), "{t}");
         let r = export_rex(&[Key::Ctrl('b')], &launch);
         assert!(
             r.contains("rex.bind(\"ctrl+b>ctrl+s\", \"tde_portal\")"),
@@ -3000,8 +3036,11 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
             ("odd name".to_owned(), vec![Key::Char('o')]),
         ];
         let t = export_tmux_views(&views).expect("one key each");
-        assert!(t.contains("bind-key A if-shell"), "{t}");
-        assert!(t.contains("'tde portal --view agents'"), "{t}");
+        assert!(t.contains("bind-key A run-shell -C"), "{t}");
+        assert!(
+            t.contains("'tde portal --view agents --client #{client_name}'"),
+            "{t}"
+        );
         assert!(t.contains("# skipped view \"odd name\""), "{t}");
         assert!(!t.contains("bind-key o"), "{t}");
         assert_eq!(
@@ -3270,6 +3309,19 @@ mod followup_tests {
     }
 
     #[test]
+    fn the_session_picker_hides_the_control_session_unless_s_is_taken() {
+        let e = defaults();
+        assert_eq!(
+            e.tmux_session_picker(),
+            "# tmux's session picker (prefix s) without tde's control session `_tde`.\n\
+             bind-key s choose-tree -Zs -f '#{?@tde-control,0,1}'\n"
+        );
+        let mut taken = defaults();
+        taken.launch = vec![vec![Key::Char('s')]];
+        assert_eq!(taken.tmux_session_picker(), "");
+    }
+
+    #[test]
     fn every_exported_width_test_is_numeric() {
         let t = defaults().tmux_text("").expect("tmux");
         // tmux's string compares (`#{<:100,60}` is 1) on any number, in any form.
@@ -3281,9 +3333,13 @@ mod followup_tests {
         // sizes by it inside its `run-shell -C`, for width and height. The only
         // other `if-shell`s are the which-key's and the key menu's replays, which
         // test their own option.
+        // The surfaces' popups pass their client through `run-shell -C`: quoted
+        // once more.
         let popups = t
             .matches(&format!("if-shell -F \"{NARROW_CLIENT}\""))
-            .count();
+            .count()
+            + t.matches(&format!("if-shell -F \\\"{NARROW_CLIENT}\\\""))
+                .count();
         assert_eq!(popups, 6, "{t}");
         assert_eq!(
             t.matches(&format!("#{{?{NARROW_CLIENT},")).count(),
@@ -3584,8 +3640,8 @@ mod jump_tests {
             export_tmux_sub(&e)
         );
         let t = export_tmux_sub(&e);
-        assert!(t.contains("bind-key -T tde-nav p if-shell"), "{t}");
-        assert!(t.contains("'tde portal'"), "{t}");
+        assert!(t.contains("bind-key -T tde-nav p run-shell -C"), "{t}");
+        assert!(t.contains("'tde portal --client #{client_name}'"), "{t}");
         assert!(
             t.contains("bind-key -T tde-nav \"'\" switch-client -T tde-jump\n"),
             "{t}"
@@ -3801,7 +3857,7 @@ mod jump_tests {
         let t = export_tmux_attention(&nav, &aa).expect("tmux");
         // One `a` bind (the nav's): this adds only the second key, in its table.
         assert!(!t.contains("switch-client"), "{t}");
-        assert!(t.contains("bind-key -T tde-nav a if-shell -F"), "{t}");
+        assert!(t.contains("bind-key -T tde-nav a run-shell -C"), "{t}");
         assert!(t.contains("tde portal --attention"), "{t}");
         // A key of its own gets its own table; one key binds in the prefix table.
         let other = export_tmux_attention(&nav, &parse_keys("g a").expect("keys")).expect("tmux");
@@ -3810,11 +3866,11 @@ mod jump_tests {
             "{other}"
         );
         assert!(
-            other.contains("bind-key -T tde-attention a if-shell"),
+            other.contains("bind-key -T tde-attention a run-shell -C"),
             "{other}"
         );
         let one = export_tmux_attention(&nav, &parse_keys("A").expect("key")).expect("tmux");
-        assert!(one.contains("bind-key A if-shell"), "{one}");
+        assert!(one.contains("bind-key A run-shell -C"), "{one}");
         assert!(export_tmux_attention(&nav, &parse_keys("a b c").expect("keys")).is_err());
         assert_eq!(export_tmux_attention(&nav, &[]).expect("none"), "");
         let r = export_rex_attention(&parse_keys("C-b").expect("prefix"), &aa);
@@ -3836,13 +3892,14 @@ mod jump_tests {
         let t = export_tmux_dash(&nav, &aa, &ad).expect("tmux");
         // The nav's `a` table: no second bind of `a`.
         assert!(!t.contains("switch-client"), "{t}");
-        assert!(t.contains("bind-key -T tde-nav d if-shell -F"), "{t}");
+        assert!(t.contains("bind-key -T tde-nav d run-shell -C"), "{t}");
         // A numeric width test: the string form `#{<:...}` says 100 < 60.
-        assert!(t.contains("\"#{e|<|:#{client_width},60}\""), "{t}");
+        assert!(t.contains("\\\"#{e|<|:#{client_width},60}\\\""), "{t}");
         assert!(!t.contains("#{<:"), "{t}");
         assert!(t.contains("display-popup -E -w 80% -h 70%"), "{t}");
         assert!(
-            t.contains("'tde dash'") && t.contains("'tde dash --full'"),
+            t.contains("'tde dash --client #{client_name}'")
+                && t.contains("'tde dash --full --client #{client_name}'"),
             "{t}"
         );
         // Beside an attention key with a table of its own, and on its own.
@@ -3856,7 +3913,7 @@ mod jump_tests {
             "{own}"
         );
         let one = export_tmux_dash(&nav, &aa, &parse_keys("D").expect("key")).expect("tmux");
-        assert!(one.contains("bind-key D if-shell"), "{one}");
+        assert!(one.contains("bind-key D run-shell -C"), "{one}");
         assert!(export_tmux_dash(&nav, &aa, &parse_keys("a b c").expect("keys")).is_err());
         assert_eq!(export_tmux_dash(&nav, &aa, &[]).expect("none"), "");
         assert_eq!(

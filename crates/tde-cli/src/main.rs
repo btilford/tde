@@ -354,6 +354,11 @@ struct PortalArgs {
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
+    /// The client this surface follows and acts for: tmux `#{client_name}`, Rex
+    /// `ctx.client_id`. Passed by the key binds `tde keys export` writes; without
+    /// it, the client is found from where this runs.
+    #[arg(long, value_name = "NAME")]
+    client: Option<String>,
     #[command(flatten)]
     delay: stagger::FakeDelay,
     /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
@@ -431,6 +436,9 @@ impl PortalArgs {
         }
         if self.attention {
             flag("--attention", None);
+        }
+        if let Some(c) = &self.client {
+            flag("--client", Some(c.clone()));
         }
         a
     }
@@ -734,6 +742,9 @@ fn portal_float(config: &Config, config_path: &Path, args: &PortalArgs) -> Resul
     // The multiplexer this process runs in, from the environment only. `default_mux`
     // is for reading sessions from a plain terminal; here it would open a popup on
     // whichever client of the default server was last active.
+    if let Some(c) = &args.client {
+        tde_adapters::mux::capture_client(c);
+    }
     let env = Env::from_process();
     let Some(kind) = mux::detect(&env, None, &SystemRunner) else {
         eprintln!(
@@ -763,6 +774,9 @@ fn portal_float(config: &Config, config_path: &Path, args: &PortalArgs) -> Resul
 
 fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     let config = Config::load_from(config_path)?;
+    if let Some(c) = &args.client {
+        tde_adapters::mux::capture_client(c);
+    }
     let args_fake = args.fake;
     if args.float {
         return portal_float(&config, config_path, args);
@@ -1349,9 +1363,11 @@ fn keys(config_path: &Path, explicit: bool, args: &KeysArgs) -> Result<ExitCode>
     if let Some(KeysCommand::Export { mux }) = &args.command {
         let (e, yielded) = export_keys(config_path, &config)?;
         emit(&match mux {
-            MuxArg::Tmux => e
-                .tmux_text(&yielded_note(&yielded, "#"))
-                .map_err(|(what, err)| anyhow::Error::new(err).context(what))?,
+            MuxArg::Tmux => {
+                e.tmux_text(&yielded_note(&yielded, "#"))
+                    .map_err(|(what, err)| anyhow::Error::new(err).context(what))?
+                    + &e.tmux_session_picker()
+            }
             MuxArg::Rex => e.rex_text(keymap.prefix(), &yielded_note(&yielded, "--")),
         })?;
         return Ok(ExitCode::SUCCESS);
