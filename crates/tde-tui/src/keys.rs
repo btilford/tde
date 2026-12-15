@@ -510,6 +510,16 @@ impl Keymap {
                         .retain(|b| !(b.context == ctx && b.keys == keys));
                     continue;
                 }
+                // One of your actions (`G: lazygit`): the portal runs it
+                // ([`crate::custom::Binds`]); here it only takes the key from tde's own,
+                // and from a sequence it starts (`g` from `g g`).
+                if ctx == Context::Normal && tde_core::custom_actions::binds::names_action(name) {
+                    map.bindings.retain(|b| {
+                        b.context != ctx
+                            || !(prefix_of(&b.keys, &keys) || prefix_of(&keys, &b.keys))
+                    });
+                    continue;
+                }
                 let action =
                     Action::from_name(name).ok_or_else(|| KeyError::UnknownAction(name.clone()))?;
                 map.bind(ctx, keys, action);

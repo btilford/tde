@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 use ratatui::layout::Rect;
 use tde_core::bookmarks::{Applied, Change};
+use tde_core::custom_actions::binds::{Scope, Surface as MenuSurface};
 use tde_core::daterange::{Date, WeekStart, Zone};
 use tde_core::history::{self, Grouping, HistoryConfig, Sort};
 use tde_core::history_state::{self, Change as HistoryChange, HistoryMarks};
@@ -285,6 +286,32 @@ pub enum HelpRun {
     Tde(Action),
     /// A multiplexer key.
     Mux(MuxKey),
+    /// One of your actions (`actions:`), run on the cursor's row.
+    Mine(String),
+    /// Nothing to run from here (a key after `prefix a x`, say).
+    None,
+}
+
+/// What an actions menu item runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuRun {
+    /// A built-in.
+    Tde(Action),
+    /// One of your actions, by name.
+    Mine(String),
+}
+
+/// One item of the actions menu ([`Portal::menu_entries`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItem {
+    /// Its key in the menu; `None` when none is left (Enter still runs it).
+    pub key: Option<char>,
+    /// What it says.
+    pub label: String,
+    /// What it runs.
+    pub run: MenuRun,
+    /// The heading of the section it starts (`menus.portal[].title`).
+    pub heading: Option<String>,
 }
 
 /// One `?` menu entry (decision 23).
@@ -1750,6 +1777,18 @@ impl Portal {
         {
             return out;
         }
+        // A key of yours (`keys.normal: {G: lazygit}`, a `bind:` with scope portal)
+        // runs its action on the cursor's row, in normal mode.
+        if self.pending.is_empty()
+            && ctx == Context::Normal
+            && let Some(name) = self
+                .prober
+                .actions()
+                .key_action(Scope::Portal, key)
+                .map(str::to_owned)
+        {
+            return self.run_action(&name);
+        }
         self.pending.push(key);
         match self.keymap.lookup(ctx, &self.pending) {
             Lookup::Run(a) => {
@@ -1825,6 +1864,29 @@ impl Portal {
                 });
             }
         }
+        let actions = self.prober.actions();
+        for (scope, keys) in [
+            (Scope::Portal, String::new()),
+            (Scope::Global, "prefix a x ".to_owned()),
+            (Scope::Root, String::new()),
+        ] {
+            for b in actions.keys_in(scope) {
+                out.push(HelpItem {
+                    group: "tde · your actions".to_owned(),
+                    keys: format!("{keys}{}", b.key),
+                    what: match scope {
+                        Scope::Portal => format!("run {} on the row", b.action),
+                        Scope::Root => format!("run {} on the pane (no prefix)", b.action),
+                        _ => format!("run {} on the pane", b.action),
+                    },
+                    run: if scope == Scope::Portal {
+                        HelpRun::Mine(b.action.clone())
+                    } else {
+                        HelpRun::None
+                    },
+                });
+            }
+        }
         for k in &self.mux_keys {
             out.push(HelpItem {
                 group: k.mux.clone(),
@@ -1848,12 +1910,18 @@ impl Portal {
         )
     }
 
-    /// The actions menu for the cursor row: History's own list in History, else
-    /// the session actions ([`MENU`]). A hidden or pinned row offers to undo.
+    /// The built-in items of the actions menu for the cursor row: History's own
+    /// list in History, else the session actions ([`MENU`]) that `menus.portal`
+    /// keeps, in its order. A hidden or pinned row offers to undo.
     pub fn menu(&self) -> Vec<(char, Action, String)> {
         if self.mode != Mode::History {
-            return MENU
+            return self
+                .prober
+                .actions()
+                .menu(MenuSurface::Portal)
                 .iter()
+                .flat_map(|s| s.items.iter())
+                .filter_map(|n| MENU.iter().find(|(_, a, _)| a.name() == n))
                 .map(|(k, a, l)| (*k, *a, (*l).to_owned()))
                 .collect();
         }
@@ -1874,35 +1942,63 @@ impl Portal {
 
     fn run_menu(&mut self, i: usize) -> Outcome {
         self.overlay = None;
-        let menu = self.menu();
-        match menu.get(i) {
-            Some((_, a, _)) => self.act(*a),
-            None => match self.offered.get(i - menu.len()).map(|o| o.name.clone()) {
-                Some(name) => self.run_action(&name),
-                None => Outcome::Continue,
-            },
+        match self.menu_entries().into_iter().nth(i).map(|e| e.run) {
+            Some(MenuRun::Tde(a)) => self.act(a),
+            Some(MenuRun::Mine(name)) => self.run_action(&name),
+            None => Outcome::Continue,
         }
     }
 
-    /// The actions menu's items: [`Portal::menu`], then your actions that apply to
-    /// the cursor's row ([`crate::custom::Offered`]), as `(key, label)`.
-    pub fn menu_items(&self) -> Vec<(Option<char>, String)> {
-        let mut items: Vec<(Option<char>, String)> = self
-            .menu()
-            .into_iter()
-            .map(|(k, _, l)| (Some(k), l))
-            .collect();
-        if self.mode != Mode::History {
-            items.extend(self.offered.iter().map(|o| {
-                let label = if o.loading {
-                    format!("{} (reading git…)", o.name)
-                } else {
-                    o.name.clone()
-                };
-                (o.key, label)
-            }));
+    /// The actions menu's items in order: `menus.portal`'s sections (by default the
+    /// built-ins, [`MENU`], then your actions), each built-in with its letter and
+    /// each of your actions that applies to the cursor's row with its key
+    /// ([`crate::custom::Offered`]). In History, History's own list.
+    pub fn menu_entries(&self) -> Vec<MenuItem> {
+        let builtins = self.menu();
+        let tde = |(k, a, l): &(char, Action, String)| MenuItem {
+            key: Some(*k),
+            label: l.clone(),
+            run: MenuRun::Tde(*a),
+            heading: None,
+        };
+        if self.mode == Mode::History {
+            return builtins.iter().map(tde).collect();
         }
-        items
+        let mut out = Vec::new();
+        for section in self.prober.actions().menu(MenuSurface::Portal) {
+            let mut heading = section.title;
+            for name in &section.items {
+                let item = if let Some(b) = builtins.iter().find(|(_, a, _)| a.name() == name) {
+                    tde(b)
+                } else if let Some(o) = self.offered.iter().find(|o| &o.name == name) {
+                    MenuItem {
+                        key: o.key,
+                        label: if o.loading {
+                            format!("{} (reading git…)", o.name)
+                        } else {
+                            o.name.clone()
+                        },
+                        run: MenuRun::Mine(o.name.clone()),
+                        heading: None,
+                    }
+                } else {
+                    continue;
+                };
+                out.push(MenuItem {
+                    heading: heading.take(),
+                    ..item
+                });
+            }
+        }
+        out
+    }
+
+    /// The actions menu's items as `(key, label)` ([`Portal::menu_entries`]).
+    pub fn menu_items(&self) -> Vec<(Option<char>, String)> {
+        self.menu_entries()
+            .into_iter()
+            .map(|e| (e.key, e.label))
+            .collect()
     }
 
     /// Your actions that apply to the cursor's row, keyed past the menu's own. Never
@@ -1917,9 +2013,10 @@ impl Portal {
         };
         let mut taken: Vec<char> = self.menu().iter().map(|(k, _, _)| *k).collect();
         taken.extend(MENU_KEYS);
+        let names = self.prober.actions().menu_actions(MenuSurface::Portal);
         match self.prober.get(&raw) {
-            Some(cx) => self.prober.actions().offered(&cx, &taken),
-            None => self.prober.actions().offered_loading(&raw, &taken),
+            Some(cx) => self.prober.actions().offered(&names, &cx, &taken),
+            None => self.prober.actions().offered_loading(&names, &raw, &taken),
         }
     }
 
@@ -2016,7 +2113,8 @@ impl Portal {
         match item.map(|h| h.run) {
             Some(HelpRun::Tde(a)) => self.act(a),
             Some(HelpRun::Mux(k)) => Outcome::Run(Request::MuxKey(k)),
-            None => Outcome::Continue,
+            Some(HelpRun::Mine(name)) => self.run_action(&name),
+            Some(HelpRun::None) | None => Outcome::Continue,
         }
     }
 

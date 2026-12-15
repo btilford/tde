@@ -908,7 +908,10 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
             Vec::new()
         })
         .with_cmd_history(cmd::shared_history(args.fake))
-        .with_actions(run_action::for_surface(&config, args.fake));
+        .with_actions(
+            run_action::for_surface(&config, args.fake)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", config_path.display()))?,
+        );
     // History reads days in the local zone; the demo data in UTC, so the pictures
     // are the same on every machine.
     let portal = if args.fake {

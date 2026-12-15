@@ -298,7 +298,10 @@ impl World {
             now: if fake { FAKE_NOW } else { unix_now() },
             kind: None,
             lenses,
-            actions: crate::run_action::names(config),
+            actions: crate::run_action::names(
+                config,
+                tde_core::custom_actions::binds::Surface::Portal,
+            ),
             attach: None,
             loading: true,
         }

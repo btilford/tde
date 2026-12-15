@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use tde_core::custom_actions::{ActionDef, Context, Facts, matching};
+use tde_core::custom_actions::binds::{Bound, Menus, Scope, Section, Surface};
+use tde_core::custom_actions::{ActionDef, Context, Facts, find};
 use tde_core::{EntityKind, Item};
 
 use crate::entry::{Entry, HostStatus, RowKind};
@@ -17,12 +18,18 @@ pub struct Actions {
     pub defs: Arc<Vec<ActionDef>>,
     /// What git knows of a row's directory.
     pub facts: Arc<dyn Facts + Send + Sync>,
+    /// `menus:`, as the config sets it.
+    pub menus: Arc<Menus>,
+    /// The keys that run an action, every scope ([`bindings`]).
+    pub bound: Arc<Vec<Bound>>,
 }
 
 impl std::fmt::Debug for Actions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Actions")
             .field("defs", &self.defs)
+            .field("menus", &self.menus)
+            .field("bound", &self.bound)
             .finish_non_exhaustive()
     }
 }
@@ -32,8 +39,84 @@ impl Default for Actions {
         Self {
             defs: Arc::new(Vec::new()),
             facts: Arc::new(tde_core::custom_actions::NoFacts),
+            menus: Arc::new(Menus::new()),
+            bound: Arc::new(Vec::new()),
         }
     }
+}
+
+/// The context sidebar's own keys, which a `bind:` with scope `context` may take
+/// only with `override: true` ([`crate::context::Sidebar::key`] reads them).
+pub const CONTEXT_KEYS: &[(Key, &str)] = &[
+    (Key::Char('r'), "fetch the ticket again"),
+    (Key::Char(':'), "command line"),
+    (Key::Tab, "next tab"),
+    (Key::BackTab, "previous tab"),
+    (Key::Char('A'), "all worktrees"),
+    (Key::Char('j'), "scroll down"),
+    (Key::Down, "scroll down"),
+    (Key::Char('k'), "scroll up"),
+    (Key::Up, "scroll up"),
+    (Key::Home, "top"),
+    (Key::Char('g'), "gg top, gt gT tabs"),
+    (Key::Char('c'), "hide"),
+    (Key::Char('q'), "hide"),
+    (Key::Esc, "hide"),
+    (Key::Ctrl('c'), "hide"),
+];
+
+/// The keys that run your actions, from `keys:`, each action's `key` and its
+/// `bind:` ([`tde_core::custom_actions::binds::bindings`]), with each `bind:` that
+/// lands on a key a surface binds by default refused unless it says `override:
+/// true`. The error names the entry (`actions[lazygit].bind[1]`).
+pub fn bindings(config: &tde_core::Config) -> Result<Vec<Bound>, String> {
+    use crate::keys::{Context as KeyContext, Keymap, Lookup};
+    let bound = tde_core::custom_actions::binds::bindings(&config.keys, &config.actions)
+        .map_err(|(entry, message)| format!("{entry}: {message}"))?;
+    // A keymap the config breaks is reported where it is built; here it only
+    // checks nothing against it.
+    let portal = Keymap::from_config(&config.keys).ok();
+    let nav = crate::nav::NavKeys::from_config(&config.keys).ok();
+    let digit = |k: Key| matches!(k, Key::Char('1'..='9'));
+    for b in bound.iter().filter(|b| !b.take) {
+        let held: Option<String> = match b.scope {
+            Scope::Portal => {
+                portal
+                    .as_ref()
+                    .and_then(|m| match m.lookup(KeyContext::Normal, &[b.key]) {
+                        Lookup::Run(a) => Some(format!("the portal's {}", a.name())),
+                        Lookup::Pending(_) => {
+                            Some(format!("the start of a portal key ({} …)", b.key))
+                        }
+                        Lookup::None if digit(b.key) => {
+                            Some("a blocked agent's answer in the portal".to_owned())
+                        }
+                        Lookup::None => None,
+                    })
+            }
+            Scope::Nav => nav.as_ref().and_then(|n| {
+                n.taken(b.key).or_else(|| {
+                    digit(b.key).then(|| "a blocked agent's answer in the nav".to_owned())
+                })
+            }),
+            Scope::Context => CONTEXT_KEYS
+                .iter()
+                .find(|(k, _)| *k == b.key)
+                .map(|(_, what)| format!("the sidebar's {what}"))
+                .or_else(|| {
+                    matches!(b.key, Key::Char('0'..='9'))
+                        .then(|| "a count in the sidebar ({n}gt)".to_owned())
+                }),
+            Scope::Global | Scope::Root => None,
+        };
+        if let Some(held) = held {
+            return Err(format!(
+                "{}: {} is {held}; add override: true to take it for {}",
+                b.entry, b.key, b.action
+            ));
+        }
+    }
+    Ok(bound)
 }
 
 /// An action a menu offers for a row, with the letter that runs it there.
@@ -50,6 +133,20 @@ pub struct Offered {
 }
 
 impl Actions {
+    /// The config's actions, menus and keys ([`bindings`]), with `facts` to read
+    /// git. Fails on a `bind:` that takes a key tde binds without `override`.
+    pub fn from_config(
+        config: &tde_core::Config,
+        facts: Arc<dyn Facts + Send + Sync>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            defs: Arc::new(config.actions.clone()),
+            facts,
+            menus: Arc::new(config.menus.clone()),
+            bound: Arc::new(bindings(config)?),
+        })
+    }
+
     /// Whether there are any.
     pub fn is_empty(&self) -> bool {
         self.defs.is_empty()
@@ -67,20 +164,49 @@ impl Actions {
         self.defs.iter().any(ActionDef::needs_facts)
     }
 
-    /// The actions that apply to `cx` (already [`Actions::probed`]), keyed for a
-    /// menu whose own keys are `taken`.
-    pub fn offered(&self, cx: &Context, taken: &[char]) -> Vec<Offered> {
+    /// The menu of `surface` ([`tde_core::custom_actions::binds::menu`]).
+    pub fn menu(&self, surface: Surface) -> Vec<Section> {
+        tde_core::custom_actions::binds::menu(surface, &self.menus, &self.defs)
+    }
+
+    /// Your actions in the menu of `surface`, in its order.
+    pub fn menu_actions(&self, surface: Surface) -> Vec<String> {
+        self.menu(surface)
+            .into_iter()
+            .flat_map(|s| s.items)
+            .filter(|n| !n.contains(':'))
+            .collect()
+    }
+
+    /// The action `key` runs in `scope`, if one does.
+    pub fn key_action(&self, scope: Scope, key: Key) -> Option<&str> {
+        self.bound
+            .iter()
+            .find(|b| b.scope == scope && b.key == key)
+            .map(|b| b.action.as_str())
+    }
+
+    /// The keys that run an action in `scope`, in order.
+    pub fn keys_in(&self, scope: Scope) -> Vec<&Bound> {
+        self.bound.iter().filter(|b| b.scope == scope).collect()
+    }
+
+    /// The actions among `names` (in that order) that apply to `cx` (already
+    /// [`Actions::probed`]), keyed for a menu whose own keys are `taken`.
+    pub fn offered(&self, names: &[String], cx: &Context, taken: &[char]) -> Vec<Offered> {
         self.keyed(
-            matching(&self.defs, cx).into_iter().map(|a| (a, false)),
+            self.named(names)
+                .filter(|a| a.check(cx).is_ok())
+                .map(|a| (a, false)),
             taken,
         )
     }
 
     /// [`Actions::offered`] before git has answered for `cx`: the actions that need
     /// no git and apply, and every one that needs git, marked loading.
-    pub fn offered_loading(&self, cx: &Context, taken: &[char]) -> Vec<Offered> {
+    pub fn offered_loading(&self, names: &[String], cx: &Context, taken: &[char]) -> Vec<Offered> {
         self.keyed(
-            self.defs.iter().filter_map(|a| {
+            self.named(names).filter_map(|a| {
                 if a.needs_facts() {
                     Some((a, true))
                 } else {
@@ -89,6 +215,10 @@ impl Actions {
             }),
             taken,
         )
+    }
+
+    fn named<'a>(&'a self, names: &'a [String]) -> impl Iterator<Item = &'a ActionDef> + 'a {
+        names.iter().filter_map(|n| find(&self.defs, n).ok())
     }
 
     fn keyed<'a>(
@@ -293,7 +423,8 @@ mod tests {
             )),
             ..Actions::default()
         };
-        let got = a.offered(&Context::default(), &['s', 'n']);
+        let names: Vec<String> = a.defs.iter().map(|d| d.name.clone()).collect();
+        let got = a.offered(&names, &Context::default(), &['s', 'n']);
         assert_eq!(
             got,
             [

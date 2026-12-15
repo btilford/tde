@@ -1384,13 +1384,9 @@ fn with_actions_of(
     yaml: &str,
     facts: std::sync::Arc<dyn tde_core::custom_actions::Facts + Send + Sync>,
 ) -> Portal {
-    let defs = tde_core::Config::parse(yaml, std::path::Path::new("/path/to/config.yaml"))
-        .expect("valid")
-        .actions;
-    let mut p = p.with_actions(crate::custom::Actions {
-        defs: std::sync::Arc::new(defs),
-        facts,
-    });
+    let config =
+        tde_core::Config::parse(yaml, std::path::Path::new("/path/to/config.yaml")).expect("valid");
+    let mut p = p.with_actions(crate::custom::Actions::from_config(&config, facts).expect("binds"));
     let at = p
         .visible()
         .position(|e| {
@@ -1631,4 +1627,114 @@ fn run_on_the_command_line_opens_an_action_or_says_why_it_is_hidden() {
     plain.handle(Key::Esc);
     plain.handle(Key::Tab);
     assert_eq!(plain.menu_items().len(), MENU.len());
+}
+
+#[test]
+fn the_built_in_menu_items_are_the_ones_the_config_names() {
+    let names: Vec<&str> = MENU.iter().map(|(_, a, _)| a.name()).collect();
+    assert_eq!(
+        names,
+        tde_core::custom_actions::binds::PORTAL_MENU,
+        "menus.portal checks built-in names against this list"
+    );
+}
+
+#[test]
+fn menus_portal_reorders_hides_and_heads_the_actions_menu() {
+    let yaml = format!(
+        "{LAZYGIT_AND_NOTES}menus:\n  portal:\n    - items: [lazygit, tde:rename]\n    \
+         - title: session\n      items: [tde:kill, tde:switch]\n"
+    );
+    let mut p = with_actions_of(
+        portal(),
+        &yaml,
+        std::sync::Arc::new(tde_adapters::action_facts::SampleFacts),
+    );
+    p.handle(Key::Tab);
+    settle(&mut p);
+    let items = p.menu_items();
+    assert_eq!(
+        items,
+        vec![
+            (Some('g'), "lazygit".to_owned()),
+            (Some('r'), "rename".to_owned()),
+            (Some('x'), "kill".to_owned()),
+            (Some('s'), "switch".to_owned()),
+        ],
+        "new, $EDITOR, copy path … hidden; rename moved first"
+    );
+    let heads: Vec<Option<String>> = p.menu_entries().into_iter().map(|e| e.heading).collect();
+    assert_eq!(heads, [None, None, Some("session".to_owned()), None]);
+    // A hidden built-in is no chord either: `a a` (send) is gone with it.
+    assert_eq!(p.menu_chord(Action::Send), None);
+    // A hidden item's letter runs nothing: the menu stays open.
+    assert_eq!(p.handle(Key::Char('n')), Outcome::Continue);
+    assert_eq!(p.overlay(), Some(&Overlay::Actions { cursor: 0 }));
+}
+
+#[test]
+fn a_portal_key_of_yours_runs_the_action_on_the_cursors_row_in_normal_mode() {
+    let yaml = format!("{LAZYGIT_AND_NOTES}keys:\n  normal:\n    G: lazygit\n");
+    let mut p = with_actions_of(
+        portal(),
+        &yaml,
+        std::sync::Arc::new(tde_adapters::action_facts::SampleFacts),
+    );
+    // Typed in search, as any letter.
+    let mut typed = portal();
+    typed.handle(Key::Char('G'));
+    assert_eq!(typed.query(), "G");
+    p.handle(Key::Esc);
+    let mut out = p.handle(Key::Char('G'));
+    if matches!(out, Outcome::Continue) {
+        settle(&mut p);
+        out = p.ready_action().map_or(Outcome::Continue, Outcome::Run);
+    }
+    match out {
+        Outcome::Run(Request::Open(prep)) => assert_eq!(prep.name, "lazygit"),
+        other => panic!("{other:?}"),
+    }
+    // `G` was the last row: the key is yours now, and `?` says so.
+    assert!(
+        p.help_items()
+            .iter()
+            .any(|h| h.keys == "G" && h.what == "run lazygit on the row")
+    );
+}
+
+#[test]
+fn a_bind_on_a_default_portal_key_is_refused_unless_it_overrides() {
+    let config = |extra: &str| {
+        tde_core::Config::parse(
+            &format!("{LAZYGIT_AND_NOTES}    bind: [{{key: j, scope: portal{extra}}}]\n"),
+            std::path::Path::new("/path/to/config.yaml"),
+        )
+        .expect("valid")
+    };
+    let err = crate::custom::bindings(&config("")).expect_err("j is tde:down");
+    assert!(
+        err.contains("actions[notes].bind[0]")
+            && err.contains("tde:down")
+            && err.contains("override: true"),
+        "{err}"
+    );
+    let b = crate::custom::bindings(&config(", override: true")).expect("override");
+    assert!(
+        b.iter()
+            .any(|b| b.key == Key::Char('j') && b.action == "notes")
+    );
+    // `g` starts `gg`, `gt`: a prefix of tde's own is taken too.
+    let c = tde_core::Config::parse(
+        &format!("{LAZYGIT_AND_NOTES}    bind: [{{key: g, scope: portal}}]\n"),
+        std::path::Path::new("/path/to/config.yaml"),
+    )
+    .expect("valid");
+    assert!(crate::custom::bindings(&c).is_err());
+    // A free key needs nothing.
+    let c = tde_core::Config::parse(
+        &format!("{LAZYGIT_AND_NOTES}    bind: [{{key: M-n, scope: portal}}]\n"),
+        std::path::Path::new("/path/to/config.yaml"),
+    )
+    .expect("valid");
+    assert!(crate::custom::bindings(&c).is_ok());
 }

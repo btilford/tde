@@ -1128,3 +1128,25 @@ fn run_goes_to_the_loop_which_names_the_pane_shown() {
     assert_eq!(line.verb.name, "run");
     assert_eq!(line.words, ["lazygit"]);
 }
+
+#[test]
+fn a_sidebar_key_of_yours_runs_the_action_on_the_pane_shown() {
+    let mut s =
+        sidebar_on(&refactor_pane()).with_action_keys(vec![(Key::Char('j'), "lazygit".to_owned())]);
+    s.key(Key::Char('j'));
+    let line = s.take_command().expect("for the loop to run");
+    assert_eq!(line.verb.name, "run");
+    assert_eq!(line.words, ["lazygit"]);
+    assert_eq!(s.scroll(), 0, "j is the action's now, not a scroll");
+    // A bind: on the sidebar's own key is refused without override.
+    let c = tde_core::Config::parse(
+        "actions:\n  - name: lazygit\n    run: lazygit\n    bind: [{key: r, scope: context}]\n",
+        std::path::Path::new("/path/to/config.yaml"),
+    )
+    .expect("valid");
+    let err = crate::custom::bindings(&c).expect_err("r fetches the ticket");
+    assert!(
+        err.contains("the sidebar's fetch the ticket again"),
+        "{err}"
+    );
+}

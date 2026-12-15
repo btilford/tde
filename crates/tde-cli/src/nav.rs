@@ -754,7 +754,12 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         None => lenses.default_lens().name.clone(),
     };
     let keys = NavKeys::from_config(&config.keys)
-        .with_context(|| format!("{}: keys.nav", config_path.display()))?;
+        .with_context(|| format!("{}: keys.nav", config_path.display()))?
+        .with_actions(crate::run_action::keys_in(
+            config_path,
+            &config,
+            tde_core::custom_actions::binds::Scope::Nav,
+        )?);
     if let Some(order) = &args.follow {
         return follow(&config, args, order);
     }
@@ -787,7 +792,10 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         .with_dense(opens_dense(args, &config))
         .with_phone(args.full)
         .with_cmd_history(crate::cmd::shared_history(args.fake))
-        .with_actions(crate::run_action::names(&config));
+        .with_actions(crate::run_action::names(
+            &config,
+            tde_core::custom_actions::binds::Surface::Nav,
+        ));
     let opts = Options {
         mouse: config.mouse.on(),
         fake: args.fake,

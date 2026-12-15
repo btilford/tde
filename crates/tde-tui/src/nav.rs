@@ -1323,6 +1323,9 @@ pub struct NavKeys {
     /// held until the second says what it was. A key bound alone (`keys.nav`)
     /// shadows a chord that starts with it.
     chords: Vec<(Key, Key, NavAction)>,
+    /// Keys that run one of your actions on the row (`keys.nav: {G: lazygit}`, a
+    /// `bind:` with scope nav), before the nav's own.
+    mine: Vec<(Key, String)>,
 }
 
 impl Default for NavKeys {
@@ -1367,6 +1370,7 @@ impl Default for NavKeys {
                 (c(']'), c('a'), A::AttentionNext),
                 (c('['), c('a'), A::AttentionPrev),
             ],
+            mine: Vec::new(),
         }
     }
 }
@@ -1376,14 +1380,58 @@ impl NavKeys {
     /// multiplexer prefix is refused, like the portal's keys.
     pub fn from_config(config: &KeysConfig) -> Result<Self, KeyError> {
         let mut keys = Self::default();
+        // One of your actions (`G: lazygit`) takes its key from the nav's own; the
+        // nav runs it ([`NavKeys::with_actions`]).
+        let (mine, own): (BTreeMap<_, _>, BTreeMap<_, _>) = config
+            .nav
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .partition(|(_, v)| tde_core::custom_actions::binds::names_action(v));
         keys.map
-            .configure(&config.nav, &config.prefix, NavAction::from_name)?;
+            .configure(&own, &config.prefix, NavAction::from_name)?;
+        let none: BTreeMap<String, String> =
+            mine.into_keys().map(|k| (k, "none".to_owned())).collect();
+        keys.map
+            .configure(&none, &config.prefix, NavAction::from_name)?;
         Ok(keys)
     }
 
     /// The action on `key`.
     pub fn action(&self, key: Key) -> Option<NavAction> {
         self.map.action(key)
+    }
+
+    /// These keys run your actions ([`crate::custom::bindings`], scope nav). They
+    /// come before the nav's own keys and chords.
+    #[must_use]
+    pub fn with_actions(mut self, mine: Vec<(Key, String)>) -> Self {
+        self.mine = mine;
+        self
+    }
+
+    /// The action of yours `key` runs, if any.
+    pub fn mine(&self, key: Key) -> Option<&str> {
+        self.mine
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, n)| n.as_str())
+    }
+
+    /// The keys that run your actions, in order.
+    pub fn mine_keys(&self) -> &[(Key, String)] {
+        &self.mine
+    }
+
+    /// What the nav does on `key` by itself, said for an error: its action, or the
+    /// chord it starts. `None` when the key is free.
+    pub fn taken(&self, key: Key) -> Option<String> {
+        if let Some(a) = self.action(key) {
+            return Some(format!("the nav's {}", a.name()));
+        }
+        self.chords
+            .iter()
+            .find(|(f, _, _)| *f == key)
+            .map(|(f, s, a)| format!("the start of the nav's {f}{s} ({})", a.name()))
     }
 
     /// The action a key starts when a second key follows, if `key` is not bound
@@ -2621,6 +2669,9 @@ impl Nav {
         {
             return self.act(action);
         }
+        if let Some(name) = self.keys.mine(key).map(str::to_owned) {
+            return self.run_named(&name);
+        }
         if self.keys.starts_chord(key) {
             self.held = Some(key);
             return NavOutcome::Continue;
@@ -2629,6 +2680,28 @@ impl Nav {
             return NavOutcome::Continue;
         };
         self.act(action)
+    }
+
+    /// Run your action `name` on the cursor's row (`:run <name>`, or a key of
+    /// yours), or say there is no row.
+    fn run_named(&mut self, name: &str) -> NavOutcome {
+        let target = self.jump_target().or_else(|| {
+            self.focus.clone().map(|id| Target {
+                name: id.to_string(),
+                id,
+                path: None,
+            })
+        });
+        match target {
+            Some(target) => NavOutcome::Run(NavRequest::Run {
+                name: name.to_owned(),
+                target,
+            }),
+            None => {
+                self.status = Some(format!(":run {name}: no row to run it on"));
+                NavOutcome::Continue
+            }
+        }
     }
 
     fn act(&mut self, action: NavAction) -> NavOutcome {
@@ -3270,25 +3343,7 @@ impl Nav {
             ("run", None) => {
                 self.status = Some("which action? :run <name> (tde run lists them)".to_owned());
             }
-            ("run", Some(name)) => {
-                let target = self.jump_target().or_else(|| {
-                    self.focus.clone().map(|id| Target {
-                        name: id.to_string(),
-                        id,
-                        path: None,
-                    })
-                });
-                return match target {
-                    Some(target) => NavOutcome::Run(NavRequest::Run {
-                        name: name.clone(),
-                        target,
-                    }),
-                    None => {
-                        self.status = Some(format!(":run {name}: no row to run it on"));
-                        NavOutcome::Continue
-                    }
-                };
-            }
+            ("run", Some(name)) => return self.run_named(&name.clone()),
             ("q", _) => return NavOutcome::Quit,
             (other, _) => self.status = Some(format!(":{other} is not a nav command")),
         }

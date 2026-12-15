@@ -385,6 +385,8 @@ pub struct Sidebar {
     cmd_history: crate::cmdline::History,
     /// Your actions, for `:run`'s completion.
     action_names: Vec<(String, String)>,
+    /// Keys that run your actions ([`Sidebar::with_action_keys`]).
+    action_keys: Vec<(Key, String)>,
     /// A `:` line for the loop to run, which needs tde's state (`:link`).
     command: Option<crate::cmdline::Line>,
     /// What the last `:` line went wrong with, until the next key.
@@ -421,6 +423,7 @@ impl Sidebar {
             cmd: None,
             cmd_history: crate::cmdline::History::default(),
             action_names: Vec::new(),
+            action_keys: Vec::new(),
             command: None,
             cmd_problem: None,
             branch: Vec::new(),
@@ -443,6 +446,15 @@ impl Sidebar {
     #[must_use]
     pub fn with_actions(mut self, actions: Vec<(String, String)>) -> Self {
         self.action_names = actions;
+        self
+    }
+
+    /// Keys that run one of your actions on the pane the sidebar shows
+    /// (`keys.context: {G: lazygit}`, a `bind:` with scope context), before the
+    /// sidebar's own.
+    #[must_use]
+    pub fn with_action_keys(mut self, keys: Vec<(Key, String)>) -> Self {
+        self.action_keys = keys;
         self
     }
 
@@ -931,6 +943,21 @@ impl Sidebar {
                 (_, Key::Esc) => {}
                 (_, Key::Ctrl('c')) => self.quit = true,
                 _ => self.flash = Some("gt gT tab · {n}gt tab n · gg top".to_owned()),
+            }
+            return;
+        }
+        // A key of yours runs its action, as `:run <name>` does.
+        if let Some(name) = self
+            .action_keys
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, n)| n.clone())
+        {
+            self.count = None;
+            match crate::cmdline::parse(crate::cmdline::Surface::Context, &format!("run {name}")) {
+                Ok(Some(l)) => self.command = Some(l),
+                Ok(None) => {}
+                Err(e) => self.cmd_problem = Some(e.to_string()),
             }
             return;
         }

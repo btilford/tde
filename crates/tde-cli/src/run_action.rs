@@ -18,6 +18,7 @@ use clap::Args;
 use tde_adapters::action_facts::{GitFacts, SampleFacts};
 use tde_adapters::mux::{self, Env};
 use tde_adapters::{Adapter as _, Fake, SystemRunner};
+use tde_core::custom_actions::binds::{Scope, Surface};
 use tde_core::custom_actions::{Context, Facts, Prepared, Var, find};
 use tde_core::{
     Attach, Config, Detail, EntityKind, Graph, Item, ItemId, MuxActions, Profile, Switched,
@@ -323,7 +324,9 @@ fn resolve(
 
 /// The config's actions for a surface's menu and `:run`, with git read through a
 /// bounded runner, or the sample's facts with `--fake`.
-pub(crate) fn for_surface(config: &Config, fake: bool) -> tde_tui::custom::Actions {
+/// Its menus and keys come too; a `bind:` that takes a key tde binds without
+/// `override` is the error.
+pub(crate) fn for_surface(config: &Config, fake: bool) -> Result<tde_tui::custom::Actions, String> {
     let facts: std::sync::Arc<dyn Facts + Send + Sync> = if fake {
         std::sync::Arc::new(SampleFacts)
     } else {
@@ -331,19 +334,42 @@ pub(crate) fn for_surface(config: &Config, fake: bool) -> tde_tui::custom::Actio
             std::time::Duration::from_secs(2),
         )))
     };
-    tde_tui::custom::Actions {
-        defs: std::sync::Arc::new(config.actions.clone()),
-        facts,
-    }
+    tde_tui::custom::Actions::from_config(config, facts)
 }
 
-/// The actions' names and commands, for `:run`'s completion.
-pub(crate) fn names(config: &Config) -> Vec<(String, String)> {
-    config
+/// The actions' names and commands, for `:run`'s completion on `surface`: those in
+/// its menu (`menus:`, `menu:`) first, in that order, then the rest.
+pub(crate) fn names(config: &Config, surface: Surface) -> Vec<(String, String)> {
+    let first: Vec<String> =
+        tde_core::custom_actions::binds::menu(surface, &config.menus, &config.actions)
+            .into_iter()
+            .flat_map(|s| s.items)
+            .filter(|n| !n.contains(':'))
+            .collect();
+    let rank = |name: &str| first.iter().position(|n| n == name).unwrap_or(usize::MAX);
+    let mut out: Vec<(usize, String, String)> = config
         .actions
         .iter()
-        .map(|a| (a.name.clone(), a.run.as_str().to_owned()))
-        .collect()
+        .map(|a| (rank(&a.name), a.name.clone(), a.run.as_str().to_owned()))
+        .collect();
+    out.sort_by_key(|(r, _, _)| *r);
+    out.into_iter().map(|(_, n, r)| (n, r)).collect()
+}
+
+/// The keys that run an action in `scope` (`keys.nav`, a `bind:` with scope nav
+/// …), checked as every surface checks them.
+pub(crate) fn keys_in(
+    config_path: &Path,
+    config: &Config,
+    scope: Scope,
+) -> anyhow::Result<Vec<(tde_tui::keys::Key, String)>> {
+    let bound = tde_tui::custom::bindings(config)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", config_path.display()))?;
+    Ok(bound
+        .into_iter()
+        .filter(|b| b.scope == scope)
+        .map(|b| (b.key, b.action))
+        .collect())
 }
 
 /// Run `name` on `target` from a surface: checked first with `--print`, so a
@@ -422,6 +448,28 @@ fn action_log(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_completes_a_surfaces_menu_first_in_its_order() {
+        let config = Config::parse(
+            "actions:\n  - {name: a, run: x}\n  - {name: b, run: x, menu: [nav]}\n  \
+             - {name: c, run: x}\nmenus:\n  nav:\n    - items: [c]\n",
+            Path::new("/path/to/config.yaml"),
+        )
+        .expect("valid");
+        let order = |s| {
+            names(&config, s)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(Surface::Nav), ["c", "b", "a"]);
+        assert_eq!(
+            order(Surface::Portal),
+            ["a", "c", "b"],
+            "b left the portal's menu"
+        );
+    }
 
     #[test]
     fn sets_take_known_variables_only() {
