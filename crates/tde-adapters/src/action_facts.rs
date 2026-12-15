@@ -135,39 +135,50 @@ const SSH_INCLUDE_DEPTH: usize = 16;
 /// The `Host` names of the user ssh config at `config` ([`ssh_config_hosts`]) and
 /// of every file it `Include`s, as ssh reads them: a relative path is in the
 /// config's directory (`~/.ssh`), `~/` is `home`, and `*` and `?` match files
-/// (sorted). A file that cannot be read is skipped, and nesting stops at ssh's
-/// depth of 16.
+/// (sorted). A file that cannot be read is skipped, each file is read once however
+/// often it is included (files that include each other would otherwise multiply),
+/// and nesting stops at ssh's depth of 16.
 pub fn ssh_config_hosts_at(config: &Path, home: Option<&Path>) -> BTreeSet<String> {
-    fn read(
-        file: &Path,
-        dir: &Path,
-        home: Option<&Path>,
-        depth: usize,
-        out: &mut BTreeSet<String>,
-    ) {
+    struct Walk<'a> {
+        dir: &'a Path,
+        home: Option<&'a Path>,
+        seen: BTreeSet<PathBuf>,
+        out: BTreeSet<String>,
+    }
+    fn read(w: &mut Walk<'_>, file: &Path, depth: usize) {
         if depth > SSH_INCLUDE_DEPTH {
             return;
         }
-        let Ok(text) = std::fs::read_to_string(file) else {
+        let Ok(real) = std::fs::canonicalize(file) else {
             return;
         };
-        out.extend(ssh_config_hosts(&text));
+        if !w.seen.insert(real.clone()) {
+            return;
+        }
+        let Ok(text) = std::fs::read_to_string(&real) else {
+            return;
+        };
+        w.out.extend(ssh_config_hosts(&text));
         for inc in ssh_lines(&text).includes {
-            let path = match (inc.strip_prefix("~/"), home) {
+            let path = match (inc.strip_prefix("~/"), w.home) {
                 (Some(rest), Some(h)) => h.join(rest),
                 (Some(_), None) => continue,
                 (None, _) if Path::new(&inc).is_absolute() => PathBuf::from(&inc),
-                (None, _) => dir.join(&inc),
+                (None, _) => w.dir.join(&inc),
             };
             for f in glob_paths(&path) {
-                read(&f, dir, home, depth + 1, out);
+                read(w, &f, depth + 1);
             }
         }
     }
-    let mut out = BTreeSet::new();
-    let dir = config.parent().unwrap_or_else(|| Path::new("."));
-    read(config, dir, home, 0, &mut out);
-    out
+    let mut w = Walk {
+        dir: config.parent().unwrap_or_else(|| Path::new(".")),
+        home,
+        seen: BTreeSet::new(),
+        out: BTreeSet::new(),
+    };
+    read(&mut w, config, 0);
+    w.out
 }
 
 /// The files `pattern` names: itself when no part has `*` or `?`, else every
@@ -501,6 +512,26 @@ Include other.conf
             &format!("Include {}\n", abs.to_str().expect("utf-8")),
         );
         assert!(ssh_config_hosts_at(&ssh.join("abs"), Some(&home)).contains("from-home"));
+        // Files that include each other are each read once: fast, and complete.
+        std::fs::create_dir_all(ssh.join("mutual")).expect("dir");
+        for n in 0..6 {
+            write(
+                &ssh.join(format!("mutual/{n}")),
+                &format!("Host mutual-{n}\nInclude mutual/*\nInclude ~/.ssh/mutual/*\n"),
+            );
+        }
+        write(&ssh.join("ring"), "Include mutual/*\n");
+        let started = std::time::Instant::now();
+        let hosts = ssh_config_hosts_at(&ssh.join("ring"), Some(&home));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            hosts.into_iter().collect::<Vec<_>>(),
+            (0..6).map(|n| format!("mutual-{n}")).collect::<Vec<_>>()
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

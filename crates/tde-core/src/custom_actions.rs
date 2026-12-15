@@ -771,13 +771,24 @@ impl RexAt {
 /// decoder in single quotes, with no `!`, backslash, quote or newline in it, has
 /// `printf` turn them back into the exact bytes and `sh -c` run them. POSIX
 /// printf is on every host; base64 is not, and its decode flag differs.
-pub fn remote_word(script: &str) -> String {
+///
+/// `None` for a script no word can carry whole: one with a NUL (which `sh` would
+/// cut it at), or one whose word is longer than [`REMOTE_WORD_MAX`]. Never a word
+/// that drops a byte.
+pub fn remote_word(script: &str) -> Option<String> {
+    if script.contains('\0') {
+        return None;
+    }
     let mut word = String::from(r#"sh -c 'exec sh -c "$(printf "$1")" sh' sh "#);
     for b in script.bytes() {
         word.push_str(&format!(r"\\{b:03o}"));
     }
-    word
+    (word.len() <= REMOTE_WORD_MAX).then_some(word)
 }
+
+/// The longest ssh command word tde builds: Linux takes one argument of at most
+/// 128 KiB, and each byte of the script takes five here.
+pub const REMOTE_WORD_MAX: usize = 100 * 1024;
 
 impl ActionDef {
     /// Whether it is offered for `cx`: `Err` says why not.
@@ -823,7 +834,17 @@ impl ActionDef {
                 // `--print` shows for a shell here.
                 let dir = p.cwd.take().unwrap_or_default();
                 let script = format!("cd -- {} || exit 1\n{}", shell_quote(&dir), p.line);
-                let word = remote_word(&script);
+                let Some(word) = remote_word(&script) else {
+                    if dir.contains('\0') {
+                        return Err(Hidden::Missing(Var::Worktree));
+                    }
+                    return Err(Hidden::Remote(format!(
+                        "its command is {} bytes, too long to send over ssh (at most \
+                         about {} KiB)",
+                        script.len(),
+                        REMOTE_WORD_MAX / 5 / 1024
+                    )));
+                };
                 p.line = format!("ssh -t -- {} {}", sh_quote(&host), sh_quote(&word));
                 p.argv = ["ssh", "-t", "--", host.as_str(), word.as_str()]
                     .map(str::to_owned)

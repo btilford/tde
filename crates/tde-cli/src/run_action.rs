@@ -594,7 +594,7 @@ mod tests {
         a.cx.probe(a.facts.as_ref(), true);
         let p = log.prepare(&a.cx).expect("on host-c");
         assert_eq!(p.argv[..4], ["ssh", "-t", "--", "host-c"]);
-        let dir = tde_core::custom_actions::remote_word("/path/to/src/api");
+        let dir = tde_core::custom_actions::remote_word("/path/to/src/api").expect("fits");
         let dir = dir.rsplit(' ').next().expect("the encoded bytes");
         assert!(p.argv[4].contains(dir), "{}", p.argv[4]);
         assert!(p.line.starts_with("ssh -t -- host-c 'sh -c "), "{}", p.line);

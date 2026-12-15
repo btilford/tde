@@ -609,7 +609,7 @@ fn a_remote_row_runs_over_ssh_in_its_directory() {
     let p = a.prepare(&cx).expect("over ssh");
     let script = "cd -- '/path/to/api' || exit 1\n\
                   TDE_FILE='app.log'; export TDE_FILE;\ntail -f 'app.log'";
-    let word = remote_word(script);
+    let word = remote_word(script).expect("fits");
     assert_eq!(p.argv, ["ssh", "-t", "--", "my-host", word.as_str()]);
     assert!(
         word.starts_with("sh -c 'exec sh -c \"$(printf \"$1\")\" sh' sh \\\\143\\\\144"),
@@ -631,7 +631,33 @@ fn a_remote_row_runs_over_ssh_in_its_directory() {
             "cd -- '/path/to/worktrees/api' || exit 1\n\
              TDE_FILE='app.log'; export TDE_FILE;\ntail -f 'app.log'"
         )
+        .expect("fits")
     );
+}
+
+#[test]
+fn a_remote_word_never_drops_a_byte_it_refuses_a_nul_or_one_too_long() {
+    assert_eq!(remote_word("a\0b"), None);
+    assert!(remote_word("ab").is_some_and(|w| w.ends_with(r"\\141\\142")));
+    let a = def("name: x\nrun: 'printf %s \"$TDE_FILE\"'\n");
+    // A NUL in a value hides it, remote as local.
+    let mut cx = remote_row(Some("my-host"), "/path/to/api", &EVERYWHERE);
+    cx.values.insert(Var::File, "a\0b".to_owned());
+    assert_eq!(a.prepare(&cx), Err(Hidden::Missing(Var::File)));
+    // And in the directory.
+    let mut cx = remote_row(Some("my-host"), "/path/to\0api", &EVERYWHERE);
+    cx.values.insert(Var::File, "f".to_owned());
+    assert_eq!(a.prepare(&cx), Err(Hidden::Missing(Var::Worktree)));
+    // A value too long for one ssh argument hides it, and says why.
+    let mut cx = remote_row(Some("my-host"), "/path/to/api", &EVERYWHERE);
+    cx.values.insert(Var::File, "x".repeat(REMOTE_WORD_MAX / 5));
+    let err = a.prepare(&cx).expect_err("too long");
+    assert!(
+        err.to_string().contains("too long to send over ssh"),
+        "{err}"
+    );
+    cx.values.insert(Var::File, "x".repeat(10_000));
+    assert!(a.prepare(&cx).is_ok());
 }
 
 #[test]
