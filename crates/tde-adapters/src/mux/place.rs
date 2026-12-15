@@ -26,8 +26,23 @@ pub struct Float {
     /// Whether it takes focus. Off, for an action opened on its own
     /// ([`tde_core::custom_actions::Prepared::focus`]): a tmux split with `-d` and
     /// a tmux window in place of a popup (a popup always takes the client), a Rex
-    /// block with `focus: false`. zellij has no way to open a pane unfocused.
+    /// block with `focus: false`. zellij has no way to open a pane
+    /// unfocused, and refuses one.
     pub focus: bool,
+}
+
+impl Default for Float {
+    /// Nothing to run yet, taking focus as every surface tde opens does: what a
+    /// literal fills in with `..Float::default()`.
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            command: Vec::new(),
+            cwd: None,
+            cols: None,
+            focus: true,
+        }
+    }
 }
 
 /// A layer's size and position, as percentages of the window.
@@ -305,7 +320,7 @@ mod tests {
                 .into(),
             cwd: Some("/path/to/project".to_owned()),
             cols,
-            focus: true,
+            ..Float::default()
         }
     }
 

@@ -2498,14 +2498,14 @@ mod tests {
                 session: "session:01".to_owned(),
                 block: Some("block:02".to_owned()),
             }),
-            focus: true,
+            ..Prepared::default()
         };
         let f = super::super::Float {
             title: "tde · top".to_owned(),
             command: p.argv.clone(),
             cwd: p.cwd.clone(),
             cols: None,
-            focus: true,
+            ..super::super::Float::default()
         };
         let split = super::super::place::rex_split(&f, "session:01", "block:02");
         // The local multiplexer is asked nothing: its runner has no fixtures.
@@ -2580,7 +2580,7 @@ mod tests {
             cwd: Some("/path/to/a".to_owned()),
             open: Open::Popup,
             via: None,
-            focus: true,
+            ..Prepared::default()
         };
         let env = Env {
             tmux_pane: Some("%9".to_owned()),

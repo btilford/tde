@@ -196,7 +196,7 @@ pub trait NavSource: Send + Sync {
     /// `!`: open the suggested action on its row, and remember it as acted on so
     /// no surface offers it again. By default, [`NavSource::run_action`] alone.
     fn run_suggested(&self, s: &Suggestion) -> Result<String, String> {
-        self.run_action(&s.action, &ItemId::new(s.target.clone()))
+        self.run_action(&s.action, &s.target)
     }
 }
 

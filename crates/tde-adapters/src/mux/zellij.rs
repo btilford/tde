@@ -163,12 +163,14 @@ impl<R: Runner> Mux for Zellij<R> {
     }
 
     fn float(&self, float: &Float) -> Result<(), AdapterError> {
+        unfocused(float)?;
         let args = place::zellij_pane(float);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         self.zellij(&args).map(drop)
     }
 
     fn split(&self, split: &Float) -> Result<(), AdapterError> {
+        unfocused(split)?;
         let args = place::zellij_split(split);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         self.zellij(&args).map(drop)
@@ -339,6 +341,18 @@ fn parse_session(line: &str) -> Option<(String, bool)> {
         return None;
     }
     Some((name.to_owned(), rest.ends_with("(current)")))
+}
+
+/// zellij has no way to open a pane without focus: one asked to is refused, not
+/// opened over what the user is doing. An `auto` action stays a suggestion there.
+fn unfocused(f: &Float) -> Result<(), AdapterError> {
+    if f.focus {
+        return Ok(());
+    }
+    Err(AdapterError::Unsupported {
+        adapter: MuxKind::Zellij.name().to_owned(),
+        operation: "a pane opened without focus",
+    })
 }
 
 #[cfg(test)]
@@ -672,7 +686,7 @@ old [Created 3days ago] (EXITED - attach to resurrect)
             command: ["sh", "-c", "lazygit"].map(str::to_owned).into(),
             cwd: Some("/path/to/api".to_owned()),
             cols: None,
-            focus: true,
+            ..Float::default()
         };
         let r = FixtureRunner::new().with(
             "zellij action new-pane --direction right --close-on-exit --name tde · lazygit \
@@ -683,13 +697,27 @@ old [Created 3days ago] (EXITED - attach to resurrect)
     }
 
     #[test]
+    fn a_pane_without_focus_is_refused_and_nothing_runs() {
+        let f = Float {
+            title: "tde · ci".to_owned(),
+            command: ["sh", "-c", "gh run view"].map(str::to_owned).into(),
+            focus: false,
+            ..Float::default()
+        };
+        let z = zellij(FixtureRunner::new(), Env::default());
+        for e in [z.split(&f), z.float(&f)] {
+            assert!(matches!(e, Err(AdapterError::Unsupported { .. })), "{e:?}");
+        }
+    }
+
+    #[test]
     fn float_opens_a_floating_pane() {
         let f = Float {
             title: "tde · portal".to_owned(),
             command: ["tde", "portal"].map(str::to_owned).into(),
             cwd: None,
             cols: Some(120),
-            focus: true,
+            ..Float::default()
         };
         let r = FixtureRunner::new().with(
             "zellij action new-pane --floating --close-on-exit --name tde · portal \

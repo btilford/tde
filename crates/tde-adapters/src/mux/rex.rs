@@ -1917,7 +1917,7 @@ mod tests {
                 .into(),
             cwd: Some("/path/to/api".to_owned()),
             cols: None,
-            focus: true,
+            ..Float::default()
         };
         let json = place::rex_split(&f, S2, "block:01a2-0411");
         let r = FixtureRunner::new()
@@ -1948,7 +1948,7 @@ mod tests {
             command: ["tde", "portal"].map(str::to_owned).into(),
             cwd: None,
             cols: Some(120),
-            focus: true,
+            ..Float::default()
         };
         let json = place::rex_layer(&f, S2);
         let r = FixtureRunner::new().with(
@@ -1969,7 +1969,7 @@ mod tests {
             command: ["sh", "-c", "top"].map(str::to_owned).into(),
             cwd: Some("/path/to/api".to_owned()),
             cols: None,
-            focus: true,
+            ..Float::default()
         };
         let layer = place::rex_layer(&f, S2);
         let split = place::rex_split(&f, S2, "block:7");
@@ -2025,7 +2025,7 @@ mod tests {
             command: ["tde", "portal"].map(str::to_owned).into(),
             cwd: None,
             cols: Some(120),
-            focus: true,
+            ..Float::default()
         };
         let err = rex(FixtureRunner::new(), Env::default())
             .float(&f)

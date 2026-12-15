@@ -10895,6 +10895,27 @@ fn run_suggested_opens_the_newest_suggestion_or_drops_it() {
         "{}",
         stdout(&o)
     );
+    let o = tde(&[
+        "--config",
+        p,
+        "run",
+        "--suggested",
+        "--beside",
+        "%3",
+        "--fake",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    // Its target is the suggestion's own row: never one given.
+    let o = tde(&[
+        "--config",
+        p,
+        "run",
+        "--suggested",
+        "--target",
+        "%3",
+        "--fake",
+    ]);
+    assert!(!o.status.success());
     let o = tde(&["--config", p, "run", "--suggested", "--dismiss", "--fake"]);
     assert!(
         stdout(&o).starts_with("dismissed review on "),

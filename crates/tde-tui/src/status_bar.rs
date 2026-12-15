@@ -486,10 +486,14 @@ pub(crate) const fn quota_tone(percent: u8) -> Tone {
     }
 }
 
-/// `? N need you` (or `? N`): a chip, padded, while N > 0; muted at 0.
 /// The key the suggestion segment names: `prefix a !` runs it from any pane.
 pub const SUGGESTED_KEY: &str = "!";
 
+/// The most columns the suggestion segment gives an action's or a row's name: a
+/// long one is cut, so the segment never pushes the count off the line.
+const SUGGESTED_NAME_MAX: usize = 16;
+
+/// `? N need you` (or `? N`): a chip, padded, while N > 0; muted at 0.
 fn need_span(n: usize, long: bool) -> Span {
     let text = if long {
         format!("? {n} need you")
@@ -622,10 +626,12 @@ fn segments(bar: &Bar, stage: &Stage, g: Glyphs) -> (Vec<Vec<Span>>, Vec<Vec<Spa
     if stage.need_long
         && let Some(sug) = &bar.suggestion
     {
-        let text = if !stage.short {
-            sug.line()
+        let cut = |name: &str| shorten(name, SUGGESTED_NAME_MAX, g.ellipsis);
+        let action = cut(&sug.action);
+        let text = if stage.short {
+            action
         } else {
-            sug.action.clone()
+            format!("{action} · {} · {}", sug.event.name(), cut(&sug.shown))
         };
         right.push(vec![
             Span::new(SUGGESTED_KEY, Tone::Accent),

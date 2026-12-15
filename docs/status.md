@@ -53,12 +53,14 @@ From the left:
 | environment links | `local :3000 · stage ↗` | the work item's environment links that are not down |
 | health | `✓ health` | no live source yet: shown by `--fake` only |
 | quota | `quota █████░░░ 62% ↻4h12m` | no live source yet: shown by `--fake` only; `↻4h12m` is when the quota resets |
-| suggested action | `! review · agent.done · api` | the newest [suggested action](actions.md#suggestions-on-and-auto) (`on:`), which `prefix a !` runs; `! review` when labels are short |
+| suggested action | `! review · agent.done · api` | the newest [suggested action](actions.md#suggestions-on-and-auto) (`on:`), which `prefix a !` runs; `! review` when labels are short, and a name past 16 columns is cut |
 | need you | ` ? 3 need you ` | the nav's count: agents waiting on you (blocked) or in error |
 
 `quota`, the suggested action and `? N need you` sit at the far right. The
 suggestion goes when the count shortens to `? N`. In `--json` it is `suggestion`
-(`action`, `event`, `target`, `shown`, `at`), `null` with none. A segment with no data takes no
+(`action`, `event`, `target`, `shown`, `at`), `null` with none. Only `--follow`
+opens an [`auto`](actions.md#suggestions-on-and-auto) action: a `--line` or
+`--json` read never opens anything. A segment with no data takes no
 space and leaves no separator. With nothing focused the bar still prints the count.
 
 A ticket source's `mr` or `pr` link is named by its number, from its URL

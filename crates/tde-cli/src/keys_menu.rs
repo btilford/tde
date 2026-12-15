@@ -473,7 +473,7 @@ fn float(config_path: &Path) -> Result<ExitCode> {
         command,
         cwd: None,
         cols,
-        focus: true,
+        ..mux::Float::default()
     })?;
     Ok(ExitCode::SUCCESS)
 }

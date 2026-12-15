@@ -392,26 +392,51 @@ it fails when the log cannot be written.
 
 Which ones show:
 
-- **One per pane: the newest.** The same event again before the pane moves on is
-  the first one (a hook and Rex reporting one turn suggest it once).
-- **It goes when the pane moves on:** the agent starts a turn, blocks, or its
-  session starts or ends. Else it stands for 30 minutes.
+- **Per pane and event, the newest.** A `mr.opened` and a later `agent.done` in one
+  pane are both offered. A second `pipeline.failed` replaces the first, as a new
+  suggestion, offered even if the first was dismissed. The same event within 10
+  seconds is one occurrence reported twice (a hook and Rex reporting one turn).
+- **They go when the pane moves on:** the agent starts a turn, blocks, or its
+  session starts or ends. Else each stands for 30 minutes.
 - **Only where it would run.** An action whose `when` does not hold on that row, or
   that names a variable with no value there, is not suggested: never run empty.
-- **Once acted on or dismissed, it is gone everywhere.** `!`, `prefix a !` and
-  `tde run --suggested --dismiss` record it in `actions/seen.json` in tde's state
+- **Once acted on or dismissed, it is gone everywhere.** `!` and `prefix a !` record
+  it once it opened (one that fails to open is offered again), `tde run --suggested
+  --dismiss` at once: a file per suggestion under `actions/seen/` in tde's state
   directory, which the nav and the status bar both read.
+
+Outside a pane, an event goes to a pane of yours whose directory is the event's or
+holds it: the deepest, then the one active last.
+
+`prefix a !` runs the newest suggestion when you press it. If a newer event came in
+since the status bar drew, that is the one it runs, not the one the bar showed.
 
 Suggestions are worked out when the nav or the status bar reads the event log,
 which the daemon wakes them for. With neither running, nothing is suggested.
 
-**`auto: true`** opens the action on its event instead of offering it: once, by the
-first surface to see the event (it claims `actions/auto/<id>` in the state
-directory), and only for an event under two minutes old; an older one is suggested
-as usual. It opens without focus: in tmux a split with `-d`, and a popup as a
-background window (`new-window -d`), since a popup always takes the client; in Rex
-a layer or split with focus off. zellij cannot open a pane without focus, so there
-it takes focus.
+**`auto: true`** opens the action on its event instead of offering it, beside the
+event's pane:
+
+- **Once**, by the first surface to see the event (it claims `actions/auto/<id>` in
+  the state directory), and only for an event under two minutes old; an older one
+  is suggested as usual.
+- **At most once per row every five minutes.** An event repeated sooner is
+  suggested, not opened again.
+- **Only from the nav and `tde status --follow`.** A one-off `tde status --line` or
+  `--json`, as a script runs it, never opens anything.
+- **Without focus:** in tmux a split with `-d`, and a popup as a background window
+  (`new-window -d`), since a popup always takes the client; in Rex a layer or split
+  with focus off. A Rex layer is drawn over the view, but your keys stay in the
+  pane you were typing in. zellij cannot open a pane without focus, so there an
+  `auto` action is only suggested.
+- **A failed open** is written to `actions.log` in the state directory, and the
+  action is suggested instead.
+
+Any process running as you, an agent included, can write these events with `tde hook
+tde`, and so open an `auto` action. Give `auto` to actions that are safe to open
+unasked. The log line only says which event happened and in which pane: the row an
+action runs on and every value it gets come from the multiplexer and git, never from
+the line.
 
 ## `tde run`
 
@@ -425,6 +450,7 @@ tde run review --print                    # the line it would run, values includ
 tde run lazygit --here                    # in this terminal, whatever open says
 tde run --suggested                       # the newest suggestion (prefix a !), on its own row
 tde run --suggested --dismiss             # drop it without running it
+tde run --suggested --beside %3           # open it beside tmux pane %3 (what prefix a ! passes)
 tde run ci --no-focus                     # open without taking focus, as auto does
 tde run --fake --target web               # the built-in sample data and a recording multiplexer
 ```

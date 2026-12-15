@@ -215,7 +215,9 @@ fn fake_bar(config: &Config, filter: ProfileFilter) -> Result<Bar> {
 /// nav's count. The first problem met comes back for stderr; the line still prints.
 ///
 /// With `follow` (`--follow`), the bar's own pane never counts as focused: focus on
-/// it keeps the pane focused before, which `follow` holds between reads.
+/// it keeps the pane focused before, which `follow` holds between reads. Only a
+/// followed bar opens `auto` actions: a one-off `--line` or `--json` read, a
+/// script's, never opens anything.
 pub(crate) fn live_bar(
     config: &Config,
     config_path: &Path,
@@ -247,6 +249,7 @@ pub(crate) fn live_bar(
         }
         None => None,
     };
+    let following = follow.is_some();
     let focus = match follow {
         Some(last) => followed(focus, bridge.as_ref().and_then(MuxBridge::own_pane), last),
         None => focus,
@@ -261,7 +264,9 @@ pub(crate) fn live_bar(
         None,
     )
     .map_err(anyhow::Error::msg)?;
-    crate::suggest::open_auto(config_path, &mut data.suggestions, unix_now());
+    if following {
+        crate::suggest::open_auto(config_path, &mut data.suggestions, unix_now());
+    }
     let suggestion = data.suggestions.first().cloned();
     let problem = data.problem.clone();
     let source: Box<dyn WorkItemSource> = if config.tickets.sources.is_empty() {
@@ -440,7 +445,7 @@ fn to_json(bar: &Bar) -> Value {
         "suggestion": bar.suggestion.as_ref().map(|s| json!({
             "action": s.action,
             "event": s.event.name(),
-            "target": s.target,
+            "target": s.target.as_str(),
             "shown": s.shown,
             "at": s.at,
         })),

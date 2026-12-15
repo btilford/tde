@@ -2591,7 +2591,7 @@ fn tmux_sub_action(kind: SubKind) -> Option<String> {
         // Left running (`-b`): the action opens beside the pane the key was
         // pressed in, on the suggestion's own row.
         SubKind::Suggested => {
-            Some("run-shell -b \"tde run --suggested --target '#{pane_id}'\"".to_owned())
+            Some("run-shell -b \"tde run --suggested --beside '#{pane_id}'\"".to_owned())
         }
         SubKind::Keys => Some(key_menu_action()),
     }
@@ -3632,7 +3632,7 @@ mod jump_tests {
         // pressed in.
         assert!(
             t.contains(
-                "bind-key -T tde-nav ! run-shell -b \"tde run --suggested --target '#{pane_id}'\"\n"
+                "bind-key -T tde-nav ! run-shell -b \"tde run --suggested --beside '#{pane_id}'\"\n"
             ),
             "{t}"
         );

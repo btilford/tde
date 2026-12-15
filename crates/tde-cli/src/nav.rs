@@ -335,8 +335,9 @@ impl NavSource for LiveSource {
         let Some(path) = &self.run_from else {
             return Err(format!("{}: actions do not run from here", s.action));
         };
+        let launched = crate::run_action::launch(path, &s.action, s.target.as_str(), false)?;
         crate::suggest::mark_seen(s);
-        crate::run_action::launch(path, &s.action, &s.target, false)
+        Ok(launched)
     }
 
     fn snapshot(&self) -> Result<NavData, String> {
@@ -415,12 +416,10 @@ impl NavSource for LiveSource {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::status::live_bar(&self.config, config_path, self.filter, Some(&mut last))
-            // The footer offers the suggestion already: the line does not repeat it.
-            .map(|(bar, _)| {
-                Some(tde_tui::status_bar::Bar {
-                    suggestion: None,
-                    ..bar
-                })
+            .map(|(mut bar, _)| {
+                // The footer offers the suggestion already: the line does not repeat it.
+                bar.suggestion = None;
+                Some(bar)
             })
             .map_err(|e| format!("{e:#}"))
     }
@@ -2238,37 +2237,5 @@ mod tests {
         add_agents(&mut items, &h, &s, 600 + 1300, Timeouts::default());
         assert_eq!(items[1].state, Some(tde_core::State::Stalled));
         assert_eq!(items[1].changed_at, Some(600), "since its last output");
-    }
-
-    /// `tde nav --fake` with an action on `agent.done`: the sample's finished
-    /// agent is suggested, its footer offers it on `!`, and `!` asks for it on its
-    /// own row with the cursor where it was.
-    #[test]
-    fn the_fake_nav_offers_the_suggestion_on_bang() {
-        let config = Config::parse(
-            "actions:\n  - name: review\n    run: tuicr\n    on: [agent.done]\n",
-            Path::new("/path/to/config.yaml"),
-        )
-        .expect("config");
-        let source = FakeSource {
-            filter: ProfileFilter::ALL,
-            actions: config.actions,
-            stagger: Stagger::default(),
-        };
-        let data = source.snapshot().expect("sample");
-        let first = data.suggestions.first().cloned().expect("a suggestion");
-        assert_eq!(first.action, "review");
-        let mut nav = Nav::new(tde_core::Lenses::default(), "host-project", FAKE_NOW);
-        nav.set_data(data);
-        let line = tde_tui::nav_view::mode_line(&nav, 60);
-        let hints: String = line.right.iter().map(|s| s.text.as_str()).collect();
-        assert!(hints.starts_with("! review "), "{hints:?}");
-        let tde_tui::nav::NavOutcome::Run(tde_tui::nav::NavRequest::Suggested(s)) =
-            nav.key(tde_tui::keys::Key::Char('!'))
-        else {
-            panic!("! runs the suggestion");
-        };
-        assert_eq!(s, first, "its own row, whatever the cursor is on");
-        assert!(source.run_suggested(&s).expect("sample").contains("review"));
     }
 }

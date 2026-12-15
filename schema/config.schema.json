@@ -5,7 +5,7 @@
       "description": "One custom action, an entry of `actions:`.",
       "properties": {
         "auto": {
-          "description": "Open on its `on` events without asking, once, and without taking focus.\nNeeds `on`.",
+          "description": "Open on its `on` events without asking, once, beside the event's pane and\nwithout taking focus; at most once per row every five minutes. In zellij,\nwhich cannot open a pane without focus, it is only suggested. Needs `on`.",
           "type": "boolean"
         },
         "bind": {

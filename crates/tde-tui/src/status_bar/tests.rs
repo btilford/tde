@@ -462,7 +462,7 @@ fn a_suggestion_sits_beside_the_count_and_shortens_before_it_goes() {
             event: Event::AgentDone,
             at: 0,
             key: "tmux:%1".into(),
-            target: "pane:host-a:tmux/%1".into(),
+            target: tde_core::ItemId::new("pane:host-a:tmux/%1"),
             shown: "api\u{1b}".into(),
             auto: false,
         }),
@@ -477,4 +477,11 @@ fn a_suggestion_sits_beside_the_count_and_shortens_before_it_goes() {
     assert!(!wide.contains('\u{1b}'), "the row's name is cleaned");
     let narrow = squeezed(&bar, 6);
     assert!(!narrow.contains("review"), "{narrow:?}");
+    let mut long = bar.clone();
+    if let Some(s) = &mut long.suggestion {
+        s.action = "review-the-whole-change-request".into();
+    }
+    let wide = squeezed(&long, 80);
+    assert!(wide.contains("! review-the-whol… · agent.done"), "{wide:?}");
+    assert!(wide.ends_with("? 1 need you"), "{wide:?}");
 }

@@ -4688,7 +4688,7 @@ fn review_on_docs() -> Suggestion {
         event: tde_core::custom_actions::Event::AgentDone,
         at: FAKE_NOW - 60,
         key: "tmux:%3".to_owned(),
-        target: DOCS_AGENT.to_owned(),
+        target: ItemId::new(DOCS_AGENT),
         shown: "api-docs-sync".to_owned(),
         auto: false,
     }
@@ -4710,7 +4710,11 @@ fn bang_runs_the_suggested_action_on_its_own_row_and_the_cursor_stays() {
     let NavRequest::Suggested(s) = &req else {
         panic!("{req:?}");
     };
-    assert_eq!(s.target, DOCS_AGENT, "its own row, not the cursor's");
+    assert_eq!(
+        s.target.as_str(),
+        DOCS_AGENT,
+        "its own row, not the cursor's"
+    );
     assert_eq!(n.cursor, before, "no focus change");
     n.finish(&req, Ok(()));
     assert_eq!(n.status(), Some("opening review on api-docs-sync"));
