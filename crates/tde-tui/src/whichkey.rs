@@ -27,6 +27,13 @@ use crate::view::{Look, fit, width};
 /// The box's widest: the board's 76 columns.
 pub const WIDTH: u16 = 76;
 
+/// The keys that close the which-key with nothing chosen: Esc, `C-c` and `C-g`. A
+/// grid entry on one of them could never be chosen, so the export opens the which-key
+/// only over keys that are none of these ([`crate::bindfiles::export_tmux_sub`]).
+pub const fn cancels(key: Key) -> bool {
+    matches!(key, Key::Esc | Key::Ctrl('c' | 'g'))
+}
+
 /// What a key did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -67,7 +74,7 @@ impl WhichKey {
     /// Take a key.
     pub fn key(&mut self, key: Key) -> Outcome {
         self.note = None;
-        if matches!(key, Key::Esc | Key::Ctrl('c' | 'g')) {
+        if cancels(key) {
             return Outcome::Cancel;
         }
         match self.entries.iter().find(|e| e.key == key) {

@@ -10603,6 +10603,48 @@ fn action_keys_in_every_scope_are_exported_listed_and_checked() {
     );
 }
 
+/// Keys tmux reads as syntax, after a modifier and alone, load into a scratch tmux
+/// server as the keys they are: `M-;` once failed with `unknown key: M-`.
+#[cfg(unix)]
+#[test]
+fn action_keys_tmux_reads_as_syntax_load_into_tmux() {
+    let dir = scratch("action-keys-syntax");
+    let p = dir.join("config.yaml");
+    let root = [
+        "M-;", "M-\"", "M-'", "M-#", "M-$", "M-~", "M-{", "M-}", "M-\\", "C-#",
+    ];
+    let mut yaml = String::from("keys:\n  root:\n");
+    for k in root {
+        yaml.push_str(&format!("    '{}': lazygit\n", k.replace('\'', "''")));
+    }
+    yaml.push_str("  global: {';': lazygit, '\"': lazygit}\n");
+    yaml.push_str("actions:\n  - name: lazygit\n    run: lazygit\n");
+    fs::write(&p, yaml).expect("write");
+    let o = tde_with(&p, &["keys", "export", "tmux"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let keys = dir.join("keys.conf");
+    fs::write(&keys, stdout(&o)).expect("write");
+    let Some(t) = PrivateTmux::start("action-syntax", "sleep 30") else {
+        return;
+    };
+    t.tmux(&["source-file", keys.to_str().expect("utf-8")]);
+    let bound = t.tmux(&["list-keys", "-T", "root"]);
+    let runs = bound
+        .lines()
+        .filter(|l| l.contains("tde run lazygit"))
+        .count();
+    assert_eq!(runs, root.len(), "{bound}");
+    let table = t.tmux(&["list-keys", "-T", "tde-actions"]);
+    assert_eq!(
+        table
+            .lines()
+            .filter(|l| l.contains("tde run lazygit"))
+            .count(),
+        2,
+        "{table}"
+    );
+}
+
 #[test]
 fn a_bind_on_a_tde_key_is_refused_unless_it_overrides() {
     let dir = scratch("action-bind-override");

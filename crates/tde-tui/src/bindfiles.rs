@@ -1536,6 +1536,12 @@ pub fn to_rex(k: Key) -> String {
     }
 }
 
+/// A key in Rex's notation inside a Lua string of `keys.lua` ([`to_rex`]): `"` and
+/// `\` escaped, so `alt+"` stays one string.
+fn lua_key(k: Key) -> String {
+    to_rex(k).replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 /// The tmux condition every exported popup sizes by: the client is narrower than 60
 /// columns. It must be numeric (`#{e|<|:...}`): tmux's plain `#{<:...}` compares
 /// strings, so `100` sorts before `60` and a 100-column client would get the phone
@@ -1566,9 +1572,8 @@ pub fn export_tmux(launch: &[Vec<Key>]) -> Result<String, KeyError> {
          # tde never writes this file: keep these lines in your dotfiles.\n",
     );
     for keys in launch {
-        let seq: Vec<String> = keys.iter().map(|k| to_tmux(*k)).collect();
         let popup = sized_popup("tde · portal", "'tde portal'", "'tde portal'");
-        let _ = writeln!(out, "bind-key {} {popup}", seq.join(" "));
+        let _ = writeln!(out, "bind-key {} {popup}", tmux_key_arg(keys[0]));
     }
     Ok(out)
 }
@@ -1582,10 +1587,10 @@ pub fn export_rex(prefix: &[Key], launch: &[Vec<Key>]) -> String {
          -- tde never writes this file: keep these lines in your dotfiles.\n\
          -- tde_portal is your action that runs `tde portal --float`, which opens the\n         -- floating layer at 80% x 70% (the whole window below 60 columns).\n",
     );
-    let p: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
+    let p: Vec<String> = prefix.iter().map(|k| lua_key(*k)).collect();
     for keys in launch {
         let mut seq = p.clone();
-        seq.extend(keys.iter().map(|k| to_rex(*k)));
+        seq.extend(keys.iter().map(|k| lua_key(*k)));
         let _ = writeln!(out, "rex.bind(\"{}\", \"tde_portal\")", seq.join(">"));
     }
     out
@@ -1655,7 +1660,7 @@ pub fn export_tmux_views(views: &[(String, Vec<Key>)]) -> Result<String, KeyErro
         }
         let cmd = format!("'tde portal --view {name}'");
         let popup = sized_popup("tde · portal", &cmd, &cmd);
-        let _ = writeln!(out, "bind-key {} {popup}", to_tmux(keys[0]));
+        let _ = writeln!(out, "bind-key {} {popup}", tmux_key_arg(keys[0]));
     }
     Ok(out)
 }
@@ -1664,7 +1669,7 @@ pub fn export_tmux_views(views: &[(String, Vec<Key>)]) -> Result<String, KeyErro
 /// runs `tde portal --float --view <name>`.
 pub fn export_rex_views(prefix: &[Key], views: &[(String, Vec<Key>)]) -> String {
     let mut out = String::new();
-    let p: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
+    let p: Vec<String> = prefix.iter().map(|k| lua_key(*k)).collect();
     for (name, keys) in views {
         if !plain_name(name) {
             let _ = writeln!(
@@ -1674,7 +1679,7 @@ pub fn export_rex_views(prefix: &[Key], views: &[(String, Vec<Key>)]) -> String 
             continue;
         }
         let mut seq = p.clone();
-        seq.extend(keys.iter().map(|k| to_rex(*k)));
+        seq.extend(keys.iter().map(|k| lua_key(*k)));
         let _ = writeln!(
             out,
             "rex.bind(\"{}\", \"tde_portal_{name}\") -- tde portal --float --view {name}",
@@ -1685,16 +1690,20 @@ pub fn export_rex_views(prefix: &[Key], views: &[(String, Vec<Key>)]) -> String 
 }
 
 /// A key as one tmux argument: tmux reads an unquoted `'`, `"`, `#`, `;`, `$`, `~`,
-/// `{`, `}` or `\` as syntax. Single quotes keep the rest literal (in double quotes
-/// `$` and `\` still expand).
+/// `{`, `}` or `\` as syntax, alone or after a modifier (`M-;`, `C-#`). Single
+/// quotes keep the rest literal (in double quotes `$` and `\` still expand); `;` is
+/// escaped, as tmux's own manual writes it.
 pub fn tmux_key_arg(k: Key) -> String {
-    match k {
-        Key::Char('"') => "'\"'".to_owned(),
-        Key::Char('\'') => "\"'\"".to_owned(),
-        Key::Char('#') => "\"#\"".to_owned(),
-        Key::Char(';') => "\"\\;\"".to_owned(),
-        Key::Char(c @ ('$' | '~' | '{' | '}' | '\\')) => format!("'{c}'"),
-        other => to_tmux(other),
+    let name = to_tmux(k);
+    let Some(last) = name.chars().last() else {
+        return name;
+    };
+    let head = &name[..name.len() - last.len_utf8()];
+    match last {
+        '"' | '$' | '~' | '{' | '}' | '\\' => format!("'{name}'"),
+        '\'' | '#' => format!("\"{name}\""),
+        ';' => format!("\"{head}\\;\""),
+        _ => name,
     }
 }
 
@@ -1739,20 +1748,20 @@ pub fn export_tmux_jump(jump: &[Vec<Key>]) -> Result<String, KeyError> {
 /// beside `tde_portal`.
 pub fn export_rex_jump(prefix: &[Key], jump: &[Vec<Key>]) -> String {
     let mut out = String::new();
-    let p: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
+    let p: Vec<String> = prefix.iter().map(|k| lua_key(*k)).collect();
     for keys in jump {
         let _ = writeln!(
             out,
             "-- tde marks: prefix {} then a letter runs `tde jump <letter>`.",
             keys.iter()
-                .map(|k| to_rex(*k))
+                .map(|k| lua_key(*k))
                 .collect::<Vec<_>>()
                 .join(">")
         );
         for c in mark_letters() {
             let mut seq = p.clone();
-            seq.extend(keys.iter().map(|k| to_rex(*k)));
-            seq.push(to_rex(Key::Char(c)));
+            seq.extend(keys.iter().map(|k| lua_key(*k)));
+            seq.push(lua_key(Key::Char(c)));
             let action = if c.is_ascii_uppercase() {
                 format!("tde_jump_upper_{}", c.to_ascii_lowercase())
             } else {
@@ -1886,7 +1895,7 @@ pub fn export_rex_root(root: &[(String, Key, String)], how: bool) -> String {
         let _ = writeln!(
             out,
             "rex.bind(\"{}\", \"{}\") -- tde run {name}",
-            to_rex(*key),
+            lua_key(*key),
             rex_action_name(name)
         );
     }
@@ -2046,8 +2055,8 @@ pub fn export_rex_nav(prefix: &[Key], keys: &[Key]) -> String {
     if keys.is_empty() {
         return String::new();
     }
-    let mut seq: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
-    seq.extend(keys.iter().map(|k| to_rex(*k)));
+    let mut seq: Vec<String> = prefix.iter().map(|k| lua_key(*k)).collect();
+    seq.extend(keys.iter().map(|k| lua_key(*k)));
     format!(
         "rex.bind(\"{}\", \"tde_nav\") -- tde nav --toggle\n",
         seq.join(">")
@@ -2123,8 +2132,8 @@ pub fn export_rex_attention(prefix: &[Key], keys: &[Key]) -> String {
     if keys.is_empty() {
         return String::new();
     }
-    let mut seq: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
-    seq.extend(keys.iter().map(|k| to_rex(*k)));
+    let mut seq: Vec<String> = prefix.iter().map(|k| lua_key(*k)).collect();
+    seq.extend(keys.iter().map(|k| lua_key(*k)));
     format!(
         "rex.bind(\"{}\", \"tde_attention\") -- tde portal --float --attention\n",
         seq.join(">")
@@ -2197,8 +2206,8 @@ pub fn export_rex_dash(prefix: &[Key], keys: &[Key]) -> String {
     if keys.is_empty() {
         return String::new();
     }
-    let mut seq: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
-    seq.extend(keys.iter().map(|k| to_rex(*k)));
+    let mut seq: Vec<String> = prefix.iter().map(|k| lua_key(*k)).collect();
+    seq.extend(keys.iter().map(|k| lua_key(*k)));
     format!(
         "rex.bind(\"{}\", \"tde_dash\") -- tde dash in a float\n",
         seq.join(">")
@@ -2277,8 +2286,8 @@ pub fn export_rex_context(prefix: &[Key], keys: &[Key]) -> String {
     if keys.is_empty() {
         return String::new();
     }
-    let mut seq: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
-    seq.extend(keys.iter().map(|k| to_rex(*k)));
+    let mut seq: Vec<String> = prefix.iter().map(|k| lua_key(*k)).collect();
+    seq.extend(keys.iter().map(|k| lua_key(*k)));
     format!(
         "rex.bind(\"{}\", \"tde_context\") -- tde context --toggle\n",
         seq.join(">")
@@ -2318,8 +2327,8 @@ pub fn export_rex_cmd(prefix: &[Key], keys: &[Key]) -> String {
     if keys.is_empty() {
         return String::new();
     }
-    let mut seq: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
-    seq.extend(keys.iter().map(|k| to_rex(*k)));
+    let mut seq: Vec<String> = prefix.iter().map(|k| lua_key(*k)).collect();
+    seq.extend(keys.iter().map(|k| lua_key(*k)));
     format!(
         "rex.bind(\"{}\", \"tde_cmd\") -- tde cmd: the command line\n",
         seq.join(">")
@@ -2637,13 +2646,14 @@ pub fn export_tmux_sub(exports: &Exports) -> String {
     };
     let mut out = sub_header(exports, sub, "#");
     for s in &SUB_KEYS {
-        // `x` shows which-key again, over your actions' keys, when it can replay
-        // every one of them; else it opens their table as it is.
+        // `x` shows which-key again, over your actions' keys, when every one of
+        // them can be chosen there and replayed; else it opens their table as it is
+        // (an action on `C-g` would only cancel the which-key).
         let which = (s.kind == SubKind::Actions
             && exports
                 .actions
                 .iter()
-                .all(|(_, k)| which_key_replay(*k).is_some()))
+                .all(|(_, k)| which_key_replay(*k).is_some() && !crate::whichkey::cancels(*k)))
         .then(actions_which_key_action);
         if exports.sub_key_live(s.kind)
             && let Some(action) = which.or_else(|| tmux_sub_action(s.kind))
@@ -2669,12 +2679,12 @@ pub fn export_rex_sub(prefix: &[Key], exports: &Exports) -> String {
     let Some(sub) = exports.sub_prefix() else {
         return String::new();
     };
-    let mut head: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
-    head.push(to_rex(sub));
+    let mut head: Vec<String> = prefix.iter().map(|k| lua_key(*k)).collect();
+    head.push(lua_key(sub));
     let mut out = sub_header(exports, sub, "--");
     for s in SUB_KEYS.iter().filter(|s| exports.sub_key_live(s.kind)) {
         let mut seq = head.clone();
-        seq.push(to_rex(Key::Char(s.key)));
+        seq.push(lua_key(Key::Char(s.key)));
         let seq = seq.join(">");
         match s.kind {
             SubKind::Portal => {
@@ -2690,7 +2700,7 @@ pub fn export_rex_sub(prefix: &[Key], exports: &Exports) -> String {
                     let _ = writeln!(
                         out,
                         "rex.bind(\"{seq}>{}\", \"{action}\") -- tde jump {c}",
-                        to_rex(Key::Char(c))
+                        lua_key(Key::Char(c))
                     );
                 }
             }
@@ -2719,7 +2729,7 @@ pub fn export_rex_sub(prefix: &[Key], exports: &Exports) -> String {
                     let _ = writeln!(
                         out,
                         "rex.bind(\"{seq}>{}\", \"{}\") -- tde run {name}",
-                        to_rex(*key),
+                        lua_key(*key),
                         rex_action_name(name)
                     );
                 }
@@ -4025,6 +4035,85 @@ mod jump_tests {
         assert!(
             t.contains("bind-key -T tde-nav x switch-client -T tde-actions\n"),
             "{t}"
+        );
+    }
+
+    #[test]
+    fn an_action_on_a_which_key_cancel_key_opens_its_table_without_which_key() {
+        // Esc, C-c and C-g close the which-key: an action on one could never be
+        // chosen there, so `x` opens the actions' table directly.
+        for key in [Key::Esc, Key::Ctrl('c'), Key::Ctrl('g')] {
+            let e = Exports {
+                nav_toggle: parse_keys("a n").expect("keys"),
+                actions: vec![
+                    ("lazygit".to_owned(), Key::Char('g')),
+                    ("odd".to_owned(), key),
+                ],
+                ..Exports::default()
+            };
+            let t = export_tmux_sub(&e);
+            assert!(
+                t.contains("bind-key -T tde-nav x switch-client -T tde-actions\n"),
+                "{key}: {t}"
+            );
+            assert!(!t.contains("--which-key --actions"), "{key}: {t}");
+        }
+    }
+
+    /// Every character tmux reads as syntax, alone and after each modifier.
+    fn syntax_keys() -> Vec<Key> {
+        let mut out = Vec::new();
+        for c in ['\'', '"', '#', ';', '$', '~', '{', '}', '\\'] {
+            out.extend([Key::Char(c), Key::Alt(c), Key::Ctrl(c)]);
+        }
+        out
+    }
+
+    #[test]
+    fn modified_syntax_keys_are_one_tmux_argument() {
+        for key in syntax_keys() {
+            let root = vec![("lazygit".to_owned(), key, String::new())];
+            let text = export_tmux_root(&root);
+            let read = parse_tmux(&text);
+            assert_eq!(
+                read.root.iter().map(|r| r.key).collect::<Vec<_>>(),
+                [key],
+                "{key}: {text}"
+            );
+            let e = Exports {
+                nav_toggle: parse_keys("a n").expect("keys"),
+                actions: vec![("lazygit".to_owned(), key)],
+                ..Exports::default()
+            };
+            let line = export_tmux_sub(&e)
+                .lines()
+                .find(|l| l.starts_with("bind-key -T tde-actions "))
+                .map(str::to_owned)
+                .expect("action bind");
+            let w = words(&line);
+            assert_eq!(tmux_key(&w[3]), Some(key), "{key}: {line}");
+            assert_eq!(w[4], "run-shell", "{key}: {line}");
+        }
+    }
+
+    #[test]
+    fn rex_keys_are_escaped_inside_their_lua_string() {
+        let root = vec![
+            ("q".to_owned(), Key::Alt('"'), String::new()),
+            ("b".to_owned(), Key::Alt('\\'), String::new()),
+        ];
+        let r = export_rex_root(&root, false);
+        assert!(r.contains(r#"rex.bind("alt+\"", "tde_run_q")"#), "{r}");
+        assert!(r.contains(r#"rex.bind("alt+\\", "tde_run_b")"#), "{r}");
+        let e = Exports {
+            nav_toggle: parse_keys("a n").expect("keys"),
+            actions: vec![("q".to_owned(), Key::Char('"'))],
+            ..Exports::default()
+        };
+        let r = export_rex_sub(&parse_keys("C-b").expect("keys"), &e);
+        assert!(
+            r.contains(r#"rex.bind("ctrl+b>a>x>\"", "tde_run_q")"#),
+            "{r}"
         );
     }
 
