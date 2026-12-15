@@ -21,7 +21,7 @@ use tde_core::{EntityKind, HostId, ItemId, MuxKind, Profile, Switched};
 
 use crate::{Adapter, AdapterError, Runner};
 
-pub use bridge::{Launched, MuxBridge, Startups, shell_line};
+pub use bridge::{Launched, MuxBridge, RexRemote, RexServers, Startups, shell_line};
 pub use place::Float;
 pub use rex::Rex;
 pub use spawn::{set_agent_of_pane, spawn_record, tmux_var_pid};

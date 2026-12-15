@@ -2008,7 +2008,10 @@ impl Portal {
         if self.prober.actions().is_empty() || self.mode == Mode::History {
             return Vec::new();
         }
-        let Some(raw) = self.cursor_entry().map(crate::custom::context_of) else {
+        let Some(raw) = self
+            .cursor_entry()
+            .map(|e| crate::custom::context_of(e, &self.entries))
+        else {
             return Vec::new();
         };
         let mut taken: Vec<char> = self.menu().iter().map(|(k, _, _)| *k).collect();
@@ -2030,7 +2033,7 @@ impl Portal {
         }
         let Some((raw, row)) = self
             .cursor_entry()
-            .map(|e| (crate::custom::context_of(e), e.name.clone()))
+            .map(|e| (crate::custom::context_of(e, &self.entries), e.name.clone()))
         else {
             self.flash = Some(format!(":run {name}: no row to run it on"));
             return Outcome::Continue;

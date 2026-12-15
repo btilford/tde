@@ -102,8 +102,15 @@ impl MuxActions for RecordingMux {
     }
 
     fn open(&mut self, action: &tde_core::custom_actions::Prepared) -> Result<Switched, MuxError> {
+        let on = match &action.via {
+            Some(tde_core::custom_actions::Via::Rex {
+                server, session, ..
+            }) => format!(" on rex {server} {session}"),
+            Some(tde_core::custom_actions::Via::Ssh { host }) => format!(" on ssh {host}"),
+            None => String::new(),
+        };
         self.record(format!(
-            "open {} {} in {}: {}",
+            "open {} {}{on} in {}: {}",
             action.open.name(),
             action.name,
             action.cwd.as_deref().unwrap_or("."),

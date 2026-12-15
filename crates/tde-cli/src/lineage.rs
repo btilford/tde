@@ -47,7 +47,9 @@ pub(crate) fn bridge(
     items: &[Item],
     cwd: impl Into<String>,
 ) -> MuxBridge {
-    MuxBridge::new(mux, items, cwd).on_spawn(record)
+    MuxBridge::new(mux, items, cwd)
+        .on_spawn(record)
+        .with_rex_remote(Box::new(tde_adapters::mux::RexServers(SystemRunner)))
 }
 
 /// Keep the row of `child`, a session or pane `mux` just created outside a bridge

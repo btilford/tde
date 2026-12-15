@@ -5,10 +5,10 @@
 use std::sync::Arc;
 
 use tde_core::custom_actions::binds::{Bound, Menus, Scope, Section, Surface};
-use tde_core::custom_actions::{ActionDef, Context, Facts, find};
-use tde_core::{EntityKind, Item};
+use tde_core::custom_actions::{ActionDef, Context, Facts, RexAt, Var, find};
+use tde_core::{EntityKind, Item, ItemId};
 
-use crate::entry::{Entry, HostStatus, RowKind};
+use crate::entry::{Entries, Entry, HostStatus, RowKind};
 use crate::keys::Key;
 
 /// The config's actions and what reads git for them, shared by a surface.
@@ -134,11 +134,12 @@ impl Actions {
     }
 
     /// [`Actions::offered`] before git has answered for `cx`: the actions that need
-    /// no git and apply, and every one that needs git, marked loading.
+    /// no git and apply, and every one that needs git, marked loading. On a remote
+    /// row every action waits for how its host is reached.
     pub fn offered_loading(&self, names: &[String], cx: &Context, taken: &[char]) -> Vec<Offered> {
         self.keyed(
             self.named(names).filter_map(|a| {
-                if a.needs_facts() {
+                if a.needs_facts() || !cx.local {
                     Some((a, true))
                 } else {
                     a.check(cx).is_ok().then_some((a, false))
@@ -181,9 +182,10 @@ impl Actions {
 /// open, so a menu opens at once and a row read before is not read again.
 pub struct Prober {
     actions: Actions,
-    fetch: crate::worker::Fetch<(String, Context), Context>,
-    /// The probed context of each directory read, by directory.
-    cache: std::collections::HashMap<String, Context>,
+    fetch: crate::worker::Fetch<(ProbeKey, Context), Context>,
+    /// The probed context of each read, by [`probe_key`]: a directory, or a remote
+    /// row's host.
+    cache: std::collections::HashMap<ProbeKey, Context>,
     /// A row asked for while another was being read: read next.
     want: Option<Context>,
 }
@@ -211,10 +213,7 @@ impl Prober {
     pub fn with_deadline(actions: Actions, deadline: std::time::Duration) -> Self {
         let a = actions.clone();
         let fetch = crate::worker::Fetch::with_arg(
-            move |cx: Context| {
-                let dir = cx.dir.clone().unwrap_or_default();
-                (dir, a.probed(cx))
-            },
+            move |cx: Context| (probe_key(&cx), a.probed(cx)),
             deadline,
         );
         Self {
@@ -231,19 +230,22 @@ impl Prober {
     }
 
     /// `cx` with what git knows of its directory, if that is known: at once for a
-    /// row git is never asked about (remote, no directory, no action that needs it)
-    /// and for a directory read before. Else `None`, and the read is started.
+    /// row nothing is asked about (no directory, no action that needs git, no
+    /// actions) and for a directory read before. A remote row asks how its host is
+    /// reached, once per host and Rex session. Else `None`, and the read is started.
     pub fn get(&mut self, cx: &Context) -> Option<Context> {
-        let Some(dir) = cx
-            .dir
-            .as_deref()
-            .filter(|_| cx.local && self.actions.needs_facts())
-        else {
-            return Some(cx.clone());
+        let asks = if cx.local {
+            cx.dir.is_some() && self.actions.needs_facts()
+        } else {
+            !self.actions.is_empty()
         };
-        if let Some(probed) = self.cache.get(dir) {
+        if !asks {
+            return Some(cx.clone());
+        }
+        if let Some(probed) = self.cache.get(&probe_key(cx)) {
             let mut out = cx.clone();
             out.checkout.clone_from(&probed.checkout);
+            out.via.clone_from(&probed.via);
             for (var, value) in &probed.values {
                 out.values.entry(*var).or_insert_with(|| value.clone());
             }
@@ -263,10 +265,7 @@ impl Prober {
         };
         self.cache.insert(dir, probed);
         if let Some(next) = self.want.take()
-            && !next
-                .dir
-                .as_ref()
-                .is_some_and(|d| self.cache.contains_key(d))
+            && !self.cache.contains_key(&probe_key(&next))
         {
             let _ = self.fetch.start_with(next);
         }
@@ -291,8 +290,34 @@ impl Prober {
     }
 }
 
-/// What a portal row says of itself: its kind, state, host and directory.
-pub fn context_of(e: &Entry) -> Context {
+/// What a read for a row is kept under.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ProbeKey {
+    /// A local row: its directory, which git is asked about.
+    Dir(String),
+    /// A remote row: its host and Rex session, which say how it is reached.
+    Remote {
+        host: Option<String>,
+        rex: Option<tde_core::custom_actions::RexAt>,
+    },
+}
+
+/// The key `cx`'s read is kept under.
+fn probe_key(cx: &Context) -> ProbeKey {
+    if cx.local {
+        ProbeKey::Dir(cx.dir.clone().unwrap_or_default())
+    } else {
+        ProbeKey::Remote {
+            host: cx.host.clone(),
+            rex: cx.rex.clone(),
+        }
+    }
+}
+
+/// What a portal row says of itself: its kind, state, host and directory, the Rex
+/// session it is in, and on another host the worktree and branch the snapshot
+/// (`entries`) gives its session.
+pub fn context_of(e: &Entry, entries: &Entries) -> Context {
     let kind = match e.row {
         RowKind::Session => Some(EntityKind::Session),
         RowKind::Agent => Some(EntityKind::Agent),
@@ -300,24 +325,52 @@ pub fn context_of(e: &Entry) -> Context {
         RowKind::Project => Some(EntityKind::Project),
         RowKind::Bookmark => e.target.as_ref().map(|(_, k)| *k),
     };
-    Context {
+    let mut cx = Context {
         kind,
         state: e.shown_state(),
         host: Some(e.host.to_string()),
         local: e.host_status == HostStatus::Local,
         dir: e.path.clone(),
+        rex: RexAt::of_ids(
+            e.session.as_ref().map(ItemId::as_str),
+            e.pane.as_ref().map(ItemId::as_str),
+        ),
         ..Context::default()
+    };
+    from_snapshot(&mut cx, entries, e.session.as_ref());
+    cx
+}
+
+/// On a remote row, `{worktree}` and `{branch}` from the snapshot's worktree of
+/// `session`: git is never run on another host.
+fn from_snapshot(cx: &mut Context, entries: &Entries, session: Option<&ItemId>) {
+    if cx.local {
+        return;
+    }
+    if let Some(w) = session.and_then(|s| entries.worktrees.get(s)) {
+        cx.values.insert(Var::Worktree, w.path.clone());
+        if let Some(b) = &w.branch {
+            cx.values.insert(Var::Branch, b.clone());
+        }
     }
 }
 
 /// What a pane says of itself: a pane, or the agent running in it (`agent`, its
-/// row), with the pane's directory. `local` when it is on this machine.
-pub fn pane_context(pane: &Item, agent: Option<&Entry>, local: bool) -> Context {
+/// row), with the pane's directory. `local` when it is on this machine; on another
+/// host, `{worktree}` and `{branch}` come from its session's worktree in `entries`.
+pub fn pane_context(pane: &Item, agent: Option<&Entry>, local: bool, entries: &Entries) -> Context {
     let dir = match &pane.detail {
         tde_core::Detail::Pane { cwd, .. } => cwd.clone(),
         _ => None,
     };
-    Context {
+    let session = agent.and_then(|a| a.session.clone()).or_else(|| {
+        entries
+            .panes
+            .iter()
+            .find(|(_, panes)| panes.iter().any(|p| p.id == pane.id))
+            .map(|(s, _)| s.clone())
+    });
+    let mut cx = Context {
         kind: Some(if agent.is_some() {
             EntityKind::Agent
         } else {
@@ -327,8 +380,11 @@ pub fn pane_context(pane: &Item, agent: Option<&Entry>, local: bool) -> Context 
         host: Some(pane.host.to_string()),
         local,
         dir,
+        rex: RexAt::of_ids(session.as_ref().map(ItemId::as_str), Some(pane.id.as_str())),
         ..Context::default()
-    }
+    };
+    from_snapshot(&mut cx, entries, session.as_ref());
+    cx
 }
 
 #[cfg(test)]
@@ -377,5 +433,64 @@ mod tests {
             ],
             "s is the menu's own; hidden has no {{mr}}"
         );
+    }
+
+    /// Facts that reach `my-host` over ssh, and panic if git is asked.
+    struct SshOnly;
+
+    impl Facts for SshOnly {
+        fn checkout(&self, _: &str) -> Option<tde_core::custom_actions::Checkout> {
+            panic!("a remote row is never probed with git")
+        }
+        fn change(&self, _: &str) -> Option<String> {
+            panic!("a remote row is never probed with git")
+        }
+        fn reach(&self, host: &str) -> tde_core::custom_actions::Reach {
+            tde_core::custom_actions::Reach {
+                rex: false,
+                ssh: host == "my-host",
+            }
+        }
+    }
+
+    #[test]
+    fn a_remote_row_waits_for_how_its_host_is_reached_then_runs_over_ssh() {
+        let a = Actions {
+            defs: Arc::new(defs("actions:\n- {name: top, run: top}\n")),
+            facts: Arc::new(SshOnly),
+            ..Actions::default()
+        };
+        let names = vec!["top".to_owned()];
+        let mut prober = Prober::new(a.clone());
+        let row = Context {
+            kind: Some(EntityKind::Session),
+            host: Some("my-host".to_owned()),
+            local: false,
+            dir: Some("/path/to/api".to_owned()),
+            ..Context::default()
+        };
+        assert!(prober.get(&row).is_none(), "asked off the UI thread");
+        assert!(
+            a.offered_loading(&names, &row, &[])[0].loading,
+            "offered, loading"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !prober.tick() {
+            assert!(std::time::Instant::now() < deadline, "the read came");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let cx = prober.get(&row).expect("known now");
+        let p = a.defs[0].prepare(&cx).expect("over ssh");
+        assert_eq!(p.argv[..4], ["ssh", "-t", "--", "my-host"]);
+        // Another host is not reached: hidden, and said why.
+        let mut far = row.clone();
+        far.host = Some("elsewhere".to_owned());
+        let _ = prober.get(&far);
+        while !prober.tick() {
+            assert!(std::time::Instant::now() < deadline, "the read came");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let cx = prober.get(&far).expect("known now");
+        assert!(a.offered(&names, &cx, &[]).is_empty());
     }
 }

@@ -307,6 +307,18 @@ pub struct Entries {
     pub has_roots: bool,
     /// Whether any agent has reported a state, which needs its status hooks.
     pub has_agent_status: bool,
+    /// The worktree each session is in, as the snapshot says: its path and branch,
+    /// by the session's id. What a remote row's `{worktree}` and `{branch}` are.
+    pub worktrees: HashMap<ItemId, SnapshotWorktree>,
+}
+
+/// A session's worktree, as the snapshot reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotWorktree {
+    /// Its path on the session's host.
+    pub path: String,
+    /// Its branch; `None` when detached.
+    pub branch: Option<String>,
 }
 
 /// Which agent leads a session row: the one that most needs the user.
@@ -631,6 +643,23 @@ impl Entries {
         let has_agent_status = graph
             .items()
             .any(|i| i.kind() == EntityKind::Agent && i.state.is_some());
+        let worktrees = graph
+            .items()
+            .filter(|i| i.kind() == EntityKind::Session)
+            .filter_map(|s| {
+                s.parents
+                    .iter()
+                    .filter_map(|p| graph.get(p))
+                    .find_map(|p| match &p.detail {
+                        Detail::Worktree { path, branch, .. } => Some(SnapshotWorktree {
+                            path: path.clone(),
+                            branch: branch.clone(),
+                        }),
+                        _ => None,
+                    })
+                    .map(|w| (s.id.clone(), w))
+            })
+            .collect();
         Self {
             rows,
             conversations,
@@ -643,6 +672,7 @@ impl Entries {
             has_bookmarks,
             has_roots: graph.items().any(|i| i.kind() == EntityKind::Root),
             has_agent_status,
+            worktrees,
         }
     }
 

@@ -547,3 +547,402 @@ fn open_defaults_to_a_popup_and_prepared_names_its_title() {
     let r: Result<ActionDef, _> = serde_saphyr::from_str("name: a\nrun: x\nopen: tab\n");
     assert!(r.is_err());
 }
+
+/// Facts that know no checkout and reach the hosts listed: `rex` by Rex, `ssh`
+/// through the ssh config.
+struct Hosts {
+    rex: &'static [&'static str],
+    ssh: &'static [&'static str],
+}
+
+impl Facts for Hosts {
+    fn checkout(&self, _: &str) -> Option<Checkout> {
+        panic!("a remote row is never probed with git")
+    }
+    fn change(&self, _: &str) -> Option<String> {
+        panic!("a remote row is never probed with git")
+    }
+    fn reach(&self, host: &str) -> Reach {
+        Reach {
+            rex: self.rex.contains(&host),
+            ssh: self.ssh.contains(&host),
+        }
+    }
+}
+
+const EVERYWHERE: Hosts = Hosts {
+    rex: &[],
+    ssh: &[
+        "my-host",
+        "-oProxyCommand=x",
+        "a b",
+        "h;id",
+        "",
+        "user@my-host",
+    ],
+};
+
+/// A session row on `host`, in `dir`, probed with `facts`.
+fn remote_row(host: Option<&str>, dir: &str, facts: &dyn Facts) -> Context {
+    let mut cx = Context {
+        kind: Some(EntityKind::Session),
+        host: host.map(str::to_owned),
+        local: false,
+        dir: Some(dir.to_owned()),
+        ..Context::default()
+    };
+    cx.probe(facts, true);
+    cx
+}
+
+#[test]
+fn a_remote_row_runs_over_ssh_in_its_directory() {
+    let a = def("name: logs\nrun: tail -f {file}\n");
+    let mut cx = remote_row(Some("my-host"), "/path/to/api", &EVERYWHERE);
+    cx.values.insert(Var::File, "app.log".to_owned());
+    assert_eq!(
+        cx.via,
+        Some(Via::Ssh {
+            host: "my-host".to_owned()
+        })
+    );
+    let p = a.prepare(&cx).expect("over ssh");
+    let script = "cd -- '/path/to/api' || exit 1\n\
+                  TDE_FILE='app.log'; export TDE_FILE;\ntail -f 'app.log'";
+    let word = remote_word(script).expect("fits");
+    assert_eq!(p.argv, ["ssh", "-t", "--", "my-host", word.as_str()]);
+    assert!(
+        word.starts_with("sh -c 'exec sh -c \"$(printf \"$1\")\" sh' sh \\\\143\\\\144"),
+        "{word}"
+    );
+    assert_eq!(p.cwd, None, "the script changes directory on the host");
+    assert_eq!(
+        p.line,
+        format!("ssh -t -- my-host {}", crate::observe::sh_quote(&word))
+    );
+    assert_eq!(p.via, cx.via);
+    // `{worktree}` from the snapshot is where it runs.
+    cx.values
+        .insert(Var::Worktree, "/path/to/worktrees/api".to_owned());
+    let p = a.prepare(&cx).expect("over ssh");
+    assert_eq!(
+        p.argv[4],
+        remote_word(
+            "cd -- '/path/to/worktrees/api' || exit 1\n\
+             TDE_FILE='app.log'; export TDE_FILE;\ntail -f 'app.log'"
+        )
+        .expect("fits")
+    );
+}
+
+#[test]
+fn a_remote_word_never_drops_a_byte_it_refuses_a_nul_or_one_too_long() {
+    assert_eq!(remote_word("a\0b"), None);
+    assert!(remote_word("ab").is_some_and(|w| w.ends_with(r"\\141\\142")));
+    let a = def("name: x\nrun: 'printf %s \"$TDE_FILE\"'\n");
+    // A NUL in a value hides it, remote as local.
+    let mut cx = remote_row(Some("my-host"), "/path/to/api", &EVERYWHERE);
+    cx.values.insert(Var::File, "a\0b".to_owned());
+    assert_eq!(a.prepare(&cx), Err(Hidden::Missing(Var::File)));
+    // And in the directory.
+    let mut cx = remote_row(Some("my-host"), "/path/to\0api", &EVERYWHERE);
+    cx.values.insert(Var::File, "f".to_owned());
+    assert_eq!(a.prepare(&cx), Err(Hidden::Missing(Var::Worktree)));
+    // A value too long for one ssh argument hides it, and says why.
+    let mut cx = remote_row(Some("my-host"), "/path/to/api", &EVERYWHERE);
+    cx.values.insert(Var::File, "x".repeat(REMOTE_WORD_MAX / 5));
+    let err = a.prepare(&cx).expect_err("too long");
+    assert!(
+        err.to_string().contains("too long to send over ssh"),
+        "{err}"
+    );
+    cx.values.insert(Var::File, "x".repeat(10_000));
+    assert!(a.prepare(&cx).is_ok());
+}
+
+#[test]
+fn a_remote_row_with_no_directory_or_an_empty_one_hides_the_action() {
+    let a = def("name: top\nrun: top\n");
+    for dir in [None, Some("")] {
+        let mut cx = remote_row(Some("my-host"), "/x", &EVERYWHERE);
+        cx.dir = dir.map(str::to_owned);
+        assert_eq!(
+            a.prepare(&cx),
+            Err(Hidden::Missing(Var::Worktree)),
+            "{dir:?}"
+        );
+        assert_eq!(a.check(&cx), Err(Hidden::Missing(Var::Worktree)), "{dir:?}");
+        // The snapshot's worktree is enough.
+        cx.values.insert(Var::Worktree, "/path/to/api".to_owned());
+        assert!(a.prepare(&cx).is_ok(), "{dir:?}");
+    }
+}
+
+#[test]
+fn a_host_that_is_no_plain_name_hides_the_action_and_never_reaches_ssh() {
+    let a = def("name: top\nrun: top\n");
+    for host in ["-oProxyCommand=x", "a b", "h;id", "h\nid", "h$(id)"] {
+        let cx = remote_row(Some(host), "/path/to/api", &EVERYWHERE);
+        assert_eq!(cx.via, None, "{host:?} is never asked about");
+        let err = a.prepare(&cx).expect_err(host);
+        assert!(matches!(err, Hidden::Remote(_)), "{host:?}: {err}");
+        assert!(a.check(&cx).is_err(), "{host:?} listed as hidden too");
+    }
+    let cx = remote_row(Some(""), "/path/to/api", &EVERYWHERE);
+    assert_eq!(a.prepare(&cx), Err(Hidden::Missing(Var::Host)));
+    let cx = remote_row(None, "/path/to/api", &EVERYWHERE);
+    assert_eq!(a.prepare(&cx), Err(Hidden::Missing(Var::Host)));
+    assert_eq!(a.check(&cx), Err(Hidden::Missing(Var::Host)));
+    // A user@host the ssh config names is a plain word.
+    let cx = remote_row(Some("user@my-host"), "/path/to/api", &EVERYWHERE);
+    assert_eq!(a.prepare(&cx).expect("plain").argv[3], "user@my-host");
+}
+
+#[test]
+fn an_unknown_host_or_what_needs_git_there_hides_a_remote_action() {
+    let a = def("name: top\nrun: top\n");
+    let nowhere = Hosts { rex: &[], ssh: &[] };
+    let cx = remote_row(Some("my-host"), "/path/to/api", &nowhere);
+    let err = a.prepare(&cx).expect_err("unknown host");
+    assert!(
+        err.to_string().contains("neither a Rex host nor a Host"),
+        "{err}"
+    );
+    let cx = remote_row(Some("my-host"), "/path/to/api", &EVERYWHERE);
+    for yaml in [
+        "name: x\nrun: top\nwhen: {in: repo}\n",
+        "name: x\nrun: top\nwhen: {remote: [github]}\n",
+        "name: x\nrun: top\nwhen: {files: [Cargo.toml]}\n",
+    ] {
+        let err = def(yaml).prepare(&cx).expect_err(yaml);
+        assert!(matches!(err, Hidden::Remote(_)), "{yaml}: {err}");
+    }
+    // Only the snapshot gives `{worktree}` and `{branch}`; `{repo}` and `{mr}` need
+    // git there.
+    for (yaml, var) in [
+        ("name: x\nrun: lazygit -p {worktree}\n", Var::Worktree),
+        ("name: x\nrun: git log {branch}\n", Var::Branch),
+        ("name: x\nrun: gh repo view {repo}\n", Var::Repo),
+        ("name: x\nrun: tuicr {mr}\n", Var::Mr),
+    ] {
+        assert_eq!(def(yaml).prepare(&cx), Err(Hidden::Missing(var)), "{yaml}");
+    }
+    let mut with = cx.clone();
+    with.values.insert(Var::Branch, "feat/x".to_owned());
+    assert!(
+        def("name: x\nrun: git log {branch}\n")
+            .prepare(&with)
+            .is_ok()
+    );
+    // A NUL is still refused.
+    with.values.insert(Var::Branch, "a\0b".to_owned());
+    assert_eq!(
+        def("name: x\nrun: git log {branch}\n").prepare(&with),
+        Err(Hidden::Missing(Var::Branch))
+    );
+}
+
+#[test]
+fn a_rex_row_on_a_rex_host_opens_through_rex_and_any_other_row_through_ssh() {
+    let facts = Hosts {
+        rex: &["host-b"],
+        ssh: &["host-b"],
+    };
+    let a = def("name: top\nrun: top\nopen: split\n");
+    let mut cx = remote_row(Some("host-b"), "/path/to/api", &facts);
+    assert!(matches!(cx.via, Some(Via::Ssh { .. })), "no Rex session");
+    cx.rex = RexAt::of_ids(
+        Some("session:host-b:rex/session:01"),
+        Some("pane:host-b:rex/session:01/block:02"),
+    );
+    cx.probe(&facts, true);
+    let rex = Via::Rex {
+        server: "host-b".to_owned(),
+        session: "session:01".to_owned(),
+        block: Some("block:02".to_owned()),
+    };
+    assert_eq!(cx.via, Some(rex.clone()));
+    let p = a.prepare(&cx).expect("through Rex");
+    assert_eq!(
+        p.argv,
+        ["sh", "-c", "top"],
+        "argv goes as JSON, no remote shell"
+    );
+    assert_eq!(p.cwd.as_deref(), Some("/path/to/api"));
+    assert_eq!(p.via, Some(rex));
+    assert_eq!(p.open, Open::Split);
+    // Rex does not know the host: ssh, when the ssh config does.
+    let ssh_only = Hosts {
+        rex: &[],
+        ssh: &["host-b"],
+    };
+    cx.probe(&ssh_only, true);
+    assert!(matches!(cx.via, Some(Via::Ssh { .. })));
+}
+
+#[test]
+fn rex_sessions_and_blocks_are_read_from_item_ids() {
+    let at = |host: &str, session: &str, block: Option<&str>| {
+        Some(RexAt {
+            host: host.to_owned(),
+            session: session.to_owned(),
+            block: block.map(str::to_owned),
+        })
+    };
+    assert_eq!(
+        RexAt::of_ids(Some("session:h:rex/session:1"), None),
+        at("h", "session:1", None)
+    );
+    assert_eq!(
+        RexAt::of_ids(
+            Some("session:h:rex/session:1"),
+            Some("pane:h:rex/session:1/block:2")
+        ),
+        at("h", "session:1", Some("block:2"))
+    );
+    // A session id with a `/` in it: the session id says where it ends.
+    assert_eq!(
+        RexAt::of_ids(Some("session:h:rex/a/b"), Some("pane:h:rex/a/b/block:2")),
+        at("h", "a/b", Some("block:2"))
+    );
+    assert_eq!(
+        RexAt::of_ids(None, Some("pane:h:rex/a/b/block:2")),
+        at("h", "a/b", Some("block:2"))
+    );
+    // A pane of another host or session is not this session's block.
+    assert_eq!(
+        RexAt::of_ids(Some("session:h:rex/s1"), Some("pane:g:rex/s1/block:2")),
+        at("h", "s1", None)
+    );
+    assert_eq!(
+        RexAt::of_ids(Some("session:h:rex/s1"), Some("pane:h:rex/s2/block:2")),
+        at("h", "s1", None)
+    );
+    assert_eq!(
+        RexAt::of_ids(Some("session:h:tmux/api"), Some("pane:h:%3")),
+        None
+    );
+    assert_eq!(
+        RexAt::of_ids(Some("pane:h:rex/s1"), None),
+        None,
+        "wrong kind"
+    );
+    assert_eq!(RexAt::of_ids(None, None), None);
+}
+
+#[test]
+fn rex_ids_of_another_host_hide_the_action() {
+    let facts = Hosts {
+        rex: &["host-b"],
+        ssh: &["host-b"],
+    };
+    let mut cx = remote_row(Some("host-b"), "/path/to/api", &facts);
+    cx.rex = RexAt::of_ids(Some("session:host-z:rex/s1"), None);
+    cx.probe(&facts, true);
+    assert_eq!(cx.via, None);
+    let err = def("name: top\nrun: top\n")
+        .prepare(&cx)
+        .expect_err("hidden");
+    assert!(err.to_string().contains("host-z"), "{err}");
+}
+
+/// Whether `shell` is on PATH.
+#[cfg(unix)]
+fn on_path(shell: &str) -> bool {
+    std::process::Command::new(shell)
+        .args(["-c", "true"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(unix)]
+#[test]
+fn hostile_values_reach_the_far_side_of_ssh_as_themselves_in_every_login_shell() {
+    let root = scratch("ssh-hostile").canonicalize().expect("scratch dir");
+    // The directory the script changes to on the host: spaces and quotes in it.
+    let dir = root.join("a dir 'with' \"quotes\" $(x)");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let dir_s = dir.to_str().expect("utf-8").to_owned();
+    let p = root.join("P");
+    let p = p.to_str().expect("utf-8 path");
+    let out = root.join("out");
+    let hostile = [
+        format!("$(touch {p})"),
+        format!("`touch {p}`"),
+        format!("'; touch {p}; '"),
+        format!("\"; touch {p}; \""),
+        format!("x; touch {p}"),
+        format!("x\ntouch {p}"),
+        format!("a\ntouch {p}\n"),
+        format!("!!; touch {p}"),
+        "trailing\n\n".to_owned(),
+        "back\\slash".to_owned(),
+        "two\\\\".to_owned(),
+        "\\\\'".to_owned(),
+        "*".to_owned(),
+        "--flag".to_owned(),
+        "-n".to_owned(),
+        "ünïcødé ✓".to_owned(),
+        "$HOME %s {} #".to_owned(),
+    ];
+    let a = def("name: x\nrun: 'printf %s \"$TDE_FILE\" > \"$OUT\"'\n");
+    let shells: Vec<&str> = ["sh", "bash", "zsh", "fish", "csh", "tcsh"]
+        .into_iter()
+        .filter(|s| on_path(s))
+        .collect();
+    assert!(shells.contains(&"sh"));
+    for h in &hostile {
+        let mut cx = remote_row(Some("my-host"), &dir_s, &EVERYWHERE);
+        cx.values.insert(Var::File, h.clone());
+        let prepared = a.prepare(&cx).expect("over ssh");
+        // ssh hands its one command word to the login shell on the host. Nothing
+        // in it any of them reads specially: no newline, no `!`, no quote but the
+        // decoder's own two.
+        let word = &prepared.argv[4];
+        assert!(!word.contains(['\n', '!']), "{word}");
+        assert_eq!(word.matches('\'').count(), 2, "{word}");
+        for shell in &shells {
+            let _ = std::fs::remove_file(&out);
+            let status = std::process::Command::new(shell)
+                .args(["-c", word])
+                .env("OUT", &out)
+                .current_dir(&root)
+                .status()
+                .expect("shell runs");
+            assert!(status.success(), "{shell}: {h:?}: {word}");
+            let got = std::fs::read(&out).expect("written");
+            assert_eq!(got, h.as_bytes(), "{shell}: {h:?} came back as itself");
+            assert!(!std::path::Path::new(p).exists(), "{shell}: {h:?} ran");
+        }
+    }
+    // The directory the script changed to is the row's, spaces and quotes and all.
+    let a = def("name: x\nrun: 'pwd > \"$OUT\"'\n");
+    let cx = remote_row(Some("my-host"), &dir_s, &EVERYWHERE);
+    let word = a.prepare(&cx).expect("over ssh").argv[4].clone();
+    for shell in &shells {
+        let status = std::process::Command::new(shell)
+            .args(["-c", &word])
+            .env("OUT", &out)
+            .current_dir(&root)
+            .status()
+            .expect("shell runs");
+        assert!(status.success(), "{shell}");
+        let got = std::fs::read_to_string(&out).expect("written");
+        assert_eq!(got.trim_end_matches('\n'), dir_s, "{shell}");
+    }
+    // A directory that is not there stops it before the command runs.
+    let cx = remote_row(Some("my-host"), &format!("{dir_s}/gone"), &EVERYWHERE);
+    let a = def(&format!("name: x\nrun: touch {p}\n"));
+    let word = a.prepare(&cx).expect("over ssh").argv[4].clone();
+    let status = std::process::Command::new("sh")
+        .args(["-c", &word])
+        .current_dir(&root)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("sh runs");
+    assert!(!status.success());
+    assert!(!std::path::Path::new(p).exists(), "nothing ran");
+    let _ = std::fs::remove_dir_all(&root);
+}
