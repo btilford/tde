@@ -178,12 +178,7 @@ fn snapshot_wanted(env: Option<&OsStr>, config: Option<&Path>) -> bool {
 fn rex_stream(log: &EventLog, state: &Path) -> anyhow::Result<()> {
     let mut writer = rex::OneWriter::new(state);
     for line in io::stdin().lock().lines() {
-        let line = line?;
-        if let Some(e) = rex::parse_line(&line, unix_now())
-            && writer.may_write()
-        {
-            log.append(&e)?;
-        }
+        writer.record(log, &line?, unix_now())?;
     }
     Ok(())
 }

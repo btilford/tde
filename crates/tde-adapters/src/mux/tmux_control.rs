@@ -150,25 +150,18 @@ pub fn classify(line: &str) -> Line {
 /// Send `client`, which came to `_tde`, on to the next session, unless it is a
 /// control client (tde's own, or another tde's). Run beside the reader: it asks tmux.
 fn send_away(socket: &str, client: &str) {
-    let tmux = |args: &[&str]| {
-        Command::new("tmux")
-            .arg("-S")
-            .arg(socket)
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-    };
-    let control = tmux(&[
-        "display-message",
-        "-c",
-        client,
-        "-p",
-        "#{client_control_mode}",
-    ]);
-    if control.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "0")
-    {
-        let _ = tmux(&["switch-client", "-c", client, "-n"]);
+    let control = tmux(
+        socket,
+        &[
+            "display-message",
+            "-c",
+            client,
+            "-p",
+            "#{client_control_mode}",
+        ],
+    );
+    if control.is_ok_and(|mode| mode.trim() == "0") {
+        let _ = tmux(socket, &["switch-client", "-c", client, "-n"]);
     }
 }
 

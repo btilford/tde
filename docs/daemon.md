@@ -262,8 +262,9 @@ re-reads.
   read.
 - **The safety re-read.** Every `daemon.reread` seconds (default 60, at least 5; see
   [config.md](config.md#daemon)) the daemon reads a followed server even with no event.
-  A re-read that finds a change no event announced counts it as **missed** in
-  `tde daemon status`: a number that grows means events are being lost. What no event
+  A re-read that finds a change no event announced, and no event announces within
+  1.5 seconds (tmux checks titles and commands once a second), counts it as
+  **missed** in `tde daemon status`: a number that grows means events are being lost. What no event
   carries is left out of that count: a session's last activity (any output moves it)
   and the agents (from the event log). Those show at the next event or re-read.
 - **When events stop.** A control client that drops, a Rex connection that closes or

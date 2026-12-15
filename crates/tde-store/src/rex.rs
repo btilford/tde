@@ -100,6 +100,20 @@ impl OneWriter {
     pub fn release(&mut self) {
         self.held = None;
     }
+
+    /// Append the event in the `rex events --json` line `line` to `log`, seen at
+    /// `at`, when it is one tde keeps and this writer may write.
+    pub fn record(
+        &mut self,
+        log: &crate::event::EventLog,
+        line: &str,
+        at: i64,
+    ) -> Result<(), crate::StoreError> {
+        match parse_line(line, at) {
+            Some(e) if self.may_write() => log.append(&e),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// The event in one `rex events --json` line, or `None` for one tde ignores.

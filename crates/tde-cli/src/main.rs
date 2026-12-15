@@ -115,9 +115,10 @@ enum Command {
     Theme(ThemeArgs),
     /// Print every local item: hosts, projects, sessions, agents, bookmarks.
     Snapshot(SnapshotArgs),
-    /// Run the tde daemon: the local socket surfaces and producers talk to. Optional:
-    /// everything works without it. `--ensure` starts one in the background unless
-    /// one already answers.
+    /// Run the tde daemon: the local socket surfaces and producers talk to. The
+    /// surfaces start one (`TDE_DAEMON_AUTOSTART=0` turns that off); everything
+    /// works without it. `--ensure` starts one in the background unless one already
+    /// answers.
     Daemon(daemon::DaemonArgs),
     /// Push one record (JSON on stdin) to the daemon, which answers `get` with it,
     /// starting a daemon if none answers. A pushed value is data, never a command:
@@ -739,12 +740,10 @@ fn portal_float(config: &Config, config_path: &Path, args: &PortalArgs) -> Resul
     // Fail on an unknown view here, in the terminal the user is looking at, rather
     // than in a layer that closes with the error.
     tde_core::portal_view::resolve(&args.view, &config.views)?;
-    // The multiplexer this process runs in, from the environment only. `default_mux`
-    // is for reading sessions from a plain terminal; here it would open a popup on
-    // whichever client of the default server was last active.
-    if let Some(c) = &args.client {
-        tde_adapters::mux::capture_client(c);
-    }
+    // The multiplexer this process runs in, from the environment only (and the
+    // client `portal` captured). `default_mux` is for reading sessions from a plain
+    // terminal; here it would open a popup on whichever client of the default
+    // server was last active.
     let env = Env::from_process();
     let Some(kind) = mux::detect(&env, None, &SystemRunner) else {
         eprintln!(

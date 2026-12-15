@@ -194,9 +194,10 @@ impl Drop for Events {
     }
 }
 
-/// `rex` with `-S <server>` when one is named, never starting a server.
+/// `rex` with `-S <server>` when one is named, never starting a server: the one
+/// on `PATH`, or Rex's own ([`crate::runner::resolve`]).
 fn rex(server: Option<&str>) -> Command {
-    let mut cmd = Command::new("rex");
+    let mut cmd = Command::new(crate::runner::resolve("rex"));
     if let Some(s) = server {
         cmd.args(["-S", s]);
     }
@@ -280,7 +281,7 @@ fn stream(server: Option<&str>, handler: Handler) -> Result<Events, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("rex events: {e}"))?;
+        .map_err(|e| format!("rex events: {}", crate::runner::explain("rex", e)))?;
     let stdout = child.stdout.take().ok_or("rex events: no output")?;
     // Read beside the output, so a server that says much there never blocks it.
     let stderr = child.stderr.take().map(|mut e| {

@@ -109,6 +109,11 @@ mod unix {
     /// read this often.
     const DEBOUNCE_MAX: Duration = Duration::from_millis(150);
 
+    /// How long after a safety re-read finds a change an event may still announce
+    /// it before the change counts as missed: tmux's once-a-second check, and a
+    /// little more.
+    const MISSED_GRACE: Duration = Duration::from_millis(1500);
+
     /// The first wait before an event source is connected again; it doubles up to
     /// [`RECONNECT_MAX`] while connecting fails.
     const RECONNECT_MIN: Duration = Duration::from_secs(1);
@@ -469,6 +474,10 @@ mod unix {
         /// The read an event asked for failed: read on the poller's own clock (its
         /// back-off) until one succeeds, rather than wait for the safety re-read.
         retry: bool,
+        /// A safety re-read found a change no event had announced yet: an event
+        /// may still be on its way (tmux checks titles and commands every second).
+        /// Counted as missed once [`MISSED_GRACE`] passes with no event.
+        unannounced: Option<Instant>,
         /// Safety re-reads that found a change no event announced.
         missed: u64,
     }
@@ -687,11 +696,23 @@ mod unix {
                     let mut link = lock(&w.link);
                     link.dirty = None;
                     link.last = None;
+                    // The change the safety re-read found was announced after all.
+                    link.unannounced = None;
                 }
                 if self.read(w, Some(first)).failed {
                     lock(&w.link).retry = true;
                 }
                 return;
+            }
+            {
+                let mut link = lock(&w.link);
+                if link
+                    .unannounced
+                    .is_some_and(|t| t.elapsed() >= MISSED_GRACE)
+                {
+                    link.unannounced = None;
+                    link.missed += 1;
+                }
             }
             if lock(&w.link).retry {
                 let o = self.read(w, None);
@@ -704,8 +725,8 @@ mod unix {
                 .stored
                 .is_none_or(|t| t.elapsed() >= self.reread);
             if due && self.read(w, Some(Instant::now())).moved {
-                // The tree changed in a way an event announces, and none did.
-                lock(&w.link).missed += 1;
+                // The tree changed in a way an event announces, and none has yet.
+                lock(&w.link).unannounced.get_or_insert_with(Instant::now);
             }
         }
 
@@ -1085,11 +1106,7 @@ mod unix {
 
         /// Write the event in `line`, if it is one and this is the writer.
         fn line(&self, line: &str) {
-            if let Some(e) = tde_store::rex::parse_line(line, crate::unix_now())
-                && lock(&self.writer).may_write()
-            {
-                let _ = self.log.append(&e);
-            }
+            let _ = lock(&self.writer).record(&self.log, line, crate::unix_now());
         }
 
         /// A tap of this for one Rex event source: when the source ends (its tap is
@@ -1119,8 +1136,11 @@ mod unix {
             if let Some(w) = weak.upgrade() {
                 let mut link = lock(&w.link);
                 if matches!(state, LinkState::Up(_)) {
+                    // The full read on connecting starts after now: a change left
+                    // unread from before the source dropped was polled meanwhile,
+                    // and a poll since must not stand in for this read.
                     let now = Instant::now();
-                    link.dirty.get_or_insert(now);
+                    link.dirty = Some(now);
                     link.last = Some(now);
                 }
                 link.state = state;
@@ -2167,8 +2187,21 @@ mod unix {
             std::thread::sleep(Duration::from_millis(100));
             e.sessions.store(3, AtomicOrdering::SeqCst);
             let took = e.until("the re-read", |r| r.missed == 1);
-            assert!(took < Duration::from_secs(2), "{took:?}");
+            assert!(took < Duration::from_secs(3), "{took:?}");
             assert_eq!(e.sessions_held(), 3);
+        }
+
+        /// A change the safety re-read finds just before its event comes (a title
+        /// tmux checks once a second) is not missed.
+        #[test]
+        fn a_late_event_is_not_missed() {
+            let e = Evented::start(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(100));
+            e.sessions.store(3, AtomicOrdering::SeqCst);
+            e.until("the re-read", |_| e.sessions_held() == 3);
+            e.note(Note::Changed("%subscription-changed".into()));
+            std::thread::sleep(MISSED_GRACE + Duration::from_millis(500));
+            assert_eq!(e.record().missed, 0);
         }
 
         /// A source that drops is polled meanwhile, with a warning, and connected
@@ -2183,7 +2216,7 @@ mod unix {
             std::thread::sleep(PANES_EVERY * 2 + Duration::from_millis(200));
             assert!(e.reads() > down, "polled while down");
             assert_eq!(e.record().every_ms, 1000);
-            // Changed while reads fail: the first read that works must find it.
+            // Changed after the last poll: the full read on connecting finds it.
             e.sessions.store(4, AtomicOrdering::SeqCst);
             *lock(&e.fail) = false;
             e.until("up again", |r| r.events.is_some() && r.down.is_none());

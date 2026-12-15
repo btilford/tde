@@ -1716,7 +1716,7 @@ pub fn export_rex_views(prefix: &[Key], views: &[(String, Vec<Key>)]) -> String 
         seq.extend(keys.iter().map(|k| lua_key(*k)));
         let _ = writeln!(
             out,
-            "rex.bind(\"{}\", \"tde_portal_{name}\") -- tde portal --float --view {name}",
+            "rex.bind(\"{}\", \"tde_portal_{name}\") -- tde portal --float --view {name} --client <ctx.client_id>",
             seq.join(">")
         );
     }
@@ -2092,7 +2092,7 @@ pub fn export_rex_nav(prefix: &[Key], keys: &[Key]) -> String {
     let mut seq: Vec<String> = prefix.iter().map(|k| lua_key(*k)).collect();
     seq.extend(keys.iter().map(|k| lua_key(*k)));
     format!(
-        "rex.bind(\"{}\", \"tde_nav\") -- tde nav --toggle\n",
+        "rex.bind(\"{}\", \"tde_nav\") -- tde nav --toggle --client <ctx.client_id>\n",
         seq.join(">")
     )
 }
@@ -2169,7 +2169,7 @@ pub fn export_rex_attention(prefix: &[Key], keys: &[Key]) -> String {
     let mut seq: Vec<String> = prefix.iter().map(|k| lua_key(*k)).collect();
     seq.extend(keys.iter().map(|k| lua_key(*k)));
     format!(
-        "rex.bind(\"{}\", \"tde_attention\") -- tde portal --float --attention\n",
+        "rex.bind(\"{}\", \"tde_attention\") -- tde portal --float --attention --client <ctx.client_id>\n",
         seq.join(">")
     )
 }
@@ -2243,7 +2243,7 @@ pub fn export_rex_dash(prefix: &[Key], keys: &[Key]) -> String {
     let mut seq: Vec<String> = prefix.iter().map(|k| lua_key(*k)).collect();
     seq.extend(keys.iter().map(|k| lua_key(*k)));
     format!(
-        "rex.bind(\"{}\", \"tde_dash\") -- tde dash in a float\n",
+        "rex.bind(\"{}\", \"tde_dash\") -- tde dash in a float, --client <ctx.client_id>\n",
         seq.join(">")
     )
 }
@@ -3846,7 +3846,7 @@ mod jump_tests {
         let r = export_rex_nav(&parse_keys("C-b").expect("prefix"), &keys);
         assert_eq!(
             r,
-            "rex.bind(\"ctrl+b>a>n\", \"tde_nav\") -- tde nav --toggle\n"
+            "rex.bind(\"ctrl+b>a>n\", \"tde_nav\") -- tde nav --toggle --client <ctx.client_id>\n"
         );
     }
 
@@ -3876,7 +3876,7 @@ mod jump_tests {
         let r = export_rex_attention(&parse_keys("C-b").expect("prefix"), &aa);
         assert_eq!(
             r,
-            "rex.bind(\"ctrl+b>a>a\", \"tde_attention\") -- tde portal --float --attention\n"
+            "rex.bind(\"ctrl+b>a>a\", \"tde_attention\") -- tde portal --float --attention --client <ctx.client_id>\n"
         );
         assert_eq!(
             export_rex_attention(&parse_keys("C-b").expect("prefix"), &[]),
@@ -3918,7 +3918,7 @@ mod jump_tests {
         assert_eq!(export_tmux_dash(&nav, &aa, &[]).expect("none"), "");
         assert_eq!(
             export_rex_dash(&parse_keys("C-b").expect("prefix"), &ad),
-            "rex.bind(\"ctrl+b>a>d\", \"tde_dash\") -- tde dash in a float\n"
+            "rex.bind(\"ctrl+b>a>d\", \"tde_dash\") -- tde dash in a float, --client <ctx.client_id>\n"
         );
         // It reads back as the export's own, from the rc file and from list-keys.
         let bind = t.lines().last().unwrap_or_default();
