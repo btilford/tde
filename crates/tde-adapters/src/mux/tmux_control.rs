@@ -114,6 +114,7 @@ const TREE_NOTES: &[&str] = &[
     "%unlinked-window-renamed",
     "%layout-change",
     "%client-session-changed",
+    "%client-detached",
     "%pane-mode-changed",
     "%subscription-changed",
 ];
@@ -131,9 +132,11 @@ pub fn classify(line: &str) -> Line {
     }
     if name == "%client-session-changed"
         && let Some(rest) = line.strip_prefix("%client-session-changed ")
+        // `<client> <session id> <name>`: a client's name has no spaces, a
+        // session's may.
         && let Some((client, session)) = rest
-            .rsplit_once(' ')
-            .and_then(|(head, session)| Some((head.rsplit_once(' ')?.0, session)))
+            .split_once(' ')
+            .and_then(|(client, tail)| Some((client, tail.split_once(' ')?.1)))
         && session == CONTROL_SESSION
     {
         return Line::Landed(client.to_owned());
@@ -260,7 +263,9 @@ impl Control {
         }
         if tmux(socket, &["has-session", "-t", &exact()]).is_err() {
             // Another daemon on this server may have made it meanwhile: then the
-            // session is there either way.
+            // session is there either way. A server that died since the look above
+            // is started again by this, as `_tde` alone; the client lets it go
+            // once attached (it looks at the server then).
             let made = tmux(
                 socket,
                 &[
@@ -470,7 +475,15 @@ mod tests {
             Line::Landed("/dev/pts/3".to_owned())
         );
         assert_eq!(classify("%output %1 hi"), Line::Other);
-        assert_eq!(classify("%client-detached /dev/pts/3"), Line::Other);
+        // Attached counts change: the tree says whether a session is attached.
+        assert_eq!(
+            classify("%client-detached /dev/pts/3"),
+            Line::Changed("%client-detached".to_owned())
+        );
+        assert_eq!(
+            classify("%client-session-changed /dev/pts/3 $4 x _tde"),
+            Line::Changed("%client-session-changed".to_owned())
+        );
         assert_eq!(classify("%exit"), Line::Exit(String::new()));
         assert_eq!(
             classify("%exit server exited"),

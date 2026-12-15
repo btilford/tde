@@ -420,3 +420,19 @@ fn a_user_client_never_lands_in_tdes_session() {
     }
     assert!(server.has_session(CONTROL_SESSION));
 }
+
+/// A client detaching changes whether its session is attached: announced.
+#[test]
+fn a_detach_is_announced() {
+    let Some(mut server) = Server::start() else {
+        return;
+    };
+    let user = server.attach("user");
+    let (tx, rx) = channel();
+    let _control = Control::connect(&server.socket, tx).expect("connect");
+    std::thread::sleep(Duration::from_millis(300));
+    drain(&rx);
+    server.ok(&["detach-client", "-t", &user]);
+    let (_, took) = changed_within(&rx, Duration::from_secs(2)).expect("a change");
+    assert!(took < Duration::from_millis(200), "{took:?}");
+}

@@ -354,8 +354,8 @@ control client.
   does from a `rex events` pipe. Both keep reading; one of them writes, by a lock in the
   state directory (`rex-events.lock`). The daemon takes it as its stream starts, if it
   is free, and lets go when the stream ends (Rex stopped, or no surface asked for Rex
-  for 30 seconds); a hook pipe that is running then takes over at its next event. No
-  event is written twice.
+  for 30 seconds); a hook pipe that is running then takes over at its next event. At
+  that handover an event may be written twice, which changes no status.
 
 To see the cache:
 

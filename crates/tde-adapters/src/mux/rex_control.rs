@@ -409,7 +409,11 @@ mod control {
                     {
                         return Ok(Err(format!("session.attach_all failed: {msg}")));
                     }
-                    return Ok(Ok(msg.get("seq").and_then(Value::as_u64).unwrap_or(0)));
+                    // No number: no gap can be told, and none is looked for.
+                    return Ok(Ok(msg
+                        .get("seq")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(u64::MAX)));
                 }
             }
         })();
@@ -438,7 +442,9 @@ mod control {
                         continue;
                     }
                     // An event without a number cannot be checked for a gap: taken.
-                    if let Some(n) = msg.get("seq").and_then(Value::as_u64) {
+                    if let Some(n) = msg.get("seq").and_then(Value::as_u64)
+                        && seq != u64::MAX
+                    {
                         if n <= seq {
                             continue; // in the snapshot already
                         }

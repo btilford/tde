@@ -70,8 +70,9 @@ pub const EVENTS_LOCK: &str = "rex-events.lock";
 /// One of the writers of the agents' Rex events ([`EVENTS_LOCK`]). Each writer
 /// keeps reading its stream; only the one that holds the lock writes. A writer
 /// takes the lock at the first line it sees free and holds it until it is dropped
-/// or [`OneWriter::release`]d, so the other takes over at its next line and no
-/// event is written twice.
+/// or [`OneWriter::release`]d, so the other takes over at its next line. At a
+/// handover a writer that is behind may write an event the other already wrote:
+/// the same record again, which a reader folds to the same status.
 #[derive(Debug)]
 pub struct OneWriter {
     lock: std::path::PathBuf,

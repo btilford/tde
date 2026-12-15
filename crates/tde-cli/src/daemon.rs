@@ -104,6 +104,11 @@ mod unix {
     /// split: the layout, the active pane, the subscription).
     const DEBOUNCE: Duration = Duration::from_millis(50);
 
+    /// The longest a burst of events holds its read back: a stream that never
+    /// pauses for [`DEBOUNCE`] (titles animating in several Rex blocks) is still
+    /// read this often.
+    const DEBOUNCE_MAX: Duration = Duration::from_millis(150);
+
     /// The first wait before an event source is connected again; it doubles up to
     /// [`RECONNECT_MAX`] while connecting fails.
     const RECONNECT_MIN: Duration = Duration::from_secs(1);
@@ -673,7 +678,10 @@ mod unix {
                     let Some(left) = DEBOUNCE.checked_sub(last.elapsed()) else {
                         break;
                     };
-                    std::thread::sleep(left);
+                    let Some(cap) = DEBOUNCE_MAX.checked_sub(first.elapsed()) else {
+                        break;
+                    };
+                    std::thread::sleep(left.min(cap));
                 }
                 {
                     let mut link = lock(&w.link);
@@ -790,14 +798,21 @@ mod unix {
         fn refold(&self) {
             let mut changed = false;
             for w in self.pollers() {
-                let mut view = lock(&w.view);
-                if view.stored.is_none() {
+                // As a read does: a read in flight folded the log before this
+                // change and would store over this fold.
+                let _refreshing = lock(&w.refreshing);
+                let (stored, mut sessions) = {
+                    let view = lock(&w.view);
+                    (view.stored.is_some(), view.sessions.clone())
+                };
+                if !stored {
                     continue;
                 }
-                let mut sessions = view.sessions.clone();
+                // Folded without the view held: it reads the event log.
+                let before = sessions.clone();
                 (self.fold)(&mut sessions);
-                if sessions != view.sessions {
-                    view.sessions = sessions;
+                if sessions != before {
+                    lock(&w.view).sessions = sessions;
                     changed = true;
                 }
             }
@@ -2123,6 +2138,26 @@ mod unix {
             std::thread::sleep(Duration::from_millis(200));
             assert_eq!(e.reads(), before + 1, "a burst is one read");
             assert_eq!(e.record().missed, 0);
+        }
+
+        /// Events that never pause for the debounce (titles animating in several
+        /// Rex blocks) still let a read through within [`DEBOUNCE_MAX`].
+        #[test]
+        fn an_endless_burst_is_still_read() {
+            let e = Evented::start(Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(300));
+            e.sessions.store(2, AtomicOrdering::SeqCst);
+            let start = Instant::now();
+            while e.sessions_held() != 2 {
+                assert!(start.elapsed() < Duration::from_secs(2), "never read");
+                e.note(Note::Changed("title_changed".into()));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                start.elapsed() < Duration::from_millis(300),
+                "{:?}",
+                start.elapsed()
+            );
         }
 
         /// The safety re-read finds a change no event announced, and counts it.
