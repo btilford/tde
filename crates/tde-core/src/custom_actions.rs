@@ -1264,6 +1264,7 @@ impl Context {
 }
 
 pub mod binds;
+pub mod presets;
 
 #[cfg(test)]
 mod tests;
