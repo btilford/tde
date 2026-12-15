@@ -552,3 +552,43 @@ fn keys_that_land_take_their_groups_place_and_nothing_above_moves() {
     typed(&mut m, query);
     assert_eq!(m.shown().first().map(|e| e.source), Some(Source::Tmux));
 }
+
+#[test]
+fn your_actions_keys_and_the_nav_menu_are_in_the_tde_group() {
+    use tde_core::custom_actions::binds::{Bound, Scope, Surface};
+    let keys = KeysConfig::default();
+    let keymap = Keymap::from_config(&keys).expect("keymap");
+    let nav = NavKeys::from_config(&keys).expect("nav keys");
+    let e = Exports {
+        actions: vec![("lazygit".to_owned(), Key::Char('g'))],
+        root: vec![(
+            "lazygit".to_owned(),
+            Key::Alt('g'),
+            "keys.root.M-g".to_owned(),
+        )],
+        inside: vec![Bound {
+            scope: Scope::Nav,
+            key: Key::Char('G'),
+            action: "review".to_owned(),
+            override_default: true,
+            entry: "keys.nav.G".to_owned(),
+        }],
+        menu_only: vec![(Surface::Context, "notes".to_owned())],
+        ..exports()
+    };
+    let got: Vec<(String, String)> = tde_entries(&keymap, &nav, Some(&e))
+        .into_iter()
+        .map(|x| (x.keys, x.what))
+        .collect();
+    for want in [
+        ("prefix a x g", "run lazygit"),
+        ("M-g", "run lazygit"),
+        ("G", "run review"),
+        (":run notes", "run notes"),
+    ] {
+        assert!(
+            got.iter().any(|(k, w)| k == want.0 && w == want.1),
+            "{want:?} in {got:?}"
+        );
+    }
+}

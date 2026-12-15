@@ -10516,8 +10516,11 @@ fn an_action_key_is_bound_after_prefix_a_x() {
     ]);
     assert!(o.status.success(), "{}", stderr(&o));
     let out = stdout(&o);
+    // `x` opens the which-key over the actions' keys, then their table.
     assert!(
-        out.contains("bind-key -T tde-nav x switch-client -T tde-actions\n"),
+        out.lines().any(|l| l.starts_with("bind-key -T tde-nav x ")
+            && l.contains("tde keys --which-key --actions")
+            && l.contains("switch-client -T tde-actions")),
         "{out}"
     );
     assert!(
@@ -10525,5 +10528,208 @@ fn an_action_key_is_bound_after_prefix_a_x() {
             "bind-key -T tde-actions g run-shell -b \"tde run lazygit --target '#{pane_id}'\"\n"
         ),
         "{out}"
+    );
+}
+
+#[test]
+fn action_keys_in_every_scope_are_exported_listed_and_checked() {
+    let dir = scratch("action-keys-scopes");
+    fs::write(
+        dir.join("tmux.conf"),
+        "# fixture\nbind-key -n M-g display-popup lazygit\n",
+    )
+    .expect("write");
+    let p = dir.join("config.yaml");
+    fs::write(
+        &p,
+        "keys:\n  tmux: tmux.conf\n  global: {r: review}\n  root: {M-g: lazygit}\n  nav: {G: lazygit}\n\
+         actions:\n  - name: lazygit\n    run: lazygit\n    bind: [{key: M-l, scope: context}]\n  \
+         - name: review\n    run: tuicr\n    menu: [nav]\n",
+    )
+    .expect("write");
+    let o = tde_with(&p, &["keys", "export", "tmux"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains(
+            "bind-key -T tde-actions r run-shell -b \"tde run review --target '#{pane_id}'\"\n"
+        ),
+        "keys.global is after prefix a x: {out}"
+    );
+    assert!(
+        out.contains("bind-key -n M-g run-shell -b \"tde run lazygit --target '#{pane_id}'\"\n"),
+        "keys.root has no prefix: {out}"
+    );
+    assert!(out.contains("tde keys --which-key --actions"), "{out}");
+    let o = tde_with(&p, &["keys", "export", "rex"]);
+    let out = stdout(&o);
+    assert!(
+        out.contains("rex.bind(\"alt+g\", \"tde_run_lazygit\")"),
+        "{out}"
+    );
+    assert!(out.contains(">a>x>r\", \"tde_run_review\")"), "{out}");
+
+    let o = tde_with(&p, &["keys"]);
+    let out = stdout(&o);
+    assert!(
+        out.contains("a x r") && out.contains("tde run review"),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("lazygit") && l.contains("M-g") && l.contains("no prefix")),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("lazygit") && l.contains("the nav (keys.nav.G)")),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("review") && l.contains("menus.nav")),
+        "{out}"
+    );
+
+    let o = tde_with(&p, &["keys", "--check"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    let out = stdout(&o);
+    assert!(
+        out.lines().any(|l| l.contains("M-g")
+            && l.contains("keys.root.M-g")
+            && l.contains("display-popup lazygit (")
+            && l.contains("tmux.conf:2)")),
+        "{out}"
+    );
+}
+
+/// Keys tmux reads as syntax, after a modifier and alone, load into a scratch tmux
+/// server as the keys they are: `M-;` once failed with `unknown key: M-`.
+#[cfg(unix)]
+#[test]
+fn action_keys_tmux_reads_as_syntax_load_into_tmux() {
+    let dir = scratch("action-keys-syntax");
+    let p = dir.join("config.yaml");
+    let root = [
+        "M-;", "M-\"", "M-'", "M-#", "M-$", "M-~", "M-{", "M-}", "M-\\", "C-#",
+    ];
+    let mut yaml = String::from("keys:\n  root:\n");
+    for k in root {
+        yaml.push_str(&format!("    '{}': lazygit\n", k.replace('\'', "''")));
+    }
+    yaml.push_str("  global: {';': lazygit, '\"': lazygit}\n");
+    yaml.push_str("actions:\n  - name: lazygit\n    run: lazygit\n");
+    fs::write(&p, yaml).expect("write");
+    let o = tde_with(&p, &["keys", "export", "tmux"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let keys = dir.join("keys.conf");
+    fs::write(&keys, stdout(&o)).expect("write");
+    let Some(t) = PrivateTmux::start("action-syntax", "sleep 30") else {
+        return;
+    };
+    t.tmux(&["source-file", keys.to_str().expect("utf-8")]);
+    let bound = t.tmux(&["list-keys", "-T", "root"]);
+    let runs = bound
+        .lines()
+        .filter(|l| l.contains("tde run lazygit"))
+        .count();
+    assert_eq!(runs, root.len(), "{bound}");
+    let table = t.tmux(&["list-keys", "-T", "tde-actions"]);
+    assert_eq!(
+        table
+            .lines()
+            .filter(|l| l.contains("tde run lazygit"))
+            .count(),
+        2,
+        "{table}"
+    );
+}
+
+/// A `bind:` on a key a surface binds is refused when the config loads, so `tde
+/// run` refuses it as the nav would, with the file, line and column.
+#[test]
+fn tde_run_refuses_a_bind_on_a_surface_key_with_its_line_and_column() {
+    let dir = scratch("run-bind-override");
+    let p = dir.join("config.yaml");
+    fs::write(
+        &p,
+        "actions:\n  - name: lazygit\n    run: lazygit\n    bind: [{key: o, scope: nav}]\n",
+    )
+    .expect("write");
+    let o = run_with(&p, &["lazygit", "--fake", "--print"]);
+    assert!(!o.status.success(), "{}", stdout(&o));
+    let err = stderr(&o);
+    assert!(
+        err.contains("config.yaml:4:12: actions[lazygit].bind[0]: o is the nav's nav:go"),
+        "{err}"
+    );
+}
+
+/// `tde keys --which-key --fake --actions` with no `--config` reads sample actions,
+/// never the default config file: a broken one there is not even read.
+#[test]
+fn the_fake_actions_which_key_never_reads_the_default_config() {
+    let dir = scratch("which-key-fake-actions");
+    let conf = dir.join("config").join("tde");
+    fs::create_dir_all(&conf).expect("dir");
+    fs::write(conf.join("config.yaml"), "not_a_key: [\n").expect("write");
+    let run = |args: &[&str]| {
+        bin()
+            .args(args)
+            .env_remove("TDE_CONFIG")
+            .env("HOME", &dir)
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .output()
+            .expect("run tde")
+    };
+    for args in [
+        &["keys", "--which-key", "--fake", "--actions"][..],
+        &["keys", "--which-key", "--fake"][..],
+    ] {
+        let o = run(args);
+        let err = stderr(&o);
+        // Off a terminal it stops there, after the actions are known: a sample
+        // action has a key, so it never says there is none.
+        assert!(err.contains("needs a terminal"), "{args:?}: {err}");
+        assert!(!err.contains("config.yaml"), "{args:?}: {err}");
+    }
+    // Without --fake the default config is read, and its error shows.
+    let o = run(&["keys", "--which-key", "--actions"]);
+    assert!(stderr(&o).contains("config.yaml"), "{}", stderr(&o));
+}
+
+#[test]
+fn a_bind_on_a_tde_key_is_refused_unless_it_overrides() {
+    let dir = scratch("action-bind-override");
+    let p = dir.join("config.yaml");
+    let write = |extra: &str| {
+        fs::write(
+            &p,
+            format!(
+                "actions:\n  - name: lazygit\n    run: lazygit\n    bind: [{{key: x, scope: nav{extra}}}]\n"
+            ),
+        )
+        .expect("write");
+    };
+    write("");
+    let o = tde_with(&p, &["keys", "export", "tmux"]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(
+        err.contains("actions[lazygit].bind[0]: x is the nav's nav:close")
+            && err.contains("override: true"),
+        "{err}"
+    );
+    write(", override: true");
+    let o = tde_with(&p, &["keys", "export", "tmux"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    // An unknown name names its line and column.
+    fs::write(&p, "keys:\n  global:\n    g: nosuch\n").expect("write");
+    let o = tde_with(&p, &["keys"]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(
+        err.contains("config.yaml:3:8: keys.global.g: no action named \"nosuch\""),
+        "{err}"
     );
 }

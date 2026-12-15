@@ -27,6 +27,13 @@ use crate::view::{Look, fit, width};
 /// The box's widest: the board's 76 columns.
 pub const WIDTH: u16 = 76;
 
+/// The keys that close the which-key with nothing chosen: Esc, `C-c` and `C-g`. A
+/// grid entry on one of them could never be chosen, so the export opens the which-key
+/// only over keys that are none of these ([`crate::bindfiles::export_tmux_sub`]).
+pub const fn cancels(key: Key) -> bool {
+    matches!(key, Key::Esc | Key::Ctrl('c' | 'g'))
+}
+
 /// What a key did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -42,16 +49,18 @@ pub enum Outcome {
 /// that did nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhichKey {
-    sub: Key,
+    sub: String,
     entries: Vec<SubEntry>,
     note: Option<String>,
 }
 
 impl WhichKey {
-    /// The which-key for `entries` after `sub` ([`crate::bindfiles::Exports::sub_entries`]).
-    pub const fn new(sub: Key, entries: Vec<SubEntry>) -> Self {
+    /// The which-key for `entries` after `prefix <sub>`
+    /// ([`crate::bindfiles::Exports::sub_entries`]); `sub` is the keys after the
+    /// prefix, `a` or `a x`.
+    pub fn new(sub: impl Into<String>, entries: Vec<SubEntry>) -> Self {
         Self {
-            sub,
+            sub: sub.into(),
             entries,
             note: None,
         }
@@ -65,7 +74,7 @@ impl WhichKey {
     /// Take a key.
     pub fn key(&mut self, key: Key) -> Outcome {
         self.note = None;
-        if matches!(key, Key::Esc | Key::Ctrl('c' | 'g')) {
+        if cancels(key) {
             return Outcome::Cancel;
         }
         match self.entries.iter().find(|e| e.key == key) {
@@ -98,7 +107,7 @@ impl WhichKey {
                 let text_style = if on { Style::new() } else { look.muted() };
                 let k = e.key.to_string();
                 let label = if on {
-                    e.label.to_owned()
+                    e.label.clone()
                 } else {
                     format!("{} (not yet)", e.label)
                 };
@@ -183,9 +192,13 @@ mod tests {
 
     fn sample() -> WhichKey {
         let c = Key::Char;
-        let e = |key, label, live| SubEntry { key, label, live };
+        let e = |key, label: &str, live| SubEntry {
+            key,
+            label: label.to_owned(),
+            live,
+        };
         WhichKey::new(
-            c('a'),
+            "a",
             vec![
                 e(c('p'), "portal", false),
                 e(c('\''), "jump to mark", true),

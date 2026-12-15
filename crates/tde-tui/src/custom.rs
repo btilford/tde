@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use tde_core::custom_actions::{ActionDef, Context, Facts, matching};
+use tde_core::custom_actions::binds::{Bound, Menus, Scope, Section, Surface};
+use tde_core::custom_actions::{ActionDef, Context, Facts, find};
 use tde_core::{EntityKind, Item};
 
 use crate::entry::{Entry, HostStatus, RowKind};
@@ -17,12 +18,18 @@ pub struct Actions {
     pub defs: Arc<Vec<ActionDef>>,
     /// What git knows of a row's directory.
     pub facts: Arc<dyn Facts + Send + Sync>,
+    /// `menus:`, as the config sets it.
+    pub menus: Arc<Menus>,
+    /// The keys that run an action, every scope ([`bindings`]).
+    pub bound: Arc<Vec<Bound>>,
 }
 
 impl std::fmt::Debug for Actions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Actions")
             .field("defs", &self.defs)
+            .field("menus", &self.menus)
+            .field("bound", &self.bound)
             .finish_non_exhaustive()
     }
 }
@@ -32,8 +39,19 @@ impl Default for Actions {
         Self {
             defs: Arc::new(Vec::new()),
             facts: Arc::new(tde_core::custom_actions::NoFacts),
+            menus: Arc::new(Menus::new()),
+            bound: Arc::new(Vec::new()),
         }
     }
+}
+
+/// The keys that run your actions, from `keys:`, each action's `key` and its
+/// `bind:` ([`tde_core::custom_actions::binds::bindings`]). A loaded config has been
+/// checked already, a `bind:` on a key tde binds by default included; the error
+/// (`actions[lazygit].bind[1]: …`) is for a config built some other way.
+pub fn bindings(config: &tde_core::Config) -> Result<Vec<Bound>, String> {
+    tde_core::custom_actions::binds::bindings(&config.keys, &config.actions)
+        .map_err(|(entry, message)| format!("{entry}: {message}"))
 }
 
 /// An action a menu offers for a row, with the letter that runs it there.
@@ -50,6 +68,20 @@ pub struct Offered {
 }
 
 impl Actions {
+    /// The config's actions, menus and keys ([`bindings`]), with `facts` to read
+    /// git. Fails on a `bind:` that takes a key tde binds without `override`.
+    pub fn from_config(
+        config: &tde_core::Config,
+        facts: Arc<dyn Facts + Send + Sync>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            defs: Arc::new(config.actions.clone()),
+            facts,
+            menus: Arc::new(config.menus.clone()),
+            bound: Arc::new(bindings(config)?),
+        })
+    }
+
     /// Whether there are any.
     pub fn is_empty(&self) -> bool {
         self.defs.is_empty()
@@ -67,20 +99,45 @@ impl Actions {
         self.defs.iter().any(ActionDef::needs_facts)
     }
 
-    /// The actions that apply to `cx` (already [`Actions::probed`]), keyed for a
-    /// menu whose own keys are `taken`.
-    pub fn offered(&self, cx: &Context, taken: &[char]) -> Vec<Offered> {
+    /// The menu of `surface` ([`tde_core::custom_actions::binds::menu`]).
+    pub fn menu(&self, surface: Surface) -> Vec<Section> {
+        tde_core::custom_actions::binds::menu(surface, &self.menus, &self.defs)
+    }
+
+    /// Your actions in the menu of `surface`, in its order.
+    pub fn menu_actions(&self, surface: Surface) -> Vec<String> {
+        tde_core::custom_actions::binds::menu_actions(surface, &self.menus, &self.defs)
+    }
+
+    /// The action `key` runs in `scope`, if one does.
+    pub fn key_action(&self, scope: Scope, key: Key) -> Option<&str> {
+        self.bound
+            .iter()
+            .find(|b| b.scope == scope && b.key == key)
+            .map(|b| b.action.as_str())
+    }
+
+    /// The keys that run an action in `scope`, in order.
+    pub fn keys_in(&self, scope: Scope) -> Vec<&Bound> {
+        self.bound.iter().filter(|b| b.scope == scope).collect()
+    }
+
+    /// The actions among `names` (in that order) that apply to `cx` (already
+    /// [`Actions::probed`]), keyed for a menu whose own keys are `taken`.
+    pub fn offered(&self, names: &[String], cx: &Context, taken: &[char]) -> Vec<Offered> {
         self.keyed(
-            matching(&self.defs, cx).into_iter().map(|a| (a, false)),
+            self.named(names)
+                .filter(|a| a.check(cx).is_ok())
+                .map(|a| (a, false)),
             taken,
         )
     }
 
     /// [`Actions::offered`] before git has answered for `cx`: the actions that need
     /// no git and apply, and every one that needs git, marked loading.
-    pub fn offered_loading(&self, cx: &Context, taken: &[char]) -> Vec<Offered> {
+    pub fn offered_loading(&self, names: &[String], cx: &Context, taken: &[char]) -> Vec<Offered> {
         self.keyed(
-            self.defs.iter().filter_map(|a| {
+            self.named(names).filter_map(|a| {
                 if a.needs_facts() {
                     Some((a, true))
                 } else {
@@ -91,6 +148,10 @@ impl Actions {
         )
     }
 
+    fn named<'a>(&'a self, names: &'a [String]) -> impl Iterator<Item = &'a ActionDef> + 'a {
+        names.iter().filter_map(|n| find(&self.defs, n).ok())
+    }
+
     fn keyed<'a>(
         &self,
         actions: impl Iterator<Item = (&'a ActionDef, bool)>,
@@ -99,11 +160,11 @@ impl Actions {
         let mut used: Vec<char> = taken.to_vec();
         actions
             .map(|(a, loading)| {
-                let own = a.key.as_ref().and_then(|k| match k.key() {
+                let action_key = a.key.as_ref().and_then(|k| match k.key() {
                     Key::Char(c) if !used.contains(&c) => Some(c),
                     _ => None,
                 });
-                let key = own.or_else(|| ('1'..='9').find(|d| !used.contains(d)));
+                let key = action_key.or_else(|| ('1'..='9').find(|d| !used.contains(d)));
                 used.extend(key);
                 Offered {
                     key,
@@ -293,7 +354,8 @@ mod tests {
             )),
             ..Actions::default()
         };
-        let got = a.offered(&Context::default(), &['s', 'n']);
+        let names: Vec<String> = a.defs.iter().map(|d| d.name.clone()).collect();
+        let got = a.offered(&names, &Context::default(), &['s', 'n']);
         assert_eq!(
             got,
             [

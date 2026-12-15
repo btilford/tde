@@ -8,10 +8,27 @@
           "description": "Open on its `on` events without asking. Needs `on`.",
           "type": "boolean"
         },
+        "bind": {
+          "description": "More keys that run it, after `keys:`: `g` (after `prefix a x`, like `key`)\nor `{key: G, scope: nav}`, the scope `global`, `root`, `portal`, `nav` or\n`context`. A key tde binds there by default needs `override: true`.",
+          "items": {
+            "$ref": "#/$defs/Bind"
+          },
+          "type": "array"
+        },
         "key": {
           "description": "One key after `prefix a x` that runs it on the pane you are in, for\n`tde keys export`.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "menu": {
+          "description": "The menus it is in, after what `menus:` lists: `[portal, nav, context]`.\nUnset: the portal's, when `menus.portal` is unset. `[]`: none.",
+          "items": {
+            "$ref": "#/$defs/Surface2"
+          },
+          "type": [
+            "array",
             "null"
           ]
         },
@@ -174,6 +191,42 @@
           "description": "The selected row."
         }
       },
+      "type": "object"
+    },
+    "Bind": {
+      "anyOf": [
+        {
+          "description": "`g`: after `prefix a x`, like `key`.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/BindFull",
+          "description": "`{key: G, scope: nav, override: true}`."
+        }
+      ],
+      "description": "One entry of an action's `bind:`: a key alone (after `prefix a x`), or a key\nwith its scope and whether it may take a key tde binds there."
+    },
+    "BindFull": {
+      "additionalProperties": false,
+      "description": "The long form of a `bind:` entry.",
+      "properties": {
+        "key": {
+          "description": "One key, as tde writes keys: `g`, `G`, `C-g`, `M-g`, `f5`.",
+          "type": "string"
+        },
+        "override": {
+          "description": "Take the key even where tde binds it by default (`j` in the nav, say). No\npreset ever binds `C-h` `C-j` `C-k` `C-l` (decision 57); a `bind:` may only\nwith this.",
+          "type": "boolean"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope",
+          "default": "global",
+          "description": "`global` (after `prefix a x`, the default), `root` (no prefix), `portal`,\n`nav` or `context`."
+        }
+      },
+      "required": [
+        "key"
+      ],
       "type": "object"
     },
     "BookmarkDef": {
@@ -784,6 +837,13 @@
           },
           "type": "array"
         },
+        "context": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The context sidebar's keys for your actions: one key to an action's name\n(`G: lazygit`), run on the pane the sidebar shows. It replaces the sidebar's\nown key there.",
+          "type": "object"
+        },
         "context_toggle": {
           "default": [
             "a c"
@@ -803,6 +863,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "global": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Keys after `prefix a x` that run one of your actions on the pane you are in,\nfor `tde keys export`: one key to an action's name (`g: lazygit`), as an\naction's own `key` does.",
+          "type": "object"
         },
         "history": {
           "additionalProperties": {
@@ -843,7 +910,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "The nav's keys added over its defaults: one key to a `nav:` action, for\nexample `n: nav:toggle`, or `none` to unbind it. Run `tde keys` for the names.",
+          "description": "The nav's keys added over its defaults: one key to a `nav:` action, for\nexample `n: nav:toggle`, or `none` to unbind it. Run `tde keys` for the names.\nOne of your actions by its bare name (`G: lazygit`) runs it on the row.",
           "type": "object"
         },
         "nav_toggle": {
@@ -861,7 +928,7 @@
             "type": "string"
           },
           "default": {},
-          "description": "Normal-mode keys added over the preset: a key spec to an action name, for\nexample `x: tde:kill` or `\"d d\": tde:kill`. `none` unbinds the key. Run\n`tde keys` for the action names.",
+          "description": "Normal-mode keys added over the preset: a key spec to an action name, for\nexample `x: tde:kill` or `\"d d\": tde:kill`. `none` unbinds the key. Run\n`tde keys` for the action names. One key to one of your actions by its bare\nname (`G: lazygit`) runs it on the cursor's row.",
           "type": "object"
         },
         "observe": {
@@ -887,6 +954,13 @@
             "string",
             "null"
           ]
+        },
+        "root": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Keys with no prefix (the multiplexer's root table) that run one of your\nactions on the pane you are in, for `tde keys export`: `M-g: lazygit`. They\nreach no program in the pane any more; `tde keys --check` lists the root\nkeys they take.",
+          "type": "object"
         },
         "tmux": {
           "description": "tmux's `.tmux.conf`, for `tde keys --check`. Same rules as `rex`.",
@@ -1210,6 +1284,28 @@
           "type": "string"
         }
       ]
+    },
+    "MenuSection": {
+      "additionalProperties": false,
+      "description": "One section of a menu.",
+      "properties": {
+        "items": {
+          "default": [],
+          "description": "Action names, in order: a built-in (`tde:rename`) or one of yours.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title": {
+          "description": "A heading drawn above its items. None: the items follow the section before\nwith no heading.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "Mouse": {
       "description": "`mouse:` in the config file: mouse and touch support, on by default (decision 37).\nThe keyboard always works; this only stops tde capturing the mouse, so the\nterminal keeps plain text selection.",
@@ -1799,6 +1895,36 @@
         }
       ]
     },
+    "Scope": {
+      "description": "Where a key runs an action.",
+      "oneOf": [
+        {
+          "const": "global",
+          "description": "From any pane, after `prefix a x` (`keys.global`, an action's `key`).",
+          "type": "string"
+        },
+        {
+          "const": "root",
+          "description": "From any pane with no prefix: the multiplexer's root table (`keys.root`).",
+          "type": "string"
+        },
+        {
+          "const": "portal",
+          "description": "The portal, in normal mode (`keys.normal`).",
+          "type": "string"
+        },
+        {
+          "const": "nav",
+          "description": "The nav (`keys.nav`).",
+          "type": "string"
+        },
+        {
+          "const": "context",
+          "description": "The context sidebar (`keys.context`).",
+          "type": "string"
+        }
+      ]
+    },
     "Section": {
       "description": "A core section that a group can hold, by name.",
       "oneOf": [
@@ -2139,6 +2265,26 @@
         {
           "const": "status",
           "description": "The status bar, `tde status --line --follow`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Surface2": {
+      "description": "A surface with a menu of actions.",
+      "oneOf": [
+        {
+          "const": "portal",
+          "description": "The portal's actions menu (`a` in normal mode, `Tab` in insert).",
+          "type": "string"
+        },
+        {
+          "const": "nav",
+          "description": "The nav. It has no menu of its own yet: the key menu lists these, and `:run`\ncompletes them first.",
+          "type": "string"
+        },
+        {
+          "const": "context",
+          "description": "The context sidebar, as the nav.",
           "type": "string"
         }
       ]
@@ -2643,6 +2789,16 @@
         "push_kinds": []
       },
       "description": "`tde mcp`: `mcp.allow_push` and `mcp.push_kinds`, the push tools an agent's MCP\nclient may use. Off by default."
+    },
+    "menus": {
+      "additionalProperties": {
+        "items": {
+          "$ref": "#/$defs/MenuSection"
+        },
+        "type": "array"
+      },
+      "description": "The menus your actions and tde's show in, by surface (`portal`, `nav`,\n`context`): ordered sections, each a `title` and its `items`, action names\n(`tde:rename`, `lazygit`). A surface set here shows exactly these, then the\nactions whose `menu:` names it; unset, the portal shows its built-ins then your\nactions.",
+      "type": "object"
     },
     "mouse": {
       "$ref": "#/$defs/Mouse",

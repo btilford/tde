@@ -226,6 +226,11 @@ struct KeysArgs {
     /// or print it. What the `prefix a` line from `tde keys export tmux` runs.
     #[arg(long, conflicts_with = "check", group = "surface")]
     which_key: bool,
+    /// With --which-key: list your actions' keys after `prefix a x` instead, and
+    /// leave the one chosen for the bind line to replay in the `tde-actions` table.
+    /// What `prefix a x` runs.
+    #[arg(long, requires = "which_key")]
+    actions: bool,
     /// Every key, searchable: tde's, then the current multiplexer's (tmux or Rex; outside
     /// one, default_mux's), read live, else from keys.tmux or keys.rex (view only). Enter
     /// runs a key where it can, `C-y` copies its binding. What `prefix a ?` opens. Not
@@ -243,7 +248,9 @@ struct KeysArgs {
     #[arg(long, requires = "menu")]
     float: bool,
     /// With --which-key or --menu: ignore the config file and show the built-in
-    /// default keys, and sample multiplexer keys in the menu. The media tapes add
+    /// default keys, and sample multiplexer keys in the menu (with --actions, the
+    /// actions of the file --config or TDE_CONFIG names and their keys, else sample
+    /// actions; never the default config file's). The media tapes add
     /// `--fake` to every scene's command so screenshots never show this machine's
     /// config; for `tde keys` that means the defaults, since keys have no sample
     /// data.
@@ -636,7 +643,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let path = config_path()?;
             bookmark::jump(&Config::load_from(&path)?, &path, args)
         }
-        Command::Keys(ref args) => keys(&config_path()?, args),
+        Command::Keys(ref args) => keys(&config_path()?, cli.config.is_some(), args),
         Command::Snapshot(ref args) => snapshot(&config_path()?, args),
         Command::Daemon(ref args) => daemon::run(&config_path()?, args),
         Command::Mcp(ref args) => mcp::run(&config_path()?, args),
@@ -908,7 +915,10 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
             Vec::new()
         })
         .with_cmd_history(cmd::shared_history(args.fake))
-        .with_actions(run_action::for_surface(&config, args.fake));
+        .with_actions(
+            run_action::for_surface(&config, args.fake)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", config_path.display()))?,
+        );
     // History reads days in the local zone; the demo data in UTC, so the pictures
     // are the same on every machine.
     let portal = if args.fake {
@@ -1110,6 +1120,10 @@ fn yielded_note(yielded: &[Yielded], comment: &str) -> String {
 /// The keys `tde keys export` binds, checked the way the export checks them, and
 /// the built-in views that gave their key away. `tde keys --check` reads the same.
 fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Exports, Vec<Yielded>)> {
+    use tde_core::custom_actions::binds::{Scope, Surface as MenuSurface};
+    // Your actions' keys, every scope; a `bind:` on a key tde binds needs `override`.
+    let bound = tde_tui::custom::bindings(config)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", config_path.display()))?;
     let launch = config
         .keys
         .launch
@@ -1271,10 +1285,28 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
         context_toggle,
         // `prefix :` in Rex and tmux alike (decision 22): not a config key.
         command: vec![tde_tui::keys::Key::Char(':')],
-        actions: config
-            .actions
+        actions: bound
             .iter()
-            .filter_map(|a| a.key.as_ref().map(|k| (a.name.clone(), k.key())))
+            .filter(|b| b.scope == Scope::Global)
+            .map(|b| (b.action.clone(), b.key))
+            .collect(),
+        root: bound
+            .iter()
+            .filter(|b| b.scope == Scope::Root)
+            .map(|b| (b.action.clone(), b.key, b.entry.clone()))
+            .collect(),
+        inside: bound
+            .iter()
+            .filter(|b| matches!(b.scope, Scope::Portal | Scope::Nav | Scope::Context))
+            .cloned()
+            .collect(),
+        menu_only: [MenuSurface::Nav, MenuSurface::Context]
+            .into_iter()
+            .flat_map(|s| {
+                tde_core::custom_actions::binds::menu_actions(s, &config.menus, &config.actions)
+                    .into_iter()
+                    .map(move |n| (s, n))
+            })
             .collect(),
     };
     // The sub-prefix's own keys (decision 46) are tde's, and every key after it
@@ -1285,8 +1317,29 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
     Ok((exports, yielded))
 }
 
-fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
-    let config = Config::load_from(config_path)?;
+/// The actions `tde keys --which-key --actions --fake` lists when no `--config` (or
+/// `TDE_CONFIG`) names a file: sample ones, never this machine's config.
+const SAMPLE_ACTIONS: &str = "\
+actions:
+  - {name: lazygit, run: lazygit, key: g}
+  - {name: review, run: 'tuicr {mr}', key: r}
+  - {name: logs, run: 'less +F {file}', key: l}
+";
+
+/// `tde keys` and its surfaces. `explicit`: `--config` or `TDE_CONFIG` named the
+/// file, which `--which-key --fake` may then read; else it reads none.
+fn keys(config_path: &Path, explicit: bool, args: &KeysArgs) -> Result<ExitCode> {
+    // `--fake` reads no config but the one `--config` names, and the menu none at
+    // all: the screenshots never show this machine's config.
+    let config = if args.fake && (args.menu || !explicit) {
+        if args.actions {
+            Config::parse(SAMPLE_ACTIONS, Path::new("sample-actions.yaml"))?
+        } else {
+            Config::default()
+        }
+    } else {
+        Config::load_from(config_path)?
+    };
     let keymap = Keymap::from_config(&config.keys)
         .with_context(|| format!("{}: keys", config_path.display()))?;
     let nav_keys = tde_tui::nav::NavKeys::from_config(&config.keys)
@@ -1307,8 +1360,27 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
         return check_keys(config_path, &config, &keymap, args);
     }
     if args.which_key {
-        let config = if args.fake { Config::default() } else { config };
-        return which_key(config_path, &config, args.tmux_option.as_deref());
+        // `--fake` shows the default keys; with `--actions` it keeps the actions of
+        // the file `--config` names (else the samples above), and their keys, which
+        // is all that list shows.
+        let config = match (args.fake, args.actions) {
+            (false, _) => config,
+            (true, false) => Config::default(),
+            (true, true) => Config {
+                actions: config.actions,
+                keys: tde_core::KeysConfig {
+                    global: config.keys.global,
+                    ..tde_core::KeysConfig::default()
+                },
+                ..Config::default()
+            },
+        };
+        return which_key(
+            config_path,
+            &config,
+            args.tmux_option.as_deref(),
+            args.actions,
+        );
     }
     if args.menu {
         return keys_menu::run(config_path, config, args);
@@ -1328,7 +1400,7 @@ fn keys_list(
     // An export error (a sub-prefix key a configured bind takes) is the config's
     // to fix: list the rest, then say so and fail, as `tde keys export` does.
     let (sub, failed) = match export_keys(config_path, config) {
-        Ok((e, _)) => (render_sub_keys(&e), None),
+        Ok((e, _)) => (render_sub_keys(&e) + &render_action_binds(&e), None),
         Err(e) => (String::new(), Some(e)),
     };
     emit(
@@ -1365,15 +1437,65 @@ fn render_sub_keys(e: &bindfiles::Exports) -> String {
     out
 }
 
+/// Your actions' keys with no prefix and inside the surfaces, and the actions in
+/// the nav's and the sidebar's menus, for `tde keys`.
+fn render_action_binds(e: &bindfiles::Exports) -> String {
+    if e.root.is_empty() && e.inside.is_empty() && e.menu_only.is_empty() {
+        return String::new();
+    }
+    let mut out = format!("\n{:<20} {:<18} {}\n", "YOUR ACTIONS", "KEYS", "WHERE");
+    for (name, key, by) in &e.root {
+        let _ = writeln!(
+            out,
+            "{name:<20} {:<18} any pane, no prefix ({by})",
+            key.to_string()
+        );
+    }
+    for b in &e.inside {
+        let _ = writeln!(
+            out,
+            "{:<20} {:<18} {} ({})",
+            b.action,
+            b.key.to_string(),
+            b.scope.label(),
+            b.entry
+        );
+    }
+    for (surface, name) in &e.menu_only {
+        let _ = writeln!(
+            out,
+            "{name:<20} {:<18} menus.{}",
+            format!(":run {name}"),
+            surface.name()
+        );
+    }
+    out
+}
+
 /// `tde keys --which-key`: show which-key, then leave the chosen key, as
 /// [`bindfiles::which_key_replay`] writes it, in the tmux option `option` the bind
 /// line replays it from. Without `option` the key is printed instead.
-fn which_key(config_path: &Path, config: &Config, option: Option<&str>) -> Result<ExitCode> {
+fn which_key(
+    config_path: &Path,
+    config: &Config,
+    option: Option<&str>,
+    actions: bool,
+) -> Result<ExitCode> {
     use std::io::IsTerminal as _;
     let (e, _) = export_keys(config_path, config)?;
     let Some(sub) = e.sub_prefix() else {
         eprintln!("tde keys --which-key: keys.nav_toggle is one key, so there is no sub-prefix");
         return Ok(ExitCode::FAILURE);
+    };
+    // `prefix a x`: your actions' keys, replayed in their own table.
+    let (title, entries) = if actions {
+        if e.actions.is_empty() {
+            eprintln!("tde keys --which-key --actions: no action has a key after prefix {sub} x");
+            return Ok(ExitCode::FAILURE);
+        }
+        (format!("{sub} x"), e.action_entries())
+    } else {
+        (sub.to_string(), e.sub_entries())
     };
     if let Some(o) = option
         && !o.starts_with('@')
@@ -1386,10 +1508,7 @@ fn which_key(config_path: &Path, config: &Config, option: Option<&str>) -> Resul
         return Ok(ExitCode::FAILURE);
     }
     let look = Look::new(terminal_theme(config, None), terminal_glyphs(config, None));
-    let chosen = tde_tui::run_which_key(
-        tde_tui::whichkey::WhichKey::new(sub, e.sub_entries()),
-        &look,
-    )?;
+    let chosen = tde_tui::run_which_key(tde_tui::whichkey::WhichKey::new(title, entries), &look)?;
     let Some(key) = chosen else {
         return Ok(ExitCode::SUCCESS);
     };
@@ -1554,6 +1673,9 @@ fn check_keys(
     }
     let mut out = String::new();
     let mut found = 0;
+    // The action collisions a bind file reported, by key and entry: the live
+    // section does not list them again.
+    let mut mine_seen: Vec<String> = Vec::new();
     for (mux, path) in files {
         let binds = if mux == "rex" {
             let text = std::fs::read_to_string(&path)
@@ -1591,6 +1713,13 @@ fn check_keys(
         for line in taken {
             let _ = writeln!(out, "  {line}");
         }
+        // Your actions' keys: a root key, or one inside a surface, that the
+        // multiplexer takes first.
+        for (who, line) in bindfiles::action_collisions(&exports, &binds, &shown) {
+            found += 1;
+            mine_seen.push(who);
+            let _ = writeln!(out, "  {line}");
+        }
         for (file, line, text) in &binds.skipped {
             let at = file.as_deref().unwrap_or(&shown);
             let _ = writeln!(out, "  not checked ({at}:{line}): {text}");
@@ -1621,6 +1750,13 @@ fn check_keys(
                 plural_keys(binds.table.len())
             );
             for line in taken {
+                let _ = writeln!(out, "  {line}");
+            }
+            for (_, line) in bindfiles::action_collisions(&exports, binds, "")
+                .into_iter()
+                .filter(|(who, _)| !mine_seen.contains(who))
+            {
+                found += 1;
                 let _ = writeln!(out, "  {line}");
             }
         }

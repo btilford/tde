@@ -466,7 +466,14 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     let config = Config::load_from(config_path)?;
-    let action_names = crate::run_action::names(&config);
+    let action_names =
+        crate::run_action::names(&config, tde_core::custom_actions::binds::Surface::Context);
+    let unbound = tde_core::custom_actions::binds::defaults::context_unbound(&config.keys);
+    let action_keys = crate::run_action::keys_in(
+        config_path,
+        &config,
+        tde_core::custom_actions::binds::Scope::Context,
+    )?;
     let env = Env::from_process();
     let look = Look::new(
         crate::terminal_theme(&config, args.colors),
@@ -513,6 +520,8 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
     let mut sidebar = Sidebar::new(Graph::default(), now)
         .with_cmd_history(crate::cmd::shared_history(args.fake))
         .with_actions(action_names)
+        .with_action_keys(action_keys)
+        .with_unbound_keys(unbound)
         .with_full(args.full)
         .following(target);
     if let Some(t) = args.tab.clone() {

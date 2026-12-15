@@ -1128,3 +1128,60 @@ fn run_goes_to_the_loop_which_names_the_pane_shown() {
     assert_eq!(line.verb.name, "run");
     assert_eq!(line.words, ["lazygit"]);
 }
+
+#[test]
+fn a_sidebar_key_of_yours_runs_the_action_on_the_pane_shown() {
+    let mut s =
+        sidebar_on(&refactor_pane()).with_action_keys(vec![(Key::Char('j'), "lazygit".to_owned())]);
+    s.key(Key::Char('j'));
+    let line = s.take_command().expect("for the loop to run");
+    assert_eq!(line.verb.name, "run");
+    assert_eq!(line.words, ["lazygit"]);
+    assert_eq!(s.scroll(), 0, "j is the action's now, not a scroll");
+    // A bind: on the sidebar's own key is refused without override, when the
+    // config loads.
+    let err = tde_core::Config::parse(
+        "actions:\n  - name: lazygit\n    run: lazygit\n    bind: [{key: r, scope: context}]\n",
+        std::path::Path::new("/path/to/config.yaml"),
+    )
+    .expect_err("r fetches the ticket")
+    .to_string();
+    assert!(
+        err.contains("the sidebar's fetch the ticket again"),
+        "{err}"
+    );
+}
+
+/// The sidebar's dispatch table and tde-core's copy, which the config is checked
+/// against when it loads, hold the same keys.
+#[test]
+fn the_sidebar_s_own_keys_are_the_ones_tde_core_checks_binds_against() {
+    use tde_core::custom_actions::binds::defaults::CONTEXT;
+    let core: Vec<Key> = CONTEXT
+        .iter()
+        .map(
+            |(spec, _)| match tde_core::keys::parse_keys(spec).as_deref() {
+                Ok([k]) => *k,
+                other => panic!("{spec}: {other:?}"),
+            },
+        )
+        .collect();
+    for k in crate::keys::every_key() {
+        assert_eq!(
+            own_key(k).is_some(),
+            core.contains(&k),
+            "{k}: the sidebar and tde-core disagree"
+        );
+    }
+}
+
+/// `keys.context: {r: none}` unbinds the sidebar's own `r`.
+#[test]
+fn a_key_keys_context_unbinds_does_nothing() {
+    let mut s = sidebar_on(&refactor_pane()).with_unbound_keys(vec![Key::Char('r')]);
+    s.key(Key::Char('r'));
+    assert!(!s.take_refresh(), "r is unbound");
+    let mut s = sidebar_on(&refactor_pane());
+    s.key(Key::Char('r'));
+    assert!(s.take_refresh());
+}

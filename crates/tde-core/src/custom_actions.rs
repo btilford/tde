@@ -32,13 +32,13 @@
 //! directory comes from a [`Facts`], which the adapters implement by running git,
 //! so nothing here starts a process.
 //!
-//! ## References to actions (slice B)
+//! ## References to actions
 //!
-//! `menus:` and `keys:` will name actions. Their names are checked with [`find`],
-//! from [`crate::Config::validate_with`], which knows the file each entry came
-//! from; the layered loader's positions ([`crate::layers::Layered::origin`]) name
-//! its line and column. Today the only reference is an action's own `key`, checked
-//! by the key grammar ([`crate::keys::parse_keys`]) as the file is parsed.
+//! `menus:` and `keys:` name actions ([`binds`]). Their names are checked with
+//! [`find`], from [`crate::Config::validate_with`], which knows the file each entry
+//! came from; the layered loader's positions ([`crate::layers::Layered::origin`])
+//! name its line and column. An action's own `key` and `bind:` keys are checked by
+//! the key grammar ([`crate::keys::parse_keys`]) as the file is parsed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -586,6 +586,15 @@ pub struct ActionDef {
     /// Open on its `on` events without asking. Needs `on`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
+    /// The menus it is in, after what `menus:` lists: `[portal, nav, context]`.
+    /// Unset: the portal's, when `menus.portal` is unset. `[]`: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu: Option<Vec<binds::Surface>>,
+    /// More keys that run it, after `keys:`: `g` (after `prefix a x`, like `key`)
+    /// or `{key: G, scope: nav}`, the scope `global`, `root`, `portal`, `nav` or
+    /// `context`. A key tde binds there by default needs `override: true`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bind: Vec<binds::Bind>,
 }
 
 fn action_name<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -597,6 +606,12 @@ fn action_name<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 /// Whether `name` is an action name: letters, digits, `-` and `_`, starting with a
 /// letter or digit. A `:` is kept for tde's own (`tde:kill`).
 fn check_name(name: &str) -> Result<(), String> {
+    if name == "none" {
+        return Err(
+            "action name \"none\": none unbinds a key under keys:, so it cannot name an action"
+                .to_owned(),
+        );
+    }
     let ok = name
         .chars()
         .next()
@@ -722,8 +737,8 @@ fn known_list(known: &[String]) -> String {
     }
 }
 
-/// The action named `name`: what `:run`, `tde run`, and later `menus:` and `keys:`,
-/// resolve a name with.
+/// The action named `name`: what `:run`, `tde run`, `menus:` and `keys:` resolve a
+/// name with.
 pub fn find<'a>(actions: &'a [ActionDef], name: &str) -> Result<&'a ActionDef, UnknownAction> {
     actions
         .iter()
@@ -991,6 +1006,8 @@ impl Context {
         }
     }
 }
+
+pub mod binds;
 
 #[cfg(test)]
 mod tests;

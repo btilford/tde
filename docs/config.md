@@ -445,6 +445,29 @@ No preset binds `C-h`, `C-j`, `C-k` or `C-l` (decision 57). Navigator plugins su
 vim-tmux-navigator bind them in the multiplexer's root table and pass them only to
 vim, so tde never receives them.
 
+### Your actions' keys
+
+`keys:` binds your [actions](actions.md#keys) too, one map per scope. This extends
+the maps above rather than adding a second meaning to `keys:`: `keys.normal` (the
+portal) and `keys.nav` take one of your actions by its bare name beside tde's
+`tde:` and `nav:` names, and three maps are new.
+
+| Map | Scope | The key works |
+| --- | --- | --- |
+| `keys.global` | `global` | after `prefix a x`, from any pane |
+| `keys.root` | `root` | with no prefix, from any pane |
+| `keys.normal` | `portal` | in the portal, normal mode |
+| `keys.nav` | `nav` | in the nav |
+| `keys.context` | `context` | in the context sidebar |
+
+`keys.dash` already names the dashboard's key, so there is no dashboard scope.
+A key under `keys:` replaces tde's on that key, as these maps always have; a `bind:`
+on an action needs `override: true` for that, and for `C-h` `C-j` `C-k` `C-l`
+outside `global`. `keys.normal` and `keys.nav` refuse one of your actions on a
+digit, which answers a blocked agent's card; a built-in on a digit (`"1": tde:down`)
+still loads. An unknown action name, and a key a surface refuses, is an error
+with its line and column when the config loads.
+
 ### Answering a blocked agent
 
 On a blocked agent's row (or a session row carrying one), the preview shows its
@@ -511,7 +534,7 @@ Every tde key from a pane sits behind one sub-prefix, `prefix a` (the first key 
 | `c` | the context sidebar (`keys.context_toggle`) |
 | `d` | the dashboard (`keys.dash`) |
 | `o` | observe a service: asks which, then `tde observe` ([observe.md](observe.md#from-a-pane-prefix-a-o)) |
-| `x` | then an action's `key`: `tde run <name>` on the pane ([actions.md](actions.md)); shown once an action has a `key` |
+| `x` | then an action's `key`: `tde run <name>` on the pane ([actions.md](actions.md)); shown once an action has a `key`. In tmux the which-key opens again, listing them |
 | `a` | the next item that needs you (`keys.attention`) |
 | `b` | back to the nav after a go (`tde nav --back`) |
 | `?` | every key, searchable ([the key menu](#the-key-menu-tde-keys---menu), `tde keys --menu`) |
@@ -692,11 +715,14 @@ quiet after 15 minutes; a working one never does, it stalls instead.
 
 ### Collisions
 
-`tde keys --check` lists tde keys that the multiplexer takes first. It checks two
+`tde keys --check` lists tde keys that the multiplexer takes first. It checks three
 things:
 
 - **tde's own keys** (the portal and nav keymap) against the multiplexer's prefix and
   the keys it binds with no prefix (its root table);
+- **your actions' keys** ([actions.md](actions.md#keys)): a `keys.root` key the
+  root table holds, and a key of yours in the portal, the nav or the sidebar that
+  the prefix or the root table takes first;
 - **the keys `tde keys export` binds after the prefix** (`keys.launch`, the views'
   keys, `keys.jump`, `keys.nav_toggle`, `keys.attention`, `keys.dash`,
   `keys.context_toggle`, and `prefix :`
@@ -1018,6 +1044,14 @@ are in: a `name`, the command to `run` (it reads `"$TDE_WORKTREE"`, `"$TDE_BRANC
 `"$TDE_FILE"` …, or a simple one writes `{worktree}`), `when` it applies, where it
 `open`s, and a `key` after `prefix a x`. A variable with no value hides the action.
 See [actions.md](actions.md).
+
+`menus:` orders the menus by surface (`portal`, `nav`, `context`), built-ins
+included, and `keys:` binds your actions per scope ([menus](actions.md#menus),
+[keys](actions.md#keys)).
+
+**Upgrading: an action may no longer be named `none`.** Under `keys:`, `none`
+unbinds a key, so an action of that name could never be bound. Rename it: until you
+do, the config fails to load with `action name "none"` and its line and column.
 
 ## Observe
 

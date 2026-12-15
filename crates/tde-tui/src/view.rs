@@ -2189,7 +2189,15 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
                 ),
             ]);
             p.lines.push(Vec::new());
-            for (i, (key, label)) in portal.menu_items().iter().enumerate() {
+            for (i, entry) in portal.menu_entries().iter().enumerate() {
+                // A section's heading (`menus.portal[].title`), above its first item.
+                if let Some(h) = &entry.heading {
+                    if i > 0 {
+                        p.lines.push(Vec::new());
+                    }
+                    p.lines.push(vec![Span::styled(h.clone(), look.muted())]);
+                }
+                let (key, label) = (&entry.key, &entry.label);
                 let key = key.map_or(' ', |k| k);
                 let mut l = vec![
                     bar(

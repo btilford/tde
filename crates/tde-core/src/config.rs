@@ -108,6 +108,13 @@ pub struct Config {
     /// Run one with `:run <name>` or `tde run <name>`; the actions menu offers the
     /// ones that apply to the row.
     pub actions: Vec<ActionDef>,
+    /// The menus your actions and tde's show in, by surface (`portal`, `nav`,
+    /// `context`): ordered sections, each a `title` and its `items`, action names
+    /// (`tde:rename`, `lazygit`). A surface set here shows exactly these, then the
+    /// actions whose `menu:` names it; unset, the portal shows its built-ins then your
+    /// actions.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub menus: crate::custom_actions::binds::Menus,
 }
 
 /// Display settings that more than one surface reads.
@@ -250,8 +257,25 @@ impl Config {
             .map_err(|message| ConfigError::Merge {
                 message: format!("{}: {message}", path.display()),
             })?;
-        crate::custom_actions::validate(&self.actions).map_err(|(entry, message)| {
-            match origin(&entry) {
+        let at = |(entry, message): (String, String), named: bool| {
+            let message = if named {
+                format!("{entry}: {message}")
+            } else {
+                message
+            };
+            // The entry's own place, else the nearest enclosing one the loader
+            // recorded (`actions[a].bind[1]` inside `actions[a]`).
+            let mut probe = entry.as_str();
+            let found = loop {
+                if let Some(o) = origin(probe) {
+                    break Some(o);
+                }
+                match probe.rfind(['.', '[']) {
+                    Some(i) if i > 0 => probe = &probe[..i],
+                    _ => break None,
+                }
+            };
+            match found {
                 Some(o) if o.line > 0 => ConfigError::Parse {
                     path: o.file.clone(),
                     line: o.line,
@@ -265,7 +289,10 @@ impl Config {
                     ),
                 },
             }
-        })
+        };
+        crate::custom_actions::validate(&self.actions).map_err(|e| at(e, false))?;
+        crate::custom_actions::binds::validate(&self.menus, &self.keys, &self.actions)
+            .map_err(|e| at(e, true))
     }
 
     /// The built-in lenses with this config's lenses and groups merged in.

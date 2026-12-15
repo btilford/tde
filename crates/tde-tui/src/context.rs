@@ -385,6 +385,10 @@ pub struct Sidebar {
     cmd_history: crate::cmdline::History,
     /// Your actions, for `:run`'s completion.
     action_names: Vec<(String, String)>,
+    /// Keys that run your actions ([`Sidebar::with_action_keys`]).
+    action_keys: Vec<(Key, String)>,
+    /// Its own keys that `keys.context` unbinds ([`Sidebar::with_unbound_keys`]).
+    unbound: Vec<Key>,
     /// A `:` line for the loop to run, which needs tde's state (`:link`).
     command: Option<crate::cmdline::Line>,
     /// What the last `:` line went wrong with, until the next key.
@@ -421,6 +425,8 @@ impl Sidebar {
             cmd: None,
             cmd_history: crate::cmdline::History::default(),
             action_names: Vec::new(),
+            action_keys: Vec::new(),
+            unbound: Vec::new(),
             command: None,
             cmd_problem: None,
             branch: Vec::new(),
@@ -443,6 +449,24 @@ impl Sidebar {
     #[must_use]
     pub fn with_actions(mut self, actions: Vec<(String, String)>) -> Self {
         self.action_names = actions;
+        self
+    }
+
+    /// Keys that run one of your actions on the pane the sidebar shows
+    /// (`keys.context: {G: lazygit}`, a `bind:` with scope context), before the
+    /// sidebar's own.
+    #[must_use]
+    pub fn with_action_keys(mut self, keys: Vec<(Key, String)>) -> Self {
+        self.action_keys = keys;
+        self
+    }
+
+    /// Its own keys that `keys.context` unbinds (`{r: none}`,
+    /// [`tde_core::custom_actions::binds::defaults::context_unbound`]): they do
+    /// nothing, unless a key of yours runs an action on one.
+    #[must_use]
+    pub fn with_unbound_keys(mut self, keys: Vec<Key>) -> Self {
+        self.unbound = keys;
         self
     }
 
@@ -934,6 +958,25 @@ impl Sidebar {
             }
             return;
         }
+        // A key of yours runs its action, as `:run <name>` does.
+        if let Some(name) = self
+            .action_keys
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, n)| n.clone())
+        {
+            self.count = None;
+            match crate::cmdline::parse(crate::cmdline::Surface::Context, &format!("run {name}")) {
+                Ok(Some(l)) => self.command = Some(l),
+                Ok(None) => {}
+                Err(e) => self.cmd_problem = Some(e.to_string()),
+            }
+            return;
+        }
+        if self.unbound.contains(&key) {
+            self.count = None;
+            return;
+        }
         // A count: digits, a leading 0 never one (vim's `0` is a motion).
         if let Key::Char(d @ '0'..='9') = key
             && (d != '0' || self.count.is_some())
@@ -947,25 +990,61 @@ impl Sidebar {
             );
             return;
         }
-        if key == Key::Char('g') {
+        let act = own_key(key);
+        if act == Some(OwnKey::Hold) {
             self.held = Some('g');
             return;
         }
         // Any other key drops a count it does not take.
         self.count = None;
-        match key {
-            Key::Char('r') => self.refresh = true,
-            Key::Char(':') => self.cmd = Some(crate::cmdline::LineEdit::new()),
-            Key::Tab => self.cycle(true),
-            Key::BackTab => self.cycle(false),
-            Key::Char('A') => self.all_repos = !self.all_repos,
-            Key::Char('j') | Key::Down => self.scroll += 1,
-            Key::Char('k') | Key::Up => self.scroll = self.scroll.saturating_sub(1),
-            Key::Home => self.scroll = 0,
-            Key::Char('c' | 'q') | Key::Esc | Key::Ctrl('c') => self.quit = true,
-            _ => {}
+        match act {
+            Some(OwnKey::Refresh) => self.refresh = true,
+            Some(OwnKey::Command) => self.cmd = Some(crate::cmdline::LineEdit::new()),
+            Some(OwnKey::NextTab) => self.cycle(true),
+            Some(OwnKey::PrevTab) => self.cycle(false),
+            Some(OwnKey::AllRepos) => self.all_repos = !self.all_repos,
+            Some(OwnKey::Down) => self.scroll += 1,
+            Some(OwnKey::Up) => self.scroll = self.scroll.saturating_sub(1),
+            Some(OwnKey::Top) => self.scroll = 0,
+            Some(OwnKey::Hide) => self.quit = true,
+            Some(OwnKey::Hold) | None => {}
         }
     }
+}
+
+/// What the sidebar does on one of its own keys when none is held: its dispatch
+/// table. tde-core holds the same keys as data
+/// ([`tde_core::custom_actions::binds::defaults::CONTEXT`]), which a `bind:` with
+/// scope `context` may take only with `override: true`; a test keeps them equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnKey {
+    Refresh,
+    Command,
+    NextTab,
+    PrevTab,
+    AllRepos,
+    Down,
+    Up,
+    Top,
+    /// `g`: held for the key after it (`gg`, `gt`, `gT`).
+    Hold,
+    Hide,
+}
+
+const fn own_key(key: Key) -> Option<OwnKey> {
+    Some(match key {
+        Key::Char('r') => OwnKey::Refresh,
+        Key::Char(':') => OwnKey::Command,
+        Key::Tab => OwnKey::NextTab,
+        Key::BackTab => OwnKey::PrevTab,
+        Key::Char('A') => OwnKey::AllRepos,
+        Key::Char('j') | Key::Down => OwnKey::Down,
+        Key::Char('k') | Key::Up => OwnKey::Up,
+        Key::Home => OwnKey::Top,
+        Key::Char('g') => OwnKey::Hold,
+        Key::Char('c' | 'q') | Key::Esc | Key::Ctrl('c') => OwnKey::Hide,
+        _ => return None,
+    })
 }
 
 /// Counts for a list of checks: `(done, total)`.

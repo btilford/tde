@@ -679,7 +679,7 @@ Type "clear"
 Enter
 Sleep 300ms
 
-## Your actions: the menu offers the ones that apply to the row, tde run lists and prints them (tde-custom-actions)
+## Your actions: the menu offers the ones that apply to the row, menus: orders it, keys: binds them, tde run lists and prints them (tde-custom-actions)
 Type "tde --config docs/tapes/actions.yaml portal --fake"
 Sleep 500ms
 Enter
@@ -710,6 +710,30 @@ Type "tde --config docs/tapes/actions.yaml run review --fake --target web --prin
 Sleep 500ms
 Enter
 Sleep 2s
+Type "clear"
+Enter
+Sleep 300ms
+# `menus:` orders the portal's menu in sections; `keys:` binds an action with no prefix.
+Type "tde --config docs/tapes/actions-menus.yaml portal --fake"
+Sleep 500ms
+Enter
+Sleep 1.5s
+Escape
+Down
+Sleep 400ms
+Type "a"
+Sleep 2s
+Escape
+Sleep 300ms
+Ctrl+C
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms
+Type "tde --config docs/tapes/actions-menus.yaml keys | grep -A3 'YOUR ACTIONS'"
+Sleep 500ms
+Enter
+Sleep 2.5s
 Type "clear"
 Enter
 Sleep 300ms

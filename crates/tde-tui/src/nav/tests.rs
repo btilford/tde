@@ -4595,3 +4595,89 @@ fn run_on_the_command_line_asks_for_the_action_on_the_cursors_row() {
     assert!(matches!(n.key(Key::Enter), NavOutcome::Continue));
     assert!(n.status().is_some_and(|s| s.contains("which action")));
 }
+
+#[test]
+fn a_nav_key_of_yours_runs_the_action_on_the_row_before_the_nav_keys() {
+    let config = tde_core::Config::parse(
+        "actions:\n  - name: lazygit\n    run: lazygit\nkeys:\n  nav:\n    j: lazygit\n    M-g: lazygit\n",
+        std::path::Path::new("/path/to/config.yaml"),
+    )
+    .expect("valid");
+    let keys = NavKeys::from_config(&config.keys)
+        .expect("keys")
+        .with_actions(vec![(Key::Char('j'), "lazygit".to_owned())]);
+    // keys.nav names it, so j is no longer the nav's down.
+    assert_eq!(keys.action(Key::Char('j')), None);
+    assert_eq!(keys.action(Key::Down), Some(NavAction::Down));
+    let mut n = nav().with_keys(keys);
+    match n.key(Key::Char('j')) {
+        NavOutcome::Run(NavRequest::Run { name, target }) => {
+            assert_eq!(name, "lazygit");
+            assert!(!target.id.as_str().is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+    let help: Vec<String> = crate::nav_view::help_lines(&n)
+        .iter()
+        .map(|l| l.text(60))
+        .collect();
+    assert!(
+        help.iter()
+            .any(|l| l.contains("j") && l.contains("run lazygit")),
+        "{help:?}"
+    );
+}
+
+#[test]
+fn a_nav_bind_on_a_nav_key_needs_an_override() {
+    // Refused when the config loads, with its line and column.
+    let parse = |extra: &str| {
+        tde_core::Config::parse(
+            &format!(
+                "actions:\n  - name: lazygit\n    run: lazygit\n    bind: [{{key: o, scope: nav{extra}}}]\n"
+            ),
+            std::path::Path::new("/path/to/config.yaml"),
+        )
+    };
+    let err = parse("").expect_err("o is nav:go").to_string();
+    assert!(
+        err.contains("config.yaml:4:") && err.contains("nav:go"),
+        "{err}"
+    );
+    let c = parse(", override: true").expect("an override takes it");
+    assert!(crate::custom::bindings(&c).is_ok());
+    // `]` starts `]a`.
+    let err = tde_core::Config::parse(
+        "actions:\n  - name: lazygit\n    run: lazygit\n    bind: [{key: ']', scope: nav}]\n",
+        std::path::Path::new("/path/to/config.yaml"),
+    )
+    .expect_err("]a")
+    .to_string();
+    assert!(err.contains("]a"), "{err}");
+}
+
+/// The nav's default keys and tde-core's copy, which the config is checked against
+/// when it loads, hold the same keys for the same actions.
+#[test]
+fn the_nav_s_default_keys_are_the_ones_tde_core_checks_binds_against() {
+    use tde_core::custom_actions::binds::defaults::{NAV, NAV_CHORDS};
+    let one = |spec: &str| match tde_core::keys::parse_keys(spec).as_deref() {
+        Ok([k]) => *k,
+        other => panic!("{spec}: {other:?}"),
+    };
+    let keys = NavKeys::default();
+    for k in crate::keys::every_key() {
+        let core = NAV.iter().find(|(spec, _)| one(spec) == k).map(|(_, n)| *n);
+        assert_eq!(keys.action(k).map(NavAction::name), core, "{k}");
+    }
+    let chords: Vec<(Key, Key, &str)> = keys
+        .chords
+        .iter()
+        .map(|(f, s, a)| (*f, *s, a.name()))
+        .collect();
+    let core: Vec<(Key, Key, &str)> = NAV_CHORDS
+        .iter()
+        .map(|(f, s, n)| (one(f), one(s), *n))
+        .collect();
+    assert_eq!(chords, core);
+}
