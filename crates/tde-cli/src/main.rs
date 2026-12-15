@@ -249,7 +249,8 @@ struct KeysArgs {
     float: bool,
     /// With --which-key or --menu: ignore the config file and show the built-in
     /// default keys, and sample multiplexer keys in the menu (with --actions, the
-    /// config's actions and their keys stay). The media tapes add
+    /// actions of the file --config or TDE_CONFIG names and their keys, else sample
+    /// actions; never the default config file's). The media tapes add
     /// `--fake` to every scene's command so screenshots never show this machine's
     /// config; for `tde keys` that means the defaults, since keys have no sample
     /// data.
@@ -642,7 +643,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let path = config_path()?;
             bookmark::jump(&Config::load_from(&path)?, &path, args)
         }
-        Command::Keys(ref args) => keys(&config_path()?, args),
+        Command::Keys(ref args) => keys(&config_path()?, cli.config.is_some(), args),
         Command::Snapshot(ref args) => snapshot(&config_path()?, args),
         Command::Daemon(ref args) => daemon::run(&config_path()?, args),
         Command::Mcp(ref args) => mcp::run(&config_path()?, args),
@@ -1317,8 +1318,29 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
     Ok((exports, yielded))
 }
 
-fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
-    let config = Config::load_from(config_path)?;
+/// The actions `tde keys --which-key --actions --fake` lists when no `--config` (or
+/// `TDE_CONFIG`) names a file: sample ones, never this machine's config.
+const SAMPLE_ACTIONS: &str = "\
+actions:
+  - {name: lazygit, run: lazygit, key: g}
+  - {name: review, run: 'tuicr {mr}', key: r}
+  - {name: logs, run: 'less +F {file}', key: l}
+";
+
+/// `tde keys` and its surfaces. `explicit`: `--config` or `TDE_CONFIG` named the
+/// file, which `--which-key --fake` may then read; else it reads none.
+fn keys(config_path: &Path, explicit: bool, args: &KeysArgs) -> Result<ExitCode> {
+    // `--fake` reads no config but the one `--config` names, and the menu none at
+    // all: the screenshots never show this machine's config.
+    let config = if args.fake && (args.menu || !explicit) {
+        if args.actions {
+            Config::parse(SAMPLE_ACTIONS, Path::new("sample-actions.yaml"))?
+        } else {
+            Config::default()
+        }
+    } else {
+        Config::load_from(config_path)?
+    };
     let keymap = Keymap::from_config(&config.keys)
         .with_context(|| format!("{}: keys", config_path.display()))?;
     let nav_keys = tde_tui::nav::NavKeys::from_config(&config.keys)
@@ -1339,8 +1361,9 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
         return check_keys(config_path, &config, &keymap, args);
     }
     if args.which_key {
-        // `--fake` shows the default keys; with `--actions` it keeps the config's
-        // actions and their keys, which is all that list shows.
+        // `--fake` shows the default keys; with `--actions` it keeps the actions of
+        // the file `--config` names (else the samples above), and their keys, which
+        // is all that list shows.
         let config = match (args.fake, args.actions) {
             (false, _) => config,
             (true, false) => Config::default(),

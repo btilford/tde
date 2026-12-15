@@ -10665,6 +10665,39 @@ fn tde_run_refuses_a_bind_on_a_surface_key_with_its_line_and_column() {
     );
 }
 
+/// `tde keys --which-key --fake --actions` with no `--config` reads sample actions,
+/// never the default config file: a broken one there is not even read.
+#[test]
+fn the_fake_actions_which_key_never_reads_the_default_config() {
+    let dir = scratch("which-key-fake-actions");
+    let conf = dir.join("config").join("tde");
+    fs::create_dir_all(&conf).expect("dir");
+    fs::write(conf.join("config.yaml"), "not_a_key: [\n").expect("write");
+    let run = |args: &[&str]| {
+        bin()
+            .args(args)
+            .env_remove("TDE_CONFIG")
+            .env("HOME", &dir)
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .output()
+            .expect("run tde")
+    };
+    for args in [
+        &["keys", "--which-key", "--fake", "--actions"][..],
+        &["keys", "--which-key", "--fake"][..],
+    ] {
+        let o = run(args);
+        let err = stderr(&o);
+        // Off a terminal it stops there, after the actions are known: a sample
+        // action has a key, so it never says there is none.
+        assert!(err.contains("needs a terminal"), "{args:?}: {err}");
+        assert!(!err.contains("config.yaml"), "{args:?}: {err}");
+    }
+    // Without --fake the default config is read, and its error shows.
+    let o = run(&["keys", "--which-key", "--actions"]);
+    assert!(stderr(&o).contains("config.yaml"), "{}", stderr(&o));
+}
+
 #[test]
 fn a_bind_on_a_tde_key_is_refused_unless_it_overrides() {
     let dir = scratch("action-bind-override");
