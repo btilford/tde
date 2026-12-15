@@ -92,8 +92,13 @@ mod unix {
     /// How long `--ensure` waits for a new daemon to answer.
     const START_WAIT: Duration = Duration::from_secs(5);
 
-    /// How often the watcher looks at the event log.
+    /// How often the event log is looked at when it cannot be watched (no
+    /// inotify, FSEvents or ReadDirectoryChangesW for it).
     const WATCH_EVERY: Duration = Duration::from_secs(1);
+
+    /// How often the event log is looked at while it is watched, in case the watch
+    /// missed a change.
+    const WATCH_SAFETY: Duration = Duration::from_secs(60);
 
     /// How often a multiplexer server is read while someone asks for it or follows
     /// `panes` and it has no event source up: the time to live of its poller.
@@ -163,7 +168,12 @@ mod unix {
             let hub = hub.clone();
             let pushes = pushes.clone();
             let muxes = Arc::clone(&muxes);
-            std::thread::spawn(move || watch_events(&log, &hub, &pushes, &muxes));
+            std::thread::spawn(move || {
+                watch_events(&log, &pushes, WATCH_SAFETY, || {
+                    hub.notify(Topic::Agents);
+                    muxes.refold();
+                });
+            });
         }
         {
             let muxes = Arc::clone(&muxes);
@@ -1141,23 +1151,66 @@ mod unix {
             .map(drop)
     }
 
-    /// Announce `agents` whenever the event log's files change: their count, sizes
-    /// or modification times. Hooks only append, so this sees every new event. Take
-    /// the pushes `tde push --no-daemon` queued there on the same beat; those are
-    /// announced by their own topics, not as `agents`.
-    fn watch_events(log: &EventLog, hub: &Hub, pushes: &Pushes, muxes: &Muxes) {
+    /// Call `changed` (announce `agents`) whenever the event log's files change:
+    /// their count, sizes or modification times. Hooks only append, so this sees
+    /// every new event. Take the pushes `tde push --no-daemon` queued there on the
+    /// same beat; those are announced by their own topics, not as `agents`.
+    ///
+    /// The directory is watched ([`notify`]: inotify, FSEvents, ReadDirectoryChangesW),
+    /// not its files: a watch on a file follows its inode, and the next day's file
+    /// is new. A watch event only says "look": the files' signature decides, so
+    /// events merged or repeated by the platform cost one look. A look also runs
+    /// every `safety`, in case a watch missed one; where the directory cannot be
+    /// watched, every [`WATCH_EVERY`], as before.
+    fn watch_events(log: &EventLog, pushes: &Pushes, safety: Duration, changed: impl Fn()) {
         let dir = log.dir();
         let mut last = events_signature(dir);
+        let (tx, rx) = mpsc::channel();
+        let watching = private_dir(dir).and_then(|()| {
+            let mut w = notify::recommended_watcher(move |e| {
+                let _ = tx.send(e);
+            })
+            .map_err(|e| e.to_string())?;
+            notify::Watcher::watch(&mut w, dir, notify::RecursiveMode::NonRecursive)
+                .map_err(|e| e.to_string())?;
+            Ok(w)
+        });
+        let every = match &watching {
+            Ok(_) => safety,
+            Err(e) => {
+                eprintln!(
+                    "tde daemon: cannot watch {}: {e}; looking every {}s",
+                    dir.display(),
+                    WATCH_EVERY.as_secs()
+                );
+                WATCH_EVERY
+            }
+        };
         loop {
-            std::thread::sleep(WATCH_EVERY);
+            if let Err(mpsc::RecvTimeoutError::Disconnected) = rx.recv_timeout(every) {
+                // No watcher (it failed): look on the clock alone.
+                std::thread::sleep(every);
+            }
+            // A write is often several events (modify, then metadata): one look.
+            std::thread::sleep(DEBOUNCE);
+            while rx.try_recv().is_ok() {}
             crate::push::take_queued(log, pushes, crate::unix_now());
             let now = events_signature(dir);
             if now != last {
                 last = now;
-                hub.notify(Topic::Agents);
-                muxes.refold();
+                changed();
             }
         }
+    }
+
+    /// Make `dir` if missing, owner-only, as the event log makes it.
+    fn private_dir(dir: &Path) -> Result<(), String> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| e.to_string())
     }
 
     fn events_signature(dir: &Path) -> Vec<(PathBuf, u64, Option<SystemTime>)> {
@@ -1786,6 +1839,40 @@ mod unix {
                     ..Tree::default()
                 })
             })
+        }
+
+        /// An append to the event log is announced at once, not on a one-second
+        /// clock: the directory is watched.
+        #[test]
+        fn an_event_log_append_is_announced_at_once() {
+            let state = std::env::temp_dir().join(format!("tde-watch-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&state);
+            let log = EventLog::new(&state);
+            let pushes = Pushes::new(Hub::new());
+            let seen = Arc::new(AtomicUsize::new(0));
+            {
+                let (log, seen) = (log.clone(), Arc::clone(&seen));
+                // A safety look far off: only the watch can see the append in time.
+                std::thread::spawn(move || {
+                    watch_events(&log, &pushes, Duration::from_secs(600), || {
+                        seen.fetch_add(1, AtomicOrdering::SeqCst);
+                    });
+                });
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            let before = seen.load(AtomicOrdering::SeqCst);
+            let start = Instant::now();
+            fs::write(log.dir().join("2026-12-14.jsonl"), "{}\n").expect("append");
+            while seen.load(AtomicOrdering::SeqCst) == before {
+                assert!(start.elapsed() < Duration::from_secs(2), "never announced");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                start.elapsed() < Duration::from_millis(500),
+                "{:?}",
+                start.elapsed()
+            );
+            let _ = fs::remove_dir_all(&state);
         }
 
         /// A stand-in event source: the test sends its notes through the sink it

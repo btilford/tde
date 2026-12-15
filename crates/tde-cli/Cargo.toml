@@ -18,6 +18,7 @@ clap.workspace = true
 dirs.workspace = true
 serde_json.workspace = true
 tde-adapters.workspace = true
+notify.workspace = true
 tde-daemon.workspace = true
 tde-mcp.workspace = true
 tde-core.workspace = true
