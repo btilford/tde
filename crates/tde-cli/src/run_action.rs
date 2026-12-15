@@ -340,12 +340,8 @@ pub(crate) fn for_surface(config: &Config, fake: bool) -> Result<tde_tui::custom
 /// The actions' names and commands, for `:run`'s completion on `surface`: those in
 /// its menu (`menus:`, `menu:`) first, in that order, then the rest.
 pub(crate) fn names(config: &Config, surface: Surface) -> Vec<(String, String)> {
-    let first: Vec<String> =
-        tde_core::custom_actions::binds::menu(surface, &config.menus, &config.actions)
-            .into_iter()
-            .flat_map(|s| s.items)
-            .filter(|n| !n.contains(':'))
-            .collect();
+    let first =
+        tde_core::custom_actions::binds::menu_actions(surface, &config.menus, &config.actions);
     let rank = |name: &str| first.iter().position(|n| n == name).unwrap_or(usize::MAX);
     let mut out: Vec<(usize, String, String)> = config
         .actions

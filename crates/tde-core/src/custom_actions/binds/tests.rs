@@ -364,3 +364,16 @@ fn keys_normal_and_keys_nav_leave_the_digits_to_the_cards() {
     // Elsewhere a digit is any other key.
     parse(&format!("{TWO}keys:\n  global:\n    \"1\": lazygit\n")).expect("global");
 }
+
+#[test]
+fn menu_actions_runs_the_sections_together_without_the_built_ins() {
+    let c = parse(&format!(
+        "{TWO}menus:\n  portal:\n    - items: [review, tde:kill]\n    - title: more\n      items: [lazygit]\n"
+    ))
+    .expect("valid");
+    assert_eq!(
+        menu_actions(Surface::Portal, &c.menus, &c.actions),
+        ["review", "lazygit"]
+    );
+    assert_eq!(Surface::Nav.scope().label(), Scope::Nav.label());
+}

@@ -250,7 +250,6 @@ pub fn tde_entries(keymap: &Keymap, nav: &NavKeys, exports: Option<&Exports>) ->
         }
     }
     if let Some(e) = exports {
-        use tde_core::custom_actions::binds::{Scope, Surface};
         for (name, key, by) in &e.root {
             let keys = key.to_string();
             out.push(Entry {
@@ -264,11 +263,7 @@ pub fn tde_entries(keymap: &Keymap, nav: &NavKeys, exports: Option<&Exports>) ->
             });
         }
         for b in &e.inside {
-            let surface = match b.scope {
-                Scope::Portal => "the portal",
-                Scope::Nav => "the nav",
-                _ => "the context sidebar",
-            };
+            let surface = b.scope.label();
             let keys = b.key.to_string();
             out.push(Entry {
                 source: Source::Tde,
@@ -281,11 +276,7 @@ pub fn tde_entries(keymap: &Keymap, nav: &NavKeys, exports: Option<&Exports>) ->
             });
         }
         for (surface, name) in &e.menu_only {
-            let where_ = if *surface == Surface::Nav {
-                "the nav"
-            } else {
-                "the context sidebar"
-            };
+            let where_ = surface.scope().label();
             let keys = format!(":run {name}");
             out.push(Entry {
                 source: Source::Tde,

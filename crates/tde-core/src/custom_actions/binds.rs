@@ -50,6 +50,15 @@ impl Surface {
         }
     }
 
+    /// The scope of the keys that work on it.
+    pub const fn scope(self) -> Scope {
+        match self {
+            Self::Portal => Scope::Portal,
+            Self::Nav => Scope::Nav,
+            Self::Context => Scope::Context,
+        }
+    }
+
     /// The built-in actions its menu can hold, in their default order.
     pub const fn built_ins(self) -> &'static [&'static str] {
         match self {
@@ -473,6 +482,16 @@ pub fn menu(surface: Surface, menus: &Menus, actions: &[ActionDef]) -> Vec<Secti
         }
     }
     sections
+}
+
+/// Your actions in the menu of `surface` ([`menu`]), in its order, its sections run
+/// together and its built-ins left out.
+pub fn menu_actions(surface: Surface, menus: &Menus, actions: &[ActionDef]) -> Vec<String> {
+    menu(surface, menus, actions)
+        .into_iter()
+        .flat_map(|s| s.items)
+        .filter(|n| !n.contains(':'))
+        .collect()
 }
 
 /// The checks on `menus:` and the action keys: every name is an action (or a

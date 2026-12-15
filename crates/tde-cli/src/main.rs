@@ -1303,9 +1303,8 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
         menu_only: [MenuSurface::Nav, MenuSurface::Context]
             .into_iter()
             .flat_map(|s| {
-                tde_core::custom_actions::binds::menu(s, &config.menus, &config.actions)
+                tde_core::custom_actions::binds::menu_actions(s, &config.menus, &config.actions)
                     .into_iter()
-                    .flat_map(|sec| sec.items)
                     .map(move |n| (s, n))
             })
             .collect(),
@@ -1441,7 +1440,6 @@ fn render_sub_keys(e: &bindfiles::Exports) -> String {
 /// Your actions' keys with no prefix and inside the surfaces, and the actions in
 /// the nav's and the sidebar's menus, for `tde keys`.
 fn render_action_binds(e: &bindfiles::Exports) -> String {
-    use tde_core::custom_actions::binds::Scope;
     if e.root.is_empty() && e.inside.is_empty() && e.menu_only.is_empty() {
         return String::new();
     }
@@ -1454,16 +1452,12 @@ fn render_action_binds(e: &bindfiles::Exports) -> String {
         );
     }
     for b in &e.inside {
-        let surface = match b.scope {
-            Scope::Portal => "the portal, normal mode",
-            Scope::Nav => "the nav",
-            _ => "the context sidebar",
-        };
         let _ = writeln!(
             out,
-            "{:<20} {:<18} {surface} ({})",
+            "{:<20} {:<18} {} ({})",
             b.action,
             b.key.to_string(),
+            b.scope.label(),
             b.entry
         );
     }

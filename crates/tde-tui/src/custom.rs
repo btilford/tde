@@ -106,11 +106,7 @@ impl Actions {
 
     /// Your actions in the menu of `surface`, in its order.
     pub fn menu_actions(&self, surface: Surface) -> Vec<String> {
-        self.menu(surface)
-            .into_iter()
-            .flat_map(|s| s.items)
-            .filter(|n| !n.contains(':'))
-            .collect()
+        tde_core::custom_actions::binds::menu_actions(surface, &self.menus, &self.defs)
     }
 
     /// The action `key` runs in `scope`, if one does.
