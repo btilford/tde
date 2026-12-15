@@ -785,6 +785,11 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         eprintln!("tde portal: needs a terminal (stdin and stdout must be a tty)");
         return Ok(ExitCode::FAILURE);
     }
+    if !args.fake {
+        // Start the daemon if none answers, for the next surface: the portal reads
+        // once as it opens, so it has no feed of its own to follow yet.
+        feed::start(config_path);
+    }
     let view = tde_core::portal_view::resolve(&args.view, &config.views)?.overridden(
         args.mode.map(Into::into),
         args.layout.map(Into::into),

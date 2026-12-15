@@ -652,7 +652,7 @@ Off a terminal (piped, say), `tde keys --menu` prints the `tde keys` list instea
 ### The dashboard key
 
 `tde keys export` prints `prefix a d` for the [dashboard](dash.md) (`keys.dash`,
-default `a d`). In tmux it opens `tde dash` in a popup the size the portal's float
+default `a d`). In tmux it opens `tde dash --client '#{client_name}'` in a popup the size the portal's float
 gets (80% x 70%), and `tde dash --full`, the phone layout, over the whole window below
 60 columns. In Rex it binds the action `tde_dash`, which your `keys.lua` defines beside
 `tde_portal`. It shares the `a` key table with `prefix a n` and `prefix a a`: in tmux
@@ -712,6 +712,32 @@ command, such as plain `tde` to look it up on the agent's PATH. Looking at a res
 hook event log (one place, with done-unseen), so the nav, the portal and the context
 sidebar agree. A stalled agent that moves again is working again. Idle agents still go
 quiet after 15 minutes; a working one never does, it stalls instead.
+
+### The client a surface follows
+
+A surface acts for the client that opened it: a switch from the portal, the dashboard
+or the nav moves that client, not whichever one tmux would pick. The binds `tde keys
+export tmux` prints pass it: the portal and dashboard popups run through `run-shell -C`,
+which puts `#{client_name}` into their command as `--client` (tmux expands no format in
+a popup's own command), and the nav's binds pass `--client '#{client_name}'`. In Rex,
+pass `ctx.client_id` from your action: `tde portal --float --client ` ..
+`ctx.client_id`. A surface started without `--client` in a popup or `run-shell` acts for
+the client tmux names there, or the most recently active one of its own session; never
+for tde's control client.
+
+### The session picker
+
+The daemon follows tmux through a control client in a session of tde's own, `_tde`
+([daemon.md](daemon.md#tmux-one-control-client-per-server-in-_tde)). Every tde surface
+hides it; tmux's own picker does not. `tde keys export tmux` therefore also prints
+
+```tmux
+bind-key s choose-tree -Zs -f '#{?@tde-control,0,1}'
+```
+
+tmux's default `prefix s` with a filter that leaves out sessions marked `@tde-control`
+(it is left out when the export binds `prefix s` itself). Other pickers take the same
+filter: `tmux list-sessions -f '#{?@tde-control,0,1}'` for a sesh or sessionizer script.
 
 ### Collisions
 
@@ -920,7 +946,9 @@ and one action per letter (`tde_jump_a`, and `tde_jump_upper_a` for `A`), define
 pressed the key (`tde jump a --client '#{client_name}'`), so the switch goes to that
 client when several are attached.
 
-The tmux lines pick the popup size with `if-shell` on `client_width`, because tmux does
+The portal's lines run through `run-shell -C`, which expands `#{client_name}` into
+`tde portal --client` (see [The client a surface follows](#the-client-a-surface-follows)).
+They pick the popup size with `if-shell` on `client_width`, because tmux does
 not expand formats in `display-popup -w` and `-h`. The test is numeric,
 `if-shell -F "#{e|<|:#{client_width},60}"`: tmux's plain `#{<:...}` compares strings, so
 `#{<:100,60}` is true and a 100-column client would get the whole-window popup. Copy the
@@ -940,7 +968,8 @@ rex.action({
   name = "tde_portal_agents",
   title = "tde portal: agents",
   run = function(ctx)
-    -- run `tde portal --float --view agents` here
+    -- run `tde portal --float --view agents --client ` .. ctx.client_id here,
+    -- so the portal follows the client that pressed the key
   end,
 })
 ```
@@ -1022,6 +1051,19 @@ with their agents, cards and last output) or `condensed` (one row per session, w
 `--dense` gives). `tde configure` asks it (decision 44). `z` switches either way once it
 is open; `--dense` opens it condensed and `--no-dense` full, whatever `nav.start` says.
 The phone's `--full` is never condensed. The nav `prefix a n` opens reads it too.
+
+## Daemon
+
+`daemon.reread` (default `60`, at least `5`) is the seconds between the daemon's safety
+re-reads of a multiplexer server it follows by events (tmux control mode, Rex's control
+API): a change no event announced shows within this, and is counted as missed in
+`tde daemon status`. A server whose events are down is polled about once a second
+whatever this says. See [daemon.md](daemon.md#the-multiplexer-cache).
+
+```yaml
+daemon:
+  reread: 60
+```
 
 ## MCP
 
