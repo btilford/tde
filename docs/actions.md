@@ -101,9 +101,10 @@ comment still counts, and still hides the action when `{file}` has no value.
 
 **Some commands run their argument as code.** Neither form helps then. `eval`,
 `sh -c`, `bash -c`, `ssh my-host …` (ssh joins its arguments into a line the far
-shell reads), `tmux run-shell`, `xargs sh -c`, and `let`. Bash also evaluates
+shell reads), `tmux run-shell`, `xargs sh -c`, `let`, `trap`, `alias`, `.`/`source` and
+`fc`. Bash also evaluates
 arithmetic, and `$(…)` inside it, in `[[ $TDE_FILE -eq 1 ]]`, `(( … ))`, an array
-subscript `a[$TDE_FILE]`, and in commands that take a variable name
+subscript `a[$TDE_FILE]`, an assignment to a `declare -i` variable, and in commands that take a variable name
 (`printf -v "$TDE_FILE"`, `read`, `declare`, `unset`, `test -v`). Pass a value to
 such a command as data (`sh -c 'nvim "$1"' sh "$TDE_FILE"`), or not at all.
 
