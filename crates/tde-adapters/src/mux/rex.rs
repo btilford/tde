@@ -845,6 +845,62 @@ impl<R: Runner + Sync> Mux for Rex<R> {
     }
 }
 
+/// The host labels Rex knows (`rex hosts --json`): the servers a remote row's
+/// action can reach through Rex. Never starts a local server (`--autostart=false`).
+pub fn host_labels(runner: &impl Runner) -> Result<Vec<String>, AdapterError> {
+    let out = runner.stdout("rex", &["hosts", "--json", "--autostart=false"])?;
+    let ids = Ids::new(HostId::new("rex"), MuxKind::Rex);
+    Ok(json_list(&out, &["hosts"], &ids)?
+        .iter()
+        .filter_map(|h| json_str(h, &["label", "name"]))
+        .collect())
+}
+
+/// Open `f` in `session` on another Rex server, `server` (`rex -S <server> api call
+/// …`): a floating layer, or with `split` a split beside `block` (the session's
+/// focused block when `None`). The command travels as JSON in the call, so no
+/// shell on the server reads it again, and its directory is one there.
+pub fn open_on_server(
+    runner: &impl Runner,
+    server: &str,
+    session: &str,
+    block: Option<&str>,
+    f: &Float,
+    split: bool,
+) -> Result<(), AdapterError> {
+    let ids = Ids::new(HostId::new(server), MuxKind::Rex);
+    for (what, word) in [
+        ("server", Some(server)),
+        ("session", Some(session)),
+        ("block", block),
+    ] {
+        if word.is_some_and(|w| w.is_empty() || w.starts_with('-')) {
+            return Err(ids.parse_error(format!("refusing the Rex {what} {word:?}")));
+        }
+    }
+    let call = |args: &[&str]| {
+        let mut full = vec!["-S", server, "api", "call", "-s", session];
+        full.extend_from_slice(args);
+        runner.stdout("rex", &full)
+    };
+    if !split {
+        let args = place::rex_layer(f, session);
+        return call(&["session.new_layer", &args]).map(drop);
+    }
+    let anchor = match block {
+        Some(b) => b.to_owned(),
+        None => {
+            let out = call(&["session.view"])?;
+            let view: Value = serde_json::from_str(&out)
+                .map_err(|e| ids.parse_error(format!("bad JSON from session.view: {e}")))?;
+            place::rex_focused_block(&view)
+                .ok_or_else(|| ids.parse_error("session.view names no focused block"))?
+        }
+    };
+    let args = place::rex_split(f, session, &anchor);
+    call(&["session.new_split", &args]).map(drop)
+}
+
 /// The floating layer of `session.view` that holds `block`, if it is in one.
 fn float_of(view: &Value, block: &str) -> Option<String> {
     view.get("windows")?
@@ -1867,6 +1923,61 @@ mod tests {
             ..Env::default()
         };
         rex(r, env).float(&f).expect("layer");
+    }
+
+    #[test]
+    fn an_action_on_another_server_opens_through_its_api_with_dash_s() {
+        let f = Float {
+            title: "tde · top".to_owned(),
+            command: ["sh", "-c", "top"].map(str::to_owned).into(),
+            cwd: Some("/path/to/api".to_owned()),
+            cols: None,
+        };
+        let layer = place::rex_layer(&f, S2);
+        let split = place::rex_split(&f, S2, "block:7");
+        let focused = place::rex_split(&f, S2, "block:b");
+        let r = FixtureRunner::new()
+            .with(
+                &format!("rex -S host-b api call -s {S2} session.new_layer {layer}"),
+                CommandOutput::ok("{\"layer_id\":\"layer:1\"}"),
+            )
+            .with(
+                &format!("rex -S host-b api call -s {S2} session.new_split {split}"),
+                CommandOutput::ok("{}"),
+            )
+            .with(
+                &format!("rex -S host-b api call -s {S2} session.view"),
+                CommandOutput::ok(
+                    r#"{"active_window_id":"w1","windows":[{"window_id":"w1",
+                    "focused_block_id":"block:b"}]}"#,
+                ),
+            )
+            .with(
+                &format!("rex -S host-b api call -s {S2} session.new_split {focused}"),
+                CommandOutput::ok("{}"),
+            );
+        open_on_server(&r, "host-b", S2, None, &f, false).expect("layer");
+        open_on_server(&r, "host-b", S2, Some("block:7"), &f, true).expect("split");
+        open_on_server(&r, "host-b", S2, None, &f, true).expect("split by focus");
+        // The command is the argv itself, in the JSON: no shell line.
+        let v: Value = serde_json::from_str(&layer).expect("json");
+        assert_eq!(v["layout"]["block"]["options"]["command"][2], "top");
+        assert_eq!(v["layout"]["block"]["options"]["cwd"], "/path/to/api");
+        for (server, session) in [("-oX", S2), ("host-b", "-s"), ("", S2)] {
+            assert!(
+                open_on_server(&FixtureRunner::new(), server, session, None, &f, false).is_err(),
+                "{server:?} {session:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_labels_never_start_a_server() {
+        let r = FixtureRunner::new().with(
+            "rex hosts --json --autostart=false",
+            CommandOutput::ok(r#"{"hosts": [{"label": "host-b"}, {"name": "host-c"}]}"#),
+        );
+        assert_eq!(host_labels(&r).expect("labels"), ["host-b", "host-c"]);
     }
 
     #[test]

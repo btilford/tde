@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tde_core::custom_actions::{Open, Prepared};
+use tde_core::custom_actions::{Open, Prepared, Via};
 use tde_core::{
     Attach, Detail, EntityKind, Item, ItemId, LinkKind, MuxActions, MuxError, MuxKey, MuxKind,
     Switched, Target,
@@ -22,11 +22,46 @@ use tde_core::{
 
 use super::tmux::tmux_name;
 use super::{Binding, KeyTable, Mux, NewSession};
-use crate::AdapterError;
+use crate::{AdapterError, Runner};
+
+/// Opens a custom action on another Rex server: what a [`MuxBridge`] does with a
+/// row reached through Rex ([`Via::Rex`]).
+pub trait RexRemote {
+    /// Open `f` in `session` on `server`: a floating layer, or with `split` a split
+    /// beside `block`.
+    fn open(
+        &self,
+        server: &str,
+        session: &str,
+        block: Option<&str>,
+        f: &super::Float,
+        split: bool,
+    ) -> Result<(), AdapterError>;
+}
+
+/// [`RexRemote`] through the `rex` CLI, run by a [`Runner`]
+/// ([`super::rex::open_on_server`]).
+#[derive(Debug, Clone)]
+pub struct RexServers<R>(pub R);
+
+impl<R: Runner> RexRemote for RexServers<R> {
+    fn open(
+        &self,
+        server: &str,
+        session: &str,
+        block: Option<&str>,
+        f: &super::Float,
+        split: bool,
+    ) -> Result<(), AdapterError> {
+        super::rex::open_on_server(&self.0, server, session, block, f, split)
+    }
+}
 
 /// Carries out the portal's actions with one multiplexer.
 pub struct MuxBridge {
     mux: Box<dyn Mux>,
+    /// Where an action on a row of another Rex server opens; `None`: refused.
+    remote: Option<Box<dyn RexRemote>>,
     /// Agent → the pane that runs it.
     pane_of: HashMap<ItemId, ItemId>,
     /// Session → the panes in it that run an agent, in snapshot order.
@@ -265,6 +300,7 @@ impl MuxBridge {
         } = Index::of(mux.kind(), items);
         Self {
             mux,
+            remote: None,
             pane_of,
             agent_panes,
             sessions,
@@ -306,6 +342,14 @@ impl MuxBridge {
         if !fresh.resumes.is_empty() {
             self.resumes = fresh.resumes;
         }
+    }
+
+    /// Open actions on rows of another Rex server through `remote`. Without it,
+    /// such an action is refused.
+    #[must_use]
+    pub fn with_rex_remote(mut self, remote: Box<dyn RexRemote>) -> Self {
+        self.remote = Some(remote);
+        self
     }
 
     /// Type a command into the first pane of a session this bridge creates
@@ -749,6 +793,30 @@ impl MuxActions for MuxBridge {
             cwd: action.cwd.clone(),
             cols: None,
         };
+        // A row on another Rex server opens there, through its API: never here.
+        if let Some(Via::Rex {
+            server,
+            session,
+            block,
+        }) = &action.via
+        {
+            let Some(remote) = &self.remote else {
+                return Err(MuxError::Unsupported(format!(
+                    "{} runs on Rex server {server}, which this surface cannot reach",
+                    action.name
+                )));
+            };
+            return remote
+                .open(
+                    server,
+                    session,
+                    block.as_deref(),
+                    &float,
+                    action.open == Open::Split,
+                )
+                .map(|()| Switched::Done)
+                .map_err(error);
+        }
         match action.open {
             // A tmux popup opens over no other: the action takes this one's place.
             Open::Popup if self.mux.in_popup() => Ok(Switched::Attach(Attach::in_dir(
@@ -2439,6 +2507,50 @@ mod tests {
     }
 
     #[test]
+    fn an_action_on_a_row_of_another_rex_server_opens_there_never_here() {
+        use tde_core::custom_actions::{Open, Prepared, Via};
+        let p = Prepared {
+            name: "top".to_owned(),
+            title: "tde · top".to_owned(),
+            line: "top".to_owned(),
+            argv: ["sh", "-c", "top"].map(str::to_owned).into(),
+            cwd: Some("/path/to/api".to_owned()),
+            open: Open::Split,
+            via: Some(Via::Rex {
+                server: "host-b".to_owned(),
+                session: "session:01".to_owned(),
+                block: Some("block:02".to_owned()),
+            }),
+        };
+        let f = super::super::Float {
+            title: "tde · top".to_owned(),
+            command: p.argv.clone(),
+            cwd: p.cwd.clone(),
+            cols: None,
+        };
+        let split = super::super::place::rex_split(&f, "session:01", "block:02");
+        // The local multiplexer is asked nothing: its runner has no fixtures.
+        let local = || {
+            Box::new(Tmux::new(
+                FixtureRunner::new(),
+                HostId::new("host-a"),
+                Profile::Personal,
+                Env::default(),
+            ))
+        };
+        let r = FixtureRunner::new().with(
+            &format!("rex -S host-b api call -s session:01 session.new_split {split}"),
+            ok(),
+        );
+        let mut b =
+            MuxBridge::new(local(), &[], "/path/to/here").with_rex_remote(Box::new(RexServers(r)));
+        assert_eq!(b.open(&p).expect("on host-b"), Switched::Done);
+        let mut b = MuxBridge::new(local(), &[], "/path/to/here");
+        let err = b.open(&p).expect_err("no way to Rex servers");
+        assert!(err.to_string().contains("host-b"), "{err}");
+    }
+
+    #[test]
     fn an_action_opens_as_a_popup_or_a_split_and_in_a_tmux_popup_takes_its_place() {
         use tde_core::custom_actions::{Open, Prepared};
         let mut p = Prepared {
@@ -2450,6 +2562,7 @@ mod tests {
                 .into(),
             cwd: Some("/path/to/a".to_owned()),
             open: Open::Popup,
+            via: None,
         };
         let env = Env {
             tmux_pane: Some("%9".to_owned()),

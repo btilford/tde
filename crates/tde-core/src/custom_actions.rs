@@ -32,6 +32,18 @@
 //! directory comes from a [`Facts`], which the adapters implement by running git,
 //! so nothing here starts a process.
 //!
+//! ## Remote rows
+//!
+//! A row on another host runs there ([`Via`]): through Rex's API on that server
+//! (`rex -S <host>`) when the row is in a Rex session and Rex knows the host, else
+//! through `ssh -t -- <host>` when the ssh config names it as a `Host`. Any other
+//! host hides the action. Over ssh, the script `sh -c` runs is `cd -- '<dir>' ||
+//! exit 1`, a newline, then the line above, unchanged; the remote login shell reads
+//! it as one word quoted with [`crate::observe::sh_quote`], which reads the same in
+//! sh and in fish. Nothing is read with git on the far side: `{worktree}` and
+//! `{branch}` come from the snapshot, and `{repo}`, `{mr}`, `in`, `remote` and
+//! `files` hide the action.
+//!
 //! ## References to actions
 //!
 //! `menus:` and `keys:` name actions ([`binds`]). Their names are checked with
@@ -48,6 +60,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::keys::{Key, parse_keys};
+use crate::observe::{check_word, sh_quote};
 use crate::{EntityKind, State};
 
 /// A variable a `run` template can name.
@@ -635,6 +648,8 @@ pub enum Hidden {
     When(String),
     /// A variable it names has no value here.
     Missing(Var),
+    /// The row is on another host and the action cannot run there: why.
+    Remote(String),
 }
 
 impl fmt::Display for Hidden {
@@ -642,6 +657,7 @@ impl fmt::Display for Hidden {
         match self {
             Self::When(why) => write!(f, "{why}"),
             Self::Missing(v) => write!(f, "{v} has no value here"),
+            Self::Remote(why) => write!(f, "{why}"),
         }
     }
 }
@@ -654,20 +670,87 @@ pub struct Prepared {
     /// The title its popup or pane shows: `tde · <name>`.
     pub title: String,
     /// The command line `sh -c` runs: the variables set and exported, each value
-    /// quoted, then the template.
+    /// quoted, then the template. Over ssh, the whole `ssh -t -- <host> '…'` line,
+    /// as a POSIX shell or fish would read it.
     pub line: String,
-    /// The program and its arguments: `sh -c <line>`. Never read by another shell.
+    /// The program and its arguments: `sh -c <line>`, or `ssh -t -- <host> <word>`
+    /// on a remote row reached by ssh. Never read by a shell here.
     pub argv: Vec<String>,
     /// Where it runs: `{worktree}` (the checkout's top directory, or what `--set
-    /// worktree=…` gives), else the row's directory.
+    /// worktree=…` gives), else the row's directory. On a Rex server, a directory
+    /// there; over ssh, `None` (the script changes to it on the host).
     pub cwd: Option<String>,
     /// Where it opens.
     pub open: Open,
+    /// How it reaches the row's host; `None` on this machine.
+    pub via: Option<Via>,
+}
+
+/// How a remote row's action reaches its host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Via {
+    /// `ssh -t -- <host> …`: a `Host` the ssh config names.
+    Ssh {
+        /// The host, as the ssh config names it.
+        host: String,
+    },
+    /// Rex's API on another server (`rex -S <server>`): a floating layer in
+    /// `session`, or a split beside `block`.
+    Rex {
+        /// The server, a host label `rex hosts` lists.
+        server: String,
+        /// The Rex session the row is in, its id there.
+        session: String,
+        /// The block the row is, when it is one: what a split opens beside.
+        block: Option<String>,
+    },
+}
+
+/// What tde knows of the ways to a host ([`Facts::reach`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// Rex knows it: a host label `rex hosts` lists.
+    pub rex: bool,
+    /// The ssh config names it as a `Host`.
+    pub ssh: bool,
+}
+
+/// The Rex session (and block) a row is in, read from its item ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RexAt {
+    /// The session's id on its server.
+    pub session: String,
+    /// The block's id, when the row is a pane.
+    pub block: Option<String>,
+}
+
+impl RexAt {
+    /// The Rex session of a session item id (`session:<host>:rex/<session>`), with
+    /// the block of a pane item id (`pane:<host>:rex/<session>/<block>`) in it.
+    /// `None` when neither is a Rex item.
+    pub fn of_ids(session: Option<&str>, pane: Option<&str>) -> Option<Self> {
+        fn parts(id: &str) -> Option<(&str, Option<&str>)> {
+            let (_, rest) = id.split_once(":rex/")?;
+            let (s, b) = rest
+                .split_once('/')
+                .map_or((rest, None), |(s, b)| (s, Some(b)));
+            (!s.is_empty()).then_some((s, b.filter(|b| !b.is_empty())))
+        }
+        let from_pane = pane.and_then(parts).filter(|(_, b)| b.is_some());
+        let (s, b) = from_pane.or_else(|| session.and_then(parts))?;
+        Some(Self {
+            session: s.to_owned(),
+            block: b.map(str::to_owned),
+        })
+    }
 }
 
 impl ActionDef {
     /// Whether it is offered for `cx`: `Err` says why not.
     pub fn check(&self, cx: &Context) -> Result<(), Hidden> {
+        if !cx.local {
+            self.remote(cx)?;
+        }
         self.when.check(cx).map_err(Hidden::When)?;
         if let Some(v) = self.run.vars().into_iter().find(|v| cx.value(*v).is_none()) {
             return Err(Hidden::Missing(v));
@@ -680,15 +763,60 @@ impl ActionDef {
     pub fn prepare(&self, cx: &Context) -> Result<Prepared, Hidden> {
         self.check(cx)?;
         let line = self.run.expand(|v| cx.value(v)).map_err(Hidden::Missing)?;
-        Ok(Prepared {
+        // `{worktree}`'s value, so `--set worktree=…` moves both together.
+        let cwd = cx.value(Var::Worktree).or_else(|| cx.dir.clone());
+        let mut p = Prepared {
             name: self.name.clone(),
             title: format!("tde · {}", self.name),
             argv: vec!["sh".to_owned(), "-c".to_owned(), line.clone()],
             line,
-            // `{worktree}`'s value, so `--set worktree=…` moves both together.
-            cwd: cx.value(Var::Worktree).or_else(|| cx.dir.clone()),
+            cwd,
             open: self.open,
-        })
+            via: None,
+        };
+        if cx.local {
+            return Ok(p);
+        }
+        match cx.via.clone() {
+            Some(Via::Ssh { host }) => {
+                // The script `sh -c` runs on the host: into the directory, then the
+                // line as it runs here. ssh hands its command word to the login
+                // shell there, which reads it once more: quoted for sh and fish.
+                let script = match p.cwd.take() {
+                    Some(dir) => format!("cd -- {} || exit 1\n{}", shell_quote(&dir), p.line),
+                    None => p.line.clone(),
+                };
+                let word = format!("sh -c {}", sh_quote(&script));
+                p.line = format!("ssh -t -- {} {}", sh_quote(&host), sh_quote(&word));
+                p.argv = ["ssh", "-t", "--", host.as_str(), word.as_str()]
+                    .map(str::to_owned)
+                    .into();
+                p.via = Some(Via::Ssh { host });
+            }
+            Some(via @ Via::Rex { .. }) => p.via = Some(via),
+            None => return Err(self.remote(cx).err().unwrap_or_else(|| unreachable(cx))),
+        }
+        Ok(p)
+    }
+
+    /// Why it cannot run on `cx`, a row on another host: no host, a host that is no
+    /// plain name, a `when` or variable that needs git there, or no way to reach it.
+    fn remote(&self, cx: &Context) -> Result<(), Hidden> {
+        let Some(host) = cx.host.as_deref().filter(|h| !h.is_empty()) else {
+            return Err(Hidden::Missing(Var::Host));
+        };
+        check_word("host", host)
+            .map_err(|e| Hidden::Remote(format!("{e}, so tde does not run on it")))?;
+        let w = &self.when;
+        if w.inside.is_some() || !w.remote.is_empty() || !w.files.is_empty() {
+            return Err(Hidden::Remote(format!(
+                "its when reads git or files, which tde does not do on {host}"
+            )));
+        }
+        if cx.via.is_none() {
+            return Err(unreachable(cx));
+        }
+        Ok(())
     }
 
     /// Whether it needs the change request read: its template or `when` names it.
@@ -712,6 +840,14 @@ impl ActionDef {
                 .iter()
                 .any(|v| matches!(v, Var::Worktree | Var::Repo | Var::Branch))
     }
+}
+
+/// Why a remote row's host cannot be reached.
+fn unreachable(cx: &Context) -> Hidden {
+    Hidden::Remote(format!(
+        "{} is neither a Rex host nor a Host in the ssh config",
+        cx.host.as_deref().unwrap_or("its host")
+    ))
 }
 
 /// The actions offered for `cx`, in config order.
@@ -908,6 +1044,12 @@ pub trait Facts {
     /// The number of the change request of the branch checked out at `dir`: `36`
     /// for `!36` or `#36`. `None` when it has none or it cannot be read.
     fn change(&self, dir: &str) -> Option<String>;
+    /// The ways to `host`, a remote row's: whether Rex knows it as a server, and
+    /// whether the ssh config names it. None by default.
+    fn reach(&self, host: &str) -> Reach {
+        let _ = host;
+        Reach::default()
+    }
 }
 
 /// Facts that know nothing: no row is in a checkout.
@@ -923,8 +1065,9 @@ impl Facts for NoFacts {
     }
 }
 
-/// What an action is run on: the row picked, or the pane you are in.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What an action is run on: the row picked, or the pane you are in. The default
+/// is a row on this machine that says nothing of itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Context {
     /// What the row is.
     pub kind: Option<EntityKind>,
@@ -939,15 +1082,38 @@ pub struct Context {
     /// The checkout `dir` is in, once [`Context::probe`] has read it.
     pub checkout: Option<Checkout>,
     /// Values a surface or `--set` gives, over what the row says: `file`, `plan`,
-    /// and any other variable.
+    /// and any other variable. On a remote row, the surface puts `{worktree}` and
+    /// `{branch}` here from the snapshot.
     pub values: BTreeMap<Var, String>,
+    /// The Rex session and block the row is in, when it is a Rex item.
+    pub rex: Option<RexAt>,
+    /// How a remote row is reached, once [`Context::probe`] has asked.
+    pub via: Option<Via>,
+}
+
+impl Default for Context {
+    fn default() -> Self {
+        Self {
+            kind: None,
+            state: None,
+            host: None,
+            local: true,
+            dir: None,
+            checkout: None,
+            values: BTreeMap::new(),
+            rex: None,
+            via: None,
+        }
+    }
 }
 
 impl Context {
     /// Read what git knows of the row's directory, on a local row: its checkout,
-    /// and its change request when `change` says an action needs it.
+    /// and its change request when `change` says an action needs it. On a remote
+    /// row, git is not asked: only how its host is reached ([`Via`]).
     pub fn probe(&mut self, facts: &dyn Facts, change: bool) {
         if !self.local {
+            self.via = self.reach(facts);
             return;
         }
         let Some(dir) = self.dir.as_deref() else {
@@ -960,6 +1126,26 @@ impl Context {
             && let Some(n) = facts.change(&top)
         {
             self.values.insert(Var::Mr, n);
+        }
+    }
+
+    /// How this remote row's host is reached: Rex when the row is in a Rex session
+    /// and Rex knows the host, else ssh when the ssh config names it. A host that is
+    /// no plain name is never asked about.
+    fn reach(&self, facts: &dyn Facts) -> Option<Via> {
+        let host = self.host.as_deref()?;
+        check_word("host", host).ok()?;
+        let reach = facts.reach(host);
+        match &self.rex {
+            Some(at) if reach.rex => Some(Via::Rex {
+                server: host.to_owned(),
+                session: at.session.clone(),
+                block: at.block.clone(),
+            }),
+            _ if reach.ssh => Some(Via::Ssh {
+                host: host.to_owned(),
+            }),
+            _ => None,
         }
     }
 
