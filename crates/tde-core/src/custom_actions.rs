@@ -130,6 +130,16 @@ impl RunTemplate {
         if text.trim().is_empty() {
             return Err("run is empty".to_owned());
         }
+        // sh's blanks are space, tab and newline only. Any other control character
+        // or Unicode space would read as a word break here and not to sh (or the
+        // other way round), and so move where a comment or a quote starts.
+        if let Some(c) = text.chars().find(|&c| {
+            (c.is_control() && c != '\t' && c != '\n') || (!c.is_ascii() && c.is_whitespace())
+        }) {
+            return Err(format!(
+                "run has the character {c:?}: use spaces, tabs and newlines only"
+            ));
+        }
         let chars: Vec<char> = text.chars().collect();
         let mut parts = Vec::new();
         let mut lit = String::new();
@@ -242,7 +252,10 @@ impl RunTemplate {
             }
             word_start = quote == Quote::None
                 && !comment
-                && (c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>'));
+                && matches!(
+                    c,
+                    ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>'
+                );
             i += 1;
         }
         if quote != Quote::None {

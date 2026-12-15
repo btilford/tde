@@ -97,6 +97,13 @@ fn a_variable_in_quotes_backticks_or_a_heredoc_is_refused() {
         ("echo x # it's {file}", "shell comment"),
         ("echo a\n  # open {file}\necho b", "shell comment"),
         ("   ", "empty"),
+        // A blank sh does not split on: refused, so no comment can hide a quote.
+        ("a\r#'\n{file}'", "character"),
+        ("a\u{b}#'\n{file}'", "character"),
+        ("a\u{c}#'\n{file}'", "character"),
+        ("a\u{a0}#'\n{file}'", "character"),
+        ("echo {file}\u{2003}x", "character"),
+        ("echo \u{1}{file}", "character"),
     ] {
         let err = RunTemplate::parse(t).expect_err(t);
         assert!(err.contains(says), "{t}: {err}");

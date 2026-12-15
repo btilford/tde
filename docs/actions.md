@@ -61,6 +61,8 @@ file named `$(reboot)` is one word to the command. For that to hold, a variable 
 only stand bare: one inside quotes, backticks or a here-document is refused when the
 config loads, with its line and column. So is one in a `#` comment: the shell would
 not read it, and a newline in its value would end the comment and run what follows.
+A `run` with a control character other than tab and newline, or a non-ASCII space,
+is refused too: `sh` would split its words differently from the check.
 `{{` and `}}` are literal braces; `${HOME}` is the shell's own.
 
 **Quoting holds for one shell only.** A command that reads its argument as shell
