@@ -1,0 +1,8 @@
+# Suggested actions (docs/actions.md#suggestions-on-and-auto): an action on
+# `agent.done`, which the sample's finished agent (api-docs-sync) triggers. Read
+# with `--config`, from the repo root, by the demo and docs/tapes/scenes/actions.tape.
+actions:
+  - name: review
+    run: tuicr
+    on: [agent.done]
+    open: split

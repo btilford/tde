@@ -473,6 +473,7 @@ fn float(config_path: &Path) -> Result<ExitCode> {
         command,
         cwd: None,
         cols,
+        focus: true,
     })?;
     Ok(ExitCode::SUCCESS)
 }

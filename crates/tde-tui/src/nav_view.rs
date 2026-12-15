@@ -168,6 +168,14 @@ fn wants_a_look(nav: &Nav, icons: Glyphs, words: bool) -> Vec<Seg> {
 }
 
 /// `]a next`, while something needs you or wants a look: the key that steps to it.
+/// The suggested action on its key, first among the hints: `! review api`. None
+/// with nothing suggested, or with `!` unbound.
+fn suggest_hint(nav: &Nav) -> Option<String> {
+    let s = nav.suggestion()?;
+    let key = nav.keys().hint(NavAction::Suggested)?;
+    Some(format!("{key} {} {}", s.action, s.shown))
+}
+
 fn cycle_hint(nav: &Nav) -> Option<String> {
     let key = nav.keys().hint(NavAction::AttentionNext)?;
     nav.can_cycle().then(|| format!("{key} next"))
@@ -239,6 +247,7 @@ pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine 
         // `r reply` only where `r` would reply: never on a permission card.
         // The phone keeps jump, reply and peek before the lens key goes.
         (None, None) if nav.phone() => [
+            suggest_hint(nav),
             Some(format!("{} jump", k(NavAction::Jump))),
             nav.cursor_replies()
                 .then(|| format!("{} reply", k(NavAction::Reply))),
@@ -250,6 +259,7 @@ pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine 
         .flatten()
         .collect(),
         (None, None) if nav.dense() => [
+            suggest_hint(nav),
             Some(format!("{} full", k(NavAction::Toggle))),
             cycle_hint(nav),
         ]
@@ -257,6 +267,7 @@ pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine 
         .flatten()
         .collect(),
         (None, None) => [
+            suggest_hint(nav),
             Some(format!("{} keys", k(NavAction::Help))),
             cycle_hint(nav),
         ]

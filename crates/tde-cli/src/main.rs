@@ -38,6 +38,7 @@ mod shell;
 mod split;
 mod stagger;
 mod status;
+mod suggest;
 mod ticket;
 mod worktree;
 mod worktree_new;
@@ -757,6 +758,7 @@ fn portal_float(config: &Config, config_path: &Path, args: &PortalArgs) -> Resul
         command,
         cwd,
         cols,
+        focus: true,
     })?;
     Ok(ExitCode::SUCCESS)
 }

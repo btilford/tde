@@ -672,6 +672,7 @@ old [Created 3days ago] (EXITED - attach to resurrect)
             command: ["sh", "-c", "lazygit"].map(str::to_owned).into(),
             cwd: Some("/path/to/api".to_owned()),
             cols: None,
+            focus: true,
         };
         let r = FixtureRunner::new().with(
             "zellij action new-pane --direction right --close-on-exit --name tde · lazygit \
@@ -688,6 +689,7 @@ old [Created 3days ago] (EXITED - attach to resurrect)
             command: ["tde", "portal"].map(str::to_owned).into(),
             cwd: None,
             cols: Some(120),
+            focus: true,
         };
         let r = FixtureRunner::new().with(
             "zellij action new-pane --floating --close-on-exit --name tde · portal \

@@ -9,7 +9,8 @@
 //! stack position, its environment links, health and quota, and how many things need
 //! you. [`fit`] lays it out in a width, as styled [`Span`]s with theme [`Tone`]s:
 //!
-//! - Segments run from the left; quota and `? N need you` sit at the far right.
+//! - Segments run from the left; quota, a suggested action (`! review · agent.done ·
+//!   api`, which `prefix a !` runs) and `? N need you` sit at the far right.
 //! - An absent segment takes no space and leaves no separator.
 //! - As the width shrinks the work item title shortens with `…` first and labels
 //!   shorten (`!42 ✓`, `2/3`, a quota glyph for the word), then segments drop in the
@@ -80,6 +81,9 @@ pub struct Bar {
     pub quota: Option<Quota>,
     /// How many things need you, the nav's count (decision P10).
     pub need_you: usize,
+    /// The newest suggested action (`on:`), which `prefix a !` runs: `! review ·
+    /// agent.done · api` beside the count, `! review` when short.
+    pub suggestion: Option<tde_core::custom_actions::suggest::Suggestion>,
 }
 
 impl Bar {
@@ -164,6 +168,9 @@ impl Bar {
         self.envs.retain(|e| !e.text.trim().is_empty());
         if let Some(h) = &mut self.health {
             h.label = clean(&h.label);
+        }
+        if let Some(s) = &mut self.suggestion {
+            s.shown = clean(&s.shown);
         }
         self
     }
@@ -480,6 +487,9 @@ pub(crate) const fn quota_tone(percent: u8) -> Tone {
 }
 
 /// `? N need you` (or `? N`): a chip, padded, while N > 0; muted at 0.
+/// The key the suggestion segment names: `prefix a !` runs it from any pane.
+pub const SUGGESTED_KEY: &str = "!";
+
 fn need_span(n: usize, long: bool) -> Span {
     let text = if long {
         format!("? {n} need you")
@@ -607,6 +617,20 @@ fn segments(bar: &Bar, stage: &Stage, g: Glyphs) -> (Vec<Vec<Span>>, Vec<Vec<Spa
             s.push(w);
         }
         right.push(s);
+    }
+    // The suggestion goes with the long count: past that, only `? N` is left.
+    if stage.need_long
+        && let Some(sug) = &bar.suggestion
+    {
+        let text = if !stage.short {
+            sug.line()
+        } else {
+            sug.action.clone()
+        };
+        right.push(vec![
+            Span::new(SUGGESTED_KEY, Tone::Accent),
+            Span::new(format!(" {text}"), Tone::Plain),
+        ]);
     }
     right.push(vec![need_span(bar.need_you, stage.need_long)]);
     (left, right)

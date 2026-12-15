@@ -386,9 +386,12 @@ impl Open {
     }
 }
 
-/// An event an action is suggested on (`on:`). Read and checked now; the
-/// suggestion it drives comes with the hook event log's surfaces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+/// An event an action is suggested on (`on:`), as the hook event log records it
+/// (decision 25): `agent.done` is an agent's finished turn, the others come from
+/// `tde hook tde <event>`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 pub enum Event {
     /// An agent finished.
     #[serde(rename = "agent.done")]
@@ -402,6 +405,37 @@ pub enum Event {
     /// A plan changed.
     #[serde(rename = "plan.changed")]
     PlanChanged,
+}
+
+impl Event {
+    /// Every event, in the order the docs list them.
+    pub const ALL: [Self; 4] = [
+        Self::AgentDone,
+        Self::MrOpened,
+        Self::PipelineFailed,
+        Self::PlanChanged,
+    ];
+
+    /// The name the config and the log write: `agent.done`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::AgentDone => "agent.done",
+            Self::MrOpened => "mr.opened",
+            Self::PipelineFailed => "pipeline.failed",
+            Self::PlanChanged => "plan.changed",
+        }
+    }
+
+    /// The event named `name`, `None` for any other word.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|e| e.name() == name)
+    }
+}
+
+impl fmt::Display for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 /// `when.in`: where the row's directory must be.
@@ -593,10 +627,12 @@ pub struct ActionDef {
     #[schemars(with = "Option<String>")]
     pub key: Option<ActionKey>,
     /// Events it is suggested on: `agent.done`, `mr.opened`, `pipeline.failed`,
-    /// `plan.changed`. Read and checked; the suggestions come in a later release.
+    /// `plan.changed`. The nav and the status bar offer it on one key (`!`, and
+    /// `prefix a !`) when one happens in a pane it applies to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on: Vec<Event>,
-    /// Open on its `on` events without asking. Needs `on`.
+    /// Open on its `on` events without asking, once, and without taking focus.
+    /// Needs `on`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
     /// The menus it is in, after what `menus:` lists: `[portal, nav, context]`.
@@ -684,6 +720,10 @@ pub struct Prepared {
     pub open: Open,
     /// How it reaches the row's host; `None` on this machine.
     pub via: Option<Via>,
+    /// Whether it takes focus when it opens. `false` for an `auto` action opened on
+    /// its event: a tmux split or window opened with `-d`, a Rex block with focus
+    /// off. A tmux popup always takes the client, so a popup opens as a window.
+    pub focus: bool,
 }
 
 /// How a remote row's action reaches its host.
@@ -820,6 +860,7 @@ impl ActionDef {
             cwd,
             open: self.open,
             via: None,
+            focus: true,
         };
         if cx.local {
             return Ok(p);
@@ -1271,6 +1312,7 @@ impl Context {
 
 pub mod binds;
 pub mod presets;
+pub mod suggest;
 
 #[cfg(test)]
 mod tests;

@@ -131,6 +131,8 @@ pub(crate) const MARK: &str = tde_core::marks::NAV;
 /// The sample data: the nav boards' hosts, sessions and agents, at the sample clock.
 pub(crate) struct FakeSource {
     pub(crate) filter: ProfileFilter,
+    /// The config's actions, for the sample's suggestions (`on:`).
+    pub(crate) actions: Vec<tde_core::custom_actions::ActionDef>,
     /// When the first snapshot arrives (`--fake-delay`).
     pub(crate) stagger: Stagger,
 }
@@ -144,7 +146,9 @@ impl NavSource for FakeSource {
 
     fn snapshot(&self) -> Result<NavData, String> {
         self.stagger.wait(0);
-        fake_data(self.filter)
+        let mut data = fake_data(self.filter)?;
+        data.suggestions = crate::suggest::sample(&self.actions);
+        Ok(data)
     }
 
     fn blocked_on(&self, agent: &ItemId) -> tde_tui::card::Read {
@@ -327,6 +331,14 @@ impl NavSource for LiveSource {
         crate::run_action::launch(path, name, target.as_str(), false)
     }
 
+    fn run_suggested(&self, s: &tde_tui::nav::Suggestion) -> Result<String, String> {
+        let Some(path) = &self.run_from else {
+            return Err(format!("{}: actions do not run from here", s.action));
+        };
+        crate::suggest::mark_seen(s);
+        crate::run_action::launch(path, &s.action, &s.target, false)
+    }
+
     fn snapshot(&self) -> Result<NavData, String> {
         let mut problems = Vec::new();
         let found =
@@ -353,7 +365,7 @@ impl NavSource for LiveSource {
                 }
             }
         }
-        live_data(
+        let mut data = live_data(
             &self.config,
             self.filter,
             self.host.as_ref(),
@@ -364,7 +376,11 @@ impl NavSource for LiveSource {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
-        )
+        )?;
+        if let Some(path) = &self.run_from {
+            crate::suggest::open_auto(path, &mut data.suggestions, unix_now());
+        }
+        Ok(data)
     }
 
     fn focus(&self) -> Result<Option<ItemId>, String> {
@@ -399,7 +415,13 @@ impl NavSource for LiveSource {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::status::live_bar(&self.config, config_path, self.filter, Some(&mut last))
-            .map(|(bar, _)| Some(bar))
+            // The footer offers the suggestion already: the line does not repeat it.
+            .map(|(bar, _)| {
+                Some(tde_tui::status_bar::Bar {
+                    suggestion: None,
+                    ..bar
+                })
+            })
             .map_err(|e| format!("{e:#}"))
     }
 
@@ -433,9 +455,10 @@ pub(crate) fn live_data(
     let mut sessions = std::collections::BTreeSet::new();
     let mut talked = std::collections::BTreeSet::new();
     let mut shells = BTreeMap::new();
+    let mut suggestions = Vec::new();
     if let Some(host) = host {
-        match statuses() {
-            Ok(s) => {
+        match read_log() {
+            Ok((s, events)) => {
                 let (now, t) = (unix_now(), timeouts(config));
                 runs = runs_of(&items, host, &s);
                 // Every session the log knows is its own agent's: never guessed for
@@ -463,6 +486,8 @@ pub(crate) fn live_data(
                 }
                 shells = shells_of(&items, host, &s);
                 add_agents(&mut items, host, &s, now, t);
+                // Recomputed on every snapshot, so on the same wake as the agents.
+                suggestions = crate::suggest::live(config, &items, host, &events, now);
                 // The status machine's verdict, stalled and done-unseen, for
                 // every row; the lens engine takes it as it is.
                 attention = s.attention(host, now, t);
@@ -492,6 +517,7 @@ pub(crate) fn live_data(
         marks,
         shells,
         spawned_by,
+        suggestions,
     })
 }
 
@@ -662,6 +688,12 @@ pub(crate) fn timeouts(config: &Config) -> Timeouts {
 
 /// The status log of the last two days, folded.
 pub(crate) fn statuses() -> Result<Statuses> {
+    read_log().map(|(s, _)| s)
+}
+
+/// The status log of the last two days, folded, and the events it was folded from
+/// (what suggestions read, [`crate::suggest`]).
+pub(crate) fn read_log() -> Result<(Statuses, Vec<tde_store::Event>)> {
     let dir = tde_store::state_dir()?;
     let events = EventLog::new(&dir)
         .read_recent(2)
@@ -671,7 +703,7 @@ pub(crate) fn statuses() -> Result<Statuses> {
         .read()
         .context("reading the launch record")?;
     tde_store::hermes::attach_panes(&mut s, &launches, &[]);
-    Ok(s)
+    Ok((s, events))
 }
 
 /// An agent item for each live status whose pane the multiplexer reported, with
@@ -803,6 +835,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     if args.fake {
         let source = Arc::new(FakeSource {
             filter,
+            actions: config.actions.clone(),
             stagger: args.delay.stagger(),
         });
         let screens = || PreviewState::with(PreviewSource::Sample);
@@ -2205,5 +2238,37 @@ mod tests {
         add_agents(&mut items, &h, &s, 600 + 1300, Timeouts::default());
         assert_eq!(items[1].state, Some(tde_core::State::Stalled));
         assert_eq!(items[1].changed_at, Some(600), "since its last output");
+    }
+
+    /// `tde nav --fake` with an action on `agent.done`: the sample's finished
+    /// agent is suggested, its footer offers it on `!`, and `!` asks for it on its
+    /// own row with the cursor where it was.
+    #[test]
+    fn the_fake_nav_offers_the_suggestion_on_bang() {
+        let config = Config::parse(
+            "actions:\n  - name: review\n    run: tuicr\n    on: [agent.done]\n",
+            Path::new("/path/to/config.yaml"),
+        )
+        .expect("config");
+        let source = FakeSource {
+            filter: ProfileFilter::ALL,
+            actions: config.actions,
+            stagger: Stagger::default(),
+        };
+        let data = source.snapshot().expect("sample");
+        let first = data.suggestions.first().cloned().expect("a suggestion");
+        assert_eq!(first.action, "review");
+        let mut nav = Nav::new(tde_core::Lenses::default(), "host-project", FAKE_NOW);
+        nav.set_data(data);
+        let line = tde_tui::nav_view::mode_line(&nav, 60);
+        let hints: String = line.right.iter().map(|s| s.text.as_str()).collect();
+        assert!(hints.starts_with("! review "), "{hints:?}");
+        let tde_tui::nav::NavOutcome::Run(tde_tui::nav::NavRequest::Suggested(s)) =
+            nav.key(tde_tui::keys::Key::Char('!'))
+        else {
+            panic!("! runs the suggestion");
+        };
+        assert_eq!(s, first, "its own row, whatever the cursor is on");
+        assert!(source.run_suggested(&s).expect("sample").contains("review"));
     }
 }

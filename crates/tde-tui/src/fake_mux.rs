@@ -109,8 +109,10 @@ impl MuxActions for RecordingMux {
             Some(tde_core::custom_actions::Via::Ssh { host }) => format!(" on ssh {host}"),
             None => String::new(),
         };
+        // An action opened without focus (`auto`) says so.
+        let quiet = if action.focus { "" } else { " (focus off)" };
         self.record(format!(
-            "open {} {}{on} in {}: {}",
+            "open {} {}{on}{quiet} in {}: {}",
             action.open.name(),
             action.name,
             action.cwd.as_deref().unwrap_or("."),

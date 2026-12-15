@@ -5,7 +5,7 @@
       "description": "One custom action, an entry of `actions:`.",
       "properties": {
         "auto": {
-          "description": "Open on its `on` events without asking. Needs `on`.",
+          "description": "Open on its `on` events without asking, once, and without taking focus.\nNeeds `on`.",
           "type": "boolean"
         },
         "bind": {
@@ -37,7 +37,7 @@
           "type": "string"
         },
         "on": {
-          "description": "Events it is suggested on: `agent.done`, `mr.opened`, `pipeline.failed`,\n`plan.changed`. Read and checked; the suggestions come in a later release.",
+          "description": "Events it is suggested on: `agent.done`, `mr.opened`, `pipeline.failed`,\n`plan.changed`. The nav and the status bar offer it on one key (`!`, and\n`prefix a !`) when one happens in a pane it applies to.",
           "items": {
             "$ref": "#/$defs/Event"
           },
@@ -433,7 +433,7 @@
       "type": "object"
     },
     "Event": {
-      "description": "An event an action is suggested on (`on:`). Read and checked now; the\nsuggestion it drives comes with the hook event log's surfaces.",
+      "description": "An event an action is suggested on (`on:`), as the hook event log records it\n(decision 25): `agent.done` is an agent's finished turn, the others come from\n`tde hook tde <event>`.",
       "oneOf": [
         {
           "const": "agent.done",

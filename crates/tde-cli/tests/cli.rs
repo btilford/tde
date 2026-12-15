@@ -10819,3 +10819,93 @@ fn a_bind_on_a_tde_key_is_refused_unless_it_overrides() {
         "{err}"
     );
 }
+
+#[test]
+fn hook_tde_writes_an_event_an_action_can_be_on_and_refuses_others() {
+    let dir = scratch("hook-tde-notice");
+    let state = dir.to_str().expect("utf-8");
+    let o = tde_piped(
+        &["hook", "tde", "pipeline.failed"],
+        "",
+        &[("TDE_STATE_DIR", state), ("TMUX_PANE", "%4")],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let log = read_events(&dir);
+    assert!(
+        log.contains(r#""type":"notice","event":"pipeline.failed""#),
+        "{log}"
+    );
+    assert!(log.contains(r#""tmux":"%4""#), "{log}");
+    let o = tde_piped(
+        &["hook", "tde", "pipeline.fail"],
+        "",
+        &[("TDE_STATE_DIR", state)],
+    );
+    assert_eq!(o.status.code(), Some(2), "a typo is seen");
+    assert!(stderr(&o).contains("mr.opened, pipeline.failed, plan.changed"));
+    assert_eq!(read_events(&dir).lines().count(), 1);
+}
+
+/// A config with an action on `agent.done`, for the sample's finished agent.
+fn suggest_config(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    let path = dir.join("config.yaml");
+    fs::write(
+        &path,
+        "actions:\n  - name: review\n    run: tuicr\n    on: [agent.done]\n    open: split\n",
+    )
+    .expect("write config");
+    path
+}
+
+#[test]
+fn the_status_bar_shows_the_suggested_action_in_its_line_and_json() {
+    let config = suggest_config("status-suggested");
+    let p = config.to_str().expect("utf-8");
+    let o = tde(&["--config", p, "status", "--json", "--fake"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
+    assert_eq!(v["suggestion"]["action"], "review", "{v}");
+    assert_eq!(v["suggestion"]["event"], "agent.done", "{v}");
+    let o = tde(&[
+        "--config", p, "status", "--line", "--fake", "--width", "220",
+    ]);
+    assert!(
+        stdout(&o).contains("! review · agent.done · "),
+        "{}",
+        stdout(&o)
+    );
+    // No action on an event: no segment, and null in the JSON.
+    let o = tde(&["status", "--json", "--fake"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
+    assert!(v["suggestion"].is_null(), "{v}");
+}
+
+#[test]
+fn run_suggested_opens_the_newest_suggestion_or_drops_it() {
+    let config = suggest_config("run-suggested");
+    let p = config.to_str().expect("utf-8");
+    let o = tde(&["--config", p, "run", "--suggested", "--fake"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("open split review"), "{}", stdout(&o));
+    assert!(!stdout(&o).contains("focus off"), "{}", stdout(&o));
+    let o = tde(&["--config", p, "run", "--suggested", "--no-focus", "--fake"]);
+    assert!(
+        stdout(&o).contains("open split review (focus off)"),
+        "{}",
+        stdout(&o)
+    );
+    let o = tde(&["--config", p, "run", "--suggested", "--dismiss", "--fake"]);
+    assert!(
+        stdout(&o).starts_with("dismissed review on "),
+        "{}",
+        stdout(&o)
+    );
+    let o = tde(&["run", "--suggested", "--fake"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("nothing is suggested"),
+        "{}",
+        stderr(&o)
+    );
+}

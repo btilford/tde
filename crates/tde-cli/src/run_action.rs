@@ -32,8 +32,20 @@ use crate::{nav, unix_now};
 pub struct RunArgs {
     /// The action: its `name` in `actions:`. Without one, lists every action and
     /// whether it applies to the target.
-    #[arg(value_name = "NAME")]
+    #[arg(value_name = "NAME", conflicts_with = "suggested")]
     name: Option<String>,
+    /// Run the suggested action instead: the newest whose `on` event happened, on
+    /// the row it happened on (what the status bar shows beside `!`, and `prefix a
+    /// !` runs). `--target` is then the pane it opens beside.
+    #[arg(long)]
+    suggested: bool,
+    /// With `--suggested`: drop the suggestion without running it.
+    #[arg(long, requires = "suggested", conflicts_with_all = ["print", "here"])]
+    dismiss: bool,
+    /// Open it without taking focus: a split or window in the background. What an
+    /// `auto: true` action opens with.
+    #[arg(long)]
+    no_focus: bool,
     /// What it runs on: `@pane`, the pane you are in (the default); a session or
     /// agent, by name (`api` or `@api`); or a tmux pane id (`%3`). Outside a
     /// multiplexer, `@pane` is this directory.
@@ -95,19 +107,47 @@ struct Aim {
 pub fn run(config_path: &Path, args: &RunArgs) -> Result<ExitCode> {
     let config = Config::load_from(config_path)?;
     let set = sets(&args.set)?;
-    let target = args.target.as_deref().unwrap_or("@pane");
+    let mut target = args.target.as_deref().unwrap_or("@pane").to_owned();
+    // The pane the keys were pressed in, which a split opens beside.
+    let mut at = None;
+    let mut name = args.name.clone();
+    if args.suggested {
+        let newest = if args.fake {
+            crate::suggest::sample(&config.actions).into_iter().next()
+        } else {
+            crate::suggest::newest(&config)?
+        };
+        let Some(s) = newest else {
+            eprintln!("tde run --suggested: nothing is suggested now");
+            return Ok(ExitCode::FAILURE);
+        };
+        if args.dismiss {
+            if !args.fake {
+                crate::suggest::mark_seen(&s);
+            }
+            crate::emit(&format!("dismissed {} on {}\n", s.action, s.shown))?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        if !(args.fake || args.print) {
+            crate::suggest::mark_seen(&s);
+        }
+        at = args.target.clone().filter(|t| t.starts_with('%'));
+        target = s.target;
+        name = Some(s.action);
+    }
+    let target = target.as_str();
     let mut aim = if args.fake {
         sample(target)?
     } else {
-        local(&config, target)?
+        local(&config, target, at.as_deref())?
     };
-    let change = match &args.name {
+    let change = match &name {
         Some(n) => find(&config.actions, n).is_ok_and(|a| a.needs_change()),
         None => config.actions.iter().any(|a| a.needs_change()),
     };
     aim.cx.values.extend(set);
     aim.cx.probe(aim.facts.as_ref(), change);
-    let Some(name) = &args.name else {
+    let Some(name) = &name else {
         return list(&config, &aim);
     };
     let def = match find(&config.actions, name) {
@@ -117,13 +157,14 @@ pub fn run(config_path: &Path, args: &RunArgs) -> Result<ExitCode> {
             return Ok(ExitCode::FAILURE);
         }
     };
-    let prepared = match def.prepare(&aim.cx) {
+    let mut prepared = match def.prepare(&aim.cx) {
         Ok(p) => p,
         Err(why) => {
             eprintln!("tde run {name}: not for {}: {why}", aim.shown);
             return Ok(ExitCode::FAILURE);
         }
     };
+    prepared.focus = !args.no_focus;
     if args.print {
         if let Some(note) = on_rex(&prepared) {
             eprintln!("{note}");
@@ -228,12 +269,13 @@ fn sample(target: &str) -> Result<Aim> {
     })
 }
 
-/// This machine's target, read as `tde cmd` reads it.
-fn local(config: &Config, target: &str) -> Result<Aim> {
+/// This machine's target, read as `tde cmd` reads it. `at`, a tmux pane id, is the
+/// pane it opens beside when that is not the target (`--suggested`).
+fn local(config: &Config, target: &str, at: Option<&str>) -> Result<Aim> {
     let mut env = Env::from_process();
-    if target.starts_with('%') {
+    if let Some(pane) = at.or_else(|| target.starts_with('%').then_some(target)) {
         // The pane a tmux binding names: the one it acts on, and splits beside.
-        env.tmux_pane = Some(target.to_owned());
+        env.tmux_pane = Some(pane.to_owned());
     }
     let mut warnings = Vec::new();
     let crate::LocalRead {
@@ -300,7 +342,7 @@ fn resolve_or_here(
 /// The context of `target` among `items`: `@pane` or a pane id (`%3`) through
 /// `pane`, which names the pane's item; anything else a session or agent row by
 /// name.
-fn resolve(
+pub(crate) fn resolve(
     items: &[Item],
     local: &tde_core::HostId,
     target: &str,
@@ -407,7 +449,19 @@ pub(crate) fn launch(
     target: &str,
     fake: bool,
 ) -> Result<String, String> {
+    launch_with(config_path, name, target, fake, &[])
+}
+
+/// [`launch`] with more `tde run` flags (`--no-focus`).
+pub(crate) fn launch_with(
+    config_path: &Path,
+    name: &str,
+    target: &str,
+    fake: bool,
+    more: &[&str],
+) -> Result<String, String> {
     let mut args = vec!["run", name, "--target", target];
+    args.extend_from_slice(more);
     if fake {
         args.push("--fake");
     }

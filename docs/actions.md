@@ -26,7 +26,7 @@ actions:
 | `when` | Where it applies. Every part set must hold; with none set it applies everywhere. |
 | `open` | `popup` (the default) or `split`. |
 | `key` | One key after `prefix a x`. Two actions may not share one. In the portal's actions menu, a key the menu reads itself (`q`, `j`, `k`, or a built-in item's letter) gives the action a digit there instead. |
-| `on`, `auto` | The events it is suggested on (`agent.done`, `mr.opened`, `pipeline.failed`, `plan.changed`). Checked when the config loads; nothing acts on them yet. `auto` needs `on`. |
+| `on`, `auto` | The events it is [suggested](#suggestions-on-and-auto) on (`agent.done`, `mr.opened`, `pipeline.failed`, `plan.changed`): one key runs it. `auto: true` opens it on the event without asking, and without taking focus. `auto` needs `on`. |
 | `menu` | The menus it is in besides what [`menus:`](#menus) lists: `[portal, nav, context]`. Unset: the portal's (when `menus.portal` is unset). `[]`: none. |
 | `bind` | More [keys](#keys) that run it: `g` (after `prefix a x`, as `key`) or `{key: G, scope: nav}`. |
 
@@ -349,6 +349,70 @@ loaded back with the strict loader before it is kept.
 Without a terminal nothing is asked and no preset is added: `tde configure actions
 --dry-run` lists the presets it would offer.
 
+## Suggestions: `on` and `auto`
+
+An action with `on:` is offered when one of its events happens in a pane it applies
+to. The nav's footer shows it first, `! review api`; the status bar shows it beside
+the count, `! review · agent.done · api` (`! review` when narrow). Nothing moves:
+neither the cursor nor focus.
+
+```yaml
+actions:
+  - name: review
+    run: tuicr
+    on: [agent.done]
+  - name: ci
+    run: glab ci view
+    on: [pipeline.failed]
+    auto: true
+```
+
+| Key | Where | Runs |
+| --- | --- | --- |
+| `!` | the nav (`nav:suggested`, rebind under `keys.nav`) | the newest suggestion, on its own row |
+| `prefix a !` | any pane, after the [sub-prefix](config.md#the-sub-prefix-prefix-a) | the same: `tde run --suggested` (the built-in `tde:suggested`) |
+
+The events come from the hook event log (decision 25):
+
+| Event | Written by |
+| --- | --- |
+| `agent.done` | an agent's finished turn, from its hooks or Rex (`tde setup`) |
+| `mr.opened`, `pipeline.failed`, `plan.changed` | `tde hook tde <event>`, from whatever knows: a git-spice or git hook, a CI wrapper, a plan tool, a forge tool where the native CLI has no hook |
+
+```sh
+tde hook tde mr.opened        # in the pane (or directory) it is about
+tde hook tde pipeline.failed
+```
+
+`tde hook tde` records the pane it runs in (`$TMUX_PANE`, `$REX_BLOCK`,
+`$ZELLIJ_PANE_ID`) and its directory. Outside a pane, the event goes to a pane of
+yours in that directory. An event name it does not know is refused with exit 2, so a
+typo shows once instead of never suggesting anything. Unlike an agent's `tde hook`,
+it fails when the log cannot be written.
+
+Which ones show:
+
+- **One per pane: the newest.** The same event again before the pane moves on is
+  the first one (a hook and Rex reporting one turn suggest it once).
+- **It goes when the pane moves on:** the agent starts a turn, blocks, or its
+  session starts or ends. Else it stands for 30 minutes.
+- **Only where it would run.** An action whose `when` does not hold on that row, or
+  that names a variable with no value there, is not suggested: never run empty.
+- **Once acted on or dismissed, it is gone everywhere.** `!`, `prefix a !` and
+  `tde run --suggested --dismiss` record it in `actions/seen.json` in tde's state
+  directory, which the nav and the status bar both read.
+
+Suggestions are worked out when the nav or the status bar reads the event log,
+which the daemon wakes them for. With neither running, nothing is suggested.
+
+**`auto: true`** opens the action on its event instead of offering it: once, by the
+first surface to see the event (it claims `actions/auto/<id>` in the state
+directory), and only for an event under two minutes old; an older one is suggested
+as usual. It opens without focus: in tmux a split with `-d`, and a popup as a
+background window (`new-window -d`), since a popup always takes the client; in Rex
+a layer or split with focus off. zellij cannot open a pane without focus, so there
+it takes focus.
+
 ## `tde run`
 
 ```sh
@@ -359,6 +423,9 @@ tde run review --target %3                # on a tmux pane
 tde run notes --set file=src/main.rs      # give a variable a value
 tde run review --print                    # the line it would run, values included, and nothing else (the ssh line on a remote row)
 tde run lazygit --here                    # in this terminal, whatever open says
+tde run --suggested                       # the newest suggestion (prefix a !), on its own row
+tde run --suggested --dismiss             # drop it without running it
+tde run ci --no-focus                     # open without taking focus, as auto does
 tde run --fake --target web               # the built-in sample data and a recording multiplexer
 ```
 
