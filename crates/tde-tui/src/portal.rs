@@ -1692,7 +1692,10 @@ impl Portal {
         self.attention_wait = false;
         if key == Key::Ctrl('c') {
             // C-c cancels a reply, an answer being checked or one waiting for its
-            // second press; with none of them it closes.
+            // second press, or an action waiting on git; with none of them it closes.
+            if self.cancel_pending_run() {
+                return Outcome::Continue;
+            }
             if let Some(said) = self.cancel_answer() {
                 self.flash = Some(said);
                 self.flash_quiet = false;
@@ -1702,6 +1705,15 @@ impl Portal {
         }
         self.flash = None;
         self.flash_quiet = false;
+        // Esc cancels an action waiting on git. It still closes what it closes (the
+        // actions menu reopened, say); with nothing open, that is all it does.
+        if key == Key::Esc
+            && self.cancel_pending_run()
+            && self.picker.is_none()
+            && self.overlay.is_none()
+        {
+            return Outcome::Continue;
+        }
         if let Some(picker) = self.picker.as_mut() {
             picker.key(key);
             match picker.outcome() {
@@ -1977,6 +1989,26 @@ impl Portal {
         if self.prober.tick() && matches!(self.overlay, Some(Overlay::Actions { .. })) {
             self.offered = self.offer();
         }
+        // Git is hung: the action waiting on it is dropped, not left to open
+        // whenever git comes back.
+        if self.prober.stalled()
+            && let Some((name, _, row)) = self.pending_run.take()
+        {
+            self.flash = Some(format!(
+                "{name}: git didn't answer for {row}; action not run"
+            ));
+            self.flash_quiet = false;
+        }
+    }
+
+    /// Drop the action waiting on git, saying so. Returns whether there was one.
+    fn cancel_pending_run(&mut self) -> bool {
+        let Some((name, _, row)) = self.pending_run.take() else {
+            return false;
+        };
+        self.flash = Some(format!("{name}: cancelled, not run on {row}"));
+        self.flash_quiet = false;
+        true
     }
 
     fn run_help(&mut self, item: Option<HelpItem>) -> Outcome {

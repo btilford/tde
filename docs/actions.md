@@ -58,12 +58,26 @@ Where the values come from today:
 **Every value is quoted.** Each one goes in single-quoted, and the line runs as
 `sh -c '<line>'`, whatever your login shell is. A branch named `x; rm -rf ~` or a
 file named `$(reboot)` is one word to the command. For that to hold, a variable may
-only stand bare: one inside quotes, backticks or a here-document is refused when the
-config loads, with its line and column. So is one in a `#` comment: the shell would
-not read it, and a newline in its value would end the comment and run what follows.
+only stand bare: one inside quotes or a here-document is refused when the config
+loads, with its line and column. So is one in a `#` comment: the shell would not
+read it, and a newline in its value would end the comment and run what follows.
 A `run` with a control character other than tab and newline, or a non-ASCII space,
 is refused too: `sh` would split its words differently from the check.
-`{{` and `}}` are literal braces; `${HOME}` is the shell's own.
+`{{` and `}}` are literal braces; `${HOME}` is the shell's own (and a nested context, below).
+
+**No variable after a nested context.** Once a `run` has a `$(`, `${`, backtick,
+`$[`, `((` (`$((` included), `<(` or `>(` outside a comment, no variable may follow
+it anywhere in the line, even after it closes. The shell reads those by rules of its
+own: quotes nest inside them, and arithmetic expands a value again, so a quoted value
+could still run there. A variable before one is fine. To use a value inside one,
+assign it first and use the shell variable:
+
+```yaml
+run: f={file}; echo "$(wc -l < "$f")"
+```
+
+`f={file}` is one assignment whatever the value holds, and `"$f"` is never read as
+code.
 
 **Quoting holds for one shell only.** A command that reads its argument as shell
 again undoes it: `eval {file}`, `sh -c {file}`, `bash -c {branch}`, `ssh my-host
@@ -78,7 +92,8 @@ The checkout, branch and change are read with git, for rows on this machine only
 A row on another host gets `{host}` and what its row says, so an action that needs
 git hides there. In the portal git is read off the screen's thread: the menu opens at
 once, an action that needs git shows `(reading git…)` until it has answered, and one
-run before then opens when it has.
+run before then opens when it has. `Esc` cancels it while it waits; if git has not
+answered within five seconds it is not run, and the portal says so.
 
 ## `when`
 

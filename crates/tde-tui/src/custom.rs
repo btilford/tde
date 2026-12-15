@@ -143,13 +143,18 @@ const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 impl Prober {
     /// A prober for `actions`.
     pub fn new(actions: Actions) -> Self {
+        Self::with_deadline(actions, PROBE_DEADLINE)
+    }
+
+    /// A prober for `actions` that stops waiting on a read after `deadline`.
+    pub fn with_deadline(actions: Actions, deadline: std::time::Duration) -> Self {
         let a = actions.clone();
         let fetch = crate::worker::Fetch::with_arg(
             move |cx: Context| {
                 let dir = cx.dir.clone().unwrap_or_default();
                 (dir, a.probed(cx))
             },
-            PROBE_DEADLINE,
+            deadline,
         );
         Self {
             actions,
@@ -207,9 +212,16 @@ impl Prober {
         true
     }
 
-    /// Whether a read is out: the surface should look again soon.
-    pub const fn busy(&self) -> bool {
-        self.fetch.busy()
+    /// Whether a read is out and not yet past its deadline: the surface should look
+    /// again soon. A stalled read is not busy, so a hung git does not keep the
+    /// surface waking; its answer is still taken in if it ever comes.
+    pub fn busy(&self) -> bool {
+        self.fetch.busy() && !self.fetch.stalled()
+    }
+
+    /// Whether the read out is past its deadline: git has not answered.
+    pub fn stalled(&self) -> bool {
+        self.fetch.stalled()
     }
 
     /// Forget every read: the checkouts may have moved on.

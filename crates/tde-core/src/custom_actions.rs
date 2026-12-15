@@ -14,10 +14,14 @@
 //! - Every value is single-quoted when it is put in ([`shell_quote`]), and the line
 //!   is run by `sh -c` as one argument, never by the user's shell (which may be
 //!   fish). A variable may therefore only stand where a quoted word means the value
-//!   and nothing else: bare, outside quotes, backticks, here-documents and `#`
-//!   comments (a newline in a value would end the comment and run what follows). A
-//!   template that puts one anywhere else is refused when the config loads, with its line and
-//!   column ([`RunTemplate::parse`]).
+//!   and nothing else: bare, outside quotes, here-documents and `#` comments (a
+//!   newline in a value would end the comment and run what follows), and before
+//!   any `$(`, `${`, backtick, `$[`, `((`, `<(` or `>(`. Those open contexts the
+//!   shell reads by rules of their own (quotes nest in them; arithmetic expands a
+//!   value again), so this check does not follow them: a value used there is
+//!   assigned first (`f={file}; echo "$(wc -l < "$f")"`). A template that puts
+//!   one anywhere else is refused when the config loads, with its line and column
+//!   ([`RunTemplate::parse`]).
 //! - A variable with no value hides the action: it is never run with an empty one
 //!   ([`ActionDef::prepare`]).
 //!
@@ -151,6 +155,13 @@ impl RunTemplate {
         // Whether the next character starts a word: only there does `#` start a
         // comment (`a#b` is one word, `$#` a parameter).
         let mut word_start = true;
+        // The first opener of a context the shell reads on its own terms (`$(`,
+        // `${`, a backtick, `$[`, `((`, `<(`, `>(`), outside a comment. Past one, no
+        // variable is allowed: this scan does not follow such contexts (quotes nest
+        // in them, arithmetic expands a quoted value again), so it cannot tell
+        // where one ends. A variable before it is fine: nothing opening later
+        // encloses it.
+        let mut nested: Option<&'static str> = None;
         let mut i = 0;
         while i < chars.len() {
             let c = chars[i];
@@ -185,6 +196,15 @@ impl RunTemplate {
                             ));
                         }
                         Some(var) => {
+                            if let Some(opener) = nested {
+                                return Err(format!(
+                                    "{var} comes after {opener}, which opens a context the \
+                                     shell reads by its own rules, where tde's quoting of \
+                                     the value may not hold: put the value in a shell \
+                                     variable first and use that, e.g. \
+                                     `f={var}; echo \"$(wc -l < \"$f\")\"`"
+                                ));
+                            }
                             match quote {
                                 Quote::None if heredoc => {
                                     return Err(format!(
@@ -198,11 +218,9 @@ impl RunTemplate {
                                         "{var} is inside quotes: write it bare, tde quotes its value"
                                     ));
                                 }
+                                // Refused above already: a backtick is an opener.
                                 Quote::Backtick => {
-                                    return Err(format!(
-                                        "{var} is inside backticks: use $( ) instead, tde \
-                                         quotes its value"
-                                    ));
+                                    return Err(format!("{var} is inside backticks"));
                                 }
                             }
                             if !lit.is_empty() {
@@ -215,6 +233,18 @@ impl RunTemplate {
                         }
                     }
                 }
+            }
+            if !comment && nested.is_none() {
+                nested = match (c, next) {
+                    ('$', Some('(')) => Some("`$(`"),
+                    ('$', Some('{')) => Some("`${`"),
+                    ('$', Some('[')) => Some("`$[`"),
+                    ('`', _) => Some("a backtick"),
+                    ('(', Some('(')) => Some("`((`"),
+                    ('<', Some('(')) => Some("`<(`"),
+                    ('>', Some('(')) => Some("`>(`"),
+                    _ => None,
+                };
             }
             lit.push(c);
             if comment {

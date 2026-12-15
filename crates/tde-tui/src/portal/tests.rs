@@ -1517,6 +1517,64 @@ fn the_actions_menu_opens_before_git_answers_and_runs_the_action_once_it_has() {
     );
 }
 
+/// A portal whose actions read git through facts held until `gate` is let go, and
+/// whose prober gives up after `deadline`.
+fn with_gated_actions(deadline: std::time::Duration) -> (Portal, std::sync::mpsc::Sender<()>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let gated = Gated {
+        gate: std::sync::Mutex::new(rx),
+    };
+    let mut p = with_actions_of(portal(), LAZYGIT_AND_NOTES, std::sync::Arc::new(gated));
+    p.prober = crate::custom::Prober::with_deadline(p.prober.actions().clone(), deadline);
+    (p, tx)
+}
+
+#[test]
+fn an_action_waiting_on_a_hung_git_is_dropped_at_the_deadline_and_says_so() {
+    let (mut p, tx) = with_gated_actions(std::time::Duration::from_millis(30));
+    assert_eq!(p.command(":run lazygit"), Outcome::Continue);
+    assert!(p.preview_busy(), "waiting on git");
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    p.preview_tick();
+    assert_eq!(p.ready_action(), None);
+    let flash = p.flash().unwrap_or_default().to_owned();
+    assert!(flash.contains("git didn't answer"), "{flash}");
+    assert!(flash.contains("action not run"), "{flash}");
+    assert!(
+        !p.preview_busy(),
+        "a hung git does not keep the portal waking"
+    );
+    // Git answers late: the dropped action still does not open.
+    tx.send(()).expect("let git answer");
+    for _ in 0..100 {
+        p.preview_tick();
+        assert_eq!(p.ready_action(), None);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn esc_cancels_an_action_waiting_on_git() {
+    let (mut p, tx) = with_gated_actions(std::time::Duration::from_secs(30));
+    // With nothing open, Esc only cancels.
+    assert_eq!(p.command(":run lazygit"), Outcome::Continue);
+    assert_eq!(p.handle(Key::Esc), Outcome::Continue);
+    assert!(p.flash().is_some_and(|f| f.contains("lazygit: cancelled")));
+    assert!(p.pending_run.is_none());
+    // Run from the menu, then the menu opened again and closed with Esc.
+    p.handle(Key::Tab);
+    assert_eq!(p.handle(Key::Char('g')), Outcome::Continue);
+    assert!(p.flash().is_some_and(|f| f.contains("reading git")));
+    p.handle(Key::Tab);
+    assert_eq!(p.handle(Key::Esc), Outcome::Continue);
+    assert_eq!(p.overlay(), None);
+    assert!(p.flash().is_some_and(|f| f.contains("cancelled")));
+    assert!(p.pending_run.is_none());
+    tx.send(()).expect("let git answer");
+    settle(&mut p);
+    assert_eq!(p.ready_action(), None, "cancelled, so never opened");
+}
+
 #[test]
 fn an_action_keyed_like_the_menus_own_keys_gets_a_digit() {
     let yaml = "actions:\n  - name: kk\n    run: top\n    key: k\n  - name: qq\n    run: htop\n    key: q\n";

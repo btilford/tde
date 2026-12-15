@@ -87,8 +87,8 @@ fn a_variable_in_quotes_backticks_or_a_heredoc_is_refused() {
     for (t, says) in [
         ("echo '{branch}'", "inside quotes"),
         ("echo \"{branch}\"", "inside quotes"),
-        ("echo \"x $(y {branch})\"", "inside quotes"),
-        ("echo `echo {branch}`", "backticks"),
+        ("echo \"x $(y {branch})\"", "after `$(`"),
+        ("echo `echo {branch}`", "after a backtick"),
         ("cat <<EOF\n{branch}\nEOF", "here-document"),
         ("echo {brnach}", "unknown variable {brnach}"),
         ("echo 'unclosed", "unclosed"),
@@ -108,9 +108,10 @@ fn a_variable_in_quotes_backticks_or_a_heredoc_is_refused() {
         let err = RunTemplate::parse(t).expect_err(t);
         assert!(err.contains(says), "{t}: {err}");
     }
-    // Bare is fine anywhere else, $( ) included.
+    // Bare is fine anywhere else, and before any nested context.
     for t in [
-        "echo $(basename {worktree})",
+        "f={file}; echo \"$(printf %s \"$f\")\"",
+        "echo {file} $(date) ${HOME} `id` $((1 + 1))",
         "x=1; echo {branch} && echo 'a' {file}",
         "echo \\\"{branch}",
         "echo a#{file} $# ${#x}",
@@ -120,6 +121,62 @@ fn a_variable_in_quotes_backticks_or_a_heredoc_is_refused() {
         "echo a # x \\\necho {file}",
     ] {
         assert!(RunTemplate::parse(t).is_ok(), "{t}");
+    }
+}
+
+#[test]
+fn a_variable_after_a_nested_context_opens_is_refused() {
+    // The scan keeps one flat quote state; inside these the shell nests quotes or
+    // expands a value again, so a variable after one is refused, closed or not.
+    for (t, opener) in [
+        ("echo \"$(echo \" {file} \")\"", "`$(`"),
+        ("echo \"${x:-\"{file}\"}\"", "`${`"),
+        ("echo $(( {file} ))", "`$(`"),
+        ("(( {file} ))", "`((`"),
+        ("$[ {file} ]", "`$[`"),
+        ("cat <( {file} )", "`<(`"),
+        ("tee >( {file} )", "`>(`"),
+        ("echo `true` {file}", "a backtick"),
+        ("x $(true) {file}", "`$(`"),
+        ("echo ${HOME} {file}", "`${`"),
+    ] {
+        let err = RunTemplate::parse(t).expect_err(t);
+        assert!(err.contains(&format!("after {opener}")), "{t}: {err}");
+        assert!(
+            err.contains("f={file}; echo"),
+            "{t}: says what to do: {err}"
+        );
+    }
+    // An opener in a comment is only words.
+    assert!(RunTemplate::parse("# uses $(x)\nnvim {file}").is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_value_assigned_first_stays_literal_in_a_nested_context() {
+    let dir = scratch("assigned");
+    let p = dir.join("P");
+    let p = p.to_str().expect("utf-8 path");
+    let t = RunTemplate::parse("f={file}; printf '%s\\n' \"$(printf %s \"$f\")\"").expect("ok");
+    for h in [
+        format!("$(touch {p})"),
+        format!("a[$(touch {p})]"),
+        format!("'; touch {p}; '"),
+        "a b".to_owned(),
+    ] {
+        let line = t.expand(|_| Some(h.clone())).expect("set");
+        let out = std::process::Command::new("sh")
+            .args(["-c", &line])
+            .current_dir(&dir)
+            .output()
+            .expect("sh runs");
+        assert!(out.status.success(), "{h:?}: {line}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("{h}\n"),
+            "{line}"
+        );
+        assert!(!std::path::Path::new(p).exists(), "{h:?} ran: {line}");
     }
 }
 
