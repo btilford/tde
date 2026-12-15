@@ -1,6 +1,6 @@
-# The actions-menu-sections scene's config (docs/tapes/scenes/actions.tape): the
-# portal's menu set by `menus:`, two sections, a built-in moved and the rest hidden.
-# Read with `--config`, from the repo root.
+# The actions-menu-sections scene's config (docs/tapes/scenes/actions.tape) and the
+# demo's: the portal's menu set by `menus:`, two sections, a built-in moved and the
+# rest hidden, and a key with no prefix. Read with `--config`, from the repo root.
 actions:
   - name: lazygit
     run: lazygit -p {worktree}
@@ -15,3 +15,5 @@ menus:
     - items: [lazygit, review, tde:switch]
     - title: session
       items: [tde:rename, tde:kill, tde:copy-path]
+keys:
+  root: { M-g: lazygit }
