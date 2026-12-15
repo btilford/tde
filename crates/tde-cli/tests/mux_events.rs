@@ -69,6 +69,10 @@ impl Sandbox {
     }
 
     fn start_daemon(&mut self) -> Client {
+        self.start_daemon_with(&[])
+    }
+
+    fn start_daemon_with(&mut self, env: &[(&str, &str)]) -> Client {
         fs::write(self.dir.join("config.yaml"), "").unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
         cmd.arg("--config")
@@ -97,6 +101,7 @@ impl Sandbox {
         ] {
             cmd.env_remove(v);
         }
+        cmd.envs(env.iter().copied());
         self.daemon = Some(cmd.spawn().unwrap());
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -215,4 +220,161 @@ fn a_tmux_change_reaches_a_subscriber_within_200_ms() {
     let record = p.pollers.iter().find(|p| p.events.is_some()).unwrap();
     assert_eq!(record.every_ms, 60_000, "{record:?}");
     assert_eq!(record.missed, 0, "{record:?}");
+}
+
+/// A private Rex server, killed on drop.
+struct RexServer {
+    child: Child,
+    address: String,
+}
+
+impl RexServer {
+    fn start(dir: &Path) -> Option<Self> {
+        if Command::new("rex").arg("version").output().is_err() {
+            assert!(
+                std::env::var_os("TDE_REQUIRE_REX").is_none(),
+                "TDE_REQUIRE_REX is set but rex is not on PATH"
+            );
+            eprintln!("skipping: rex is not on PATH");
+            return None;
+        }
+        fs::create_dir_all(dir.join("rex-state")).unwrap();
+        fs::write(dir.join("init.lua"), "").unwrap();
+        let socket = dir.join("r.sock");
+        let address = format!("unix://{}", socket.display());
+        let child = Command::new("rex")
+            .args(["server", "run", "--listen", &address, "--restore=false"])
+            .arg("--state-dir")
+            .arg(dir.join("rex-state"))
+            .arg("--config")
+            .arg(dir.join("init.lua"))
+            .env("HOME", dir)
+            .env_remove("REX_SERVER")
+            .env_remove("REX_SESSION")
+            .env_remove("REX_BLOCK")
+            .env_remove("REX_CLIENT")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let server = Self { child, address };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !(socket.exists() && server.rex(&["ls", "-q"]).status.success()) {
+            assert!(Instant::now() < deadline, "no private rex server");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Some(server)
+    }
+
+    fn rex(&self, args: &[&str]) -> std::process::Output {
+        Command::new("rex")
+            .args(["--autostart=false", "-S", &self.address])
+            .args(args)
+            .env_remove("REX_SERVER")
+            .env_remove("REX_SESSION")
+            .env_remove("REX_BLOCK")
+            .env_remove("REX_CLIENT")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for RexServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn a_rex_change_reaches_a_subscriber_within_200_ms_and_the_hook_stands_down() {
+    let dir = scratch("rex");
+    let Some(rex) = RexServer::start(&dir) else {
+        return;
+    };
+    let mut sb = Sandbox {
+        tmux: dir.join("unused.sock"),
+        dir: dir.clone(),
+        daemon: None,
+    };
+    // The daemon's own Rex server: the one the hooks' pipe would read.
+    let mut c = sb.start_daemon_with(&[("REX_SERVER", &rex.address)]);
+    let rex_panes = |c: &mut Client| match c
+        .get(Get::Panes {
+            mux: Some(Mux::Rex),
+            server: None,
+        })
+        .unwrap()
+    {
+        Reply::Panes(p) => p,
+        other => panic!("{other:?}"),
+    };
+    assert!(rex_panes(&mut c).sessions.is_empty());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let p = pollers(&mut c);
+        if let Some(e) = p.pollers.iter().find_map(|p| p.events.clone()) {
+            assert_eq!(e, "rex control api");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no event source: {:?}",
+            p.pollers
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let feed = Client::connect(&sb.socket(), "feed")
+        .unwrap()
+        .subscribe(vec![Topic::Panes])
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for ch in feed {
+            if tx.send(ch).is_err() {
+                return;
+            }
+        }
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    while rx.try_recv().is_ok() {}
+
+    assert!(
+        rex.rex(&["new", "demo", "--", "sleep", "600"])
+            .status
+            .success()
+    );
+    let start = Instant::now();
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("a change")
+        .unwrap();
+    // Measured from `rex new`'s return: the session exists by then.
+    assert!(
+        start.elapsed() < Duration::from_millis(200),
+        "{:?}",
+        start.elapsed()
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rex_panes(&mut c).sessions.len() != 1 {
+        assert!(Instant::now() < deadline, "the session never showed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // The daemon writes the agents' events from its own stream now: a hook pipe
+    // stands down rather than run a second one.
+    let o = Command::new(env!("CARGO_BIN_EXE_tde"))
+        .args(["hook", "rex", "events"])
+        .env("HOME", &dir)
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .env("XDG_RUNTIME_DIR", dir.join("rt"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("not needed"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 }

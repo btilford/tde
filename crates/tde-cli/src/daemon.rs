@@ -67,6 +67,7 @@ mod unix {
     use anyhow::{Context, Result};
     use tde_adapters::mux::events::{Note, Sink, Source};
     use tde_adapters::mux::poll::{MuxPoller, Tree, read_tree};
+    use tde_adapters::mux::rex_control;
     use tde_adapters::mux::tmux::Tmux;
     use tde_adapters::mux::tmux_control::Control;
     use tde_adapters::mux::{self, Env, Rex};
@@ -83,6 +84,10 @@ mod unix {
 
     use super::{DaemonArgs, DaemonCommand};
     use crate::panes;
+
+    /// The lock of the one writer of the agents' Rex events: the daemon, or a `tde
+    /// hook rex events` pipe. In the state dir.
+    pub(crate) const REX_EVENTS_LOCK: &str = "rex-events.lock";
 
     /// How long `--ensure` waits for a new daemon to answer.
     const START_WAIT: Duration = Duration::from_secs(5);
@@ -149,7 +154,11 @@ mod unix {
         // Read once: a change to `tickets.sources` or `daemon` takes a daemon
         // restart.
         let config = Config::load_from(config_path)?;
-        let muxes = Arc::new(Muxes::new(hub.clone(), config.daemon.reread()));
+        let muxes = Arc::new(Muxes::new(
+            hub.clone(),
+            config.daemon.reread(),
+            AgentTap::new(log.clone(), &state),
+        ));
         {
             let hub = hub.clone();
             let pushes = pushes.clone();
@@ -492,7 +501,7 @@ mod unix {
     }
 
     impl Muxes {
-        fn new(hub: Hub, reread: Duration) -> Self {
+        fn new(hub: Hub, reread: Duration, tap: AgentTap) -> Self {
             let env = Env::from_process();
             let host = crate::lineage::local_host();
             let infer = crate::lineage::Infer::new(host.clone(), env.clone());
@@ -502,7 +511,18 @@ mod unix {
             });
             let mut muxes = Self::with(hub, &env, read, fold_agents);
             muxes.infer = Box::new(move |kind, server, new| infer.sessions(kind, server, new));
-            muxes.connect = Some(Arc::new(connect_source));
+            let cache = env.rex_cache.clone();
+            let own_rex = muxes.own[panes::kind_index(MuxKind::Rex)].clone();
+            let tap = Arc::new(tap);
+            muxes.connect = Some(Arc::new(move |kind, server, sink| {
+                // The agents' events come on the stream of the Rex server the hooks'
+                // `rex events` pipe would read: this daemon's own.
+                let tap = (kind == MuxKind::Rex && server == own_rex.as_deref()).then(|| {
+                    let tap = Arc::clone(&tap);
+                    Box::new(move |line: &str| tap.line(line)) as rex_control::Tap
+                });
+                connect_source(kind, server, cache.as_deref(), sink, tap)
+            }));
             muxes.reread = reread;
             muxes
         }
@@ -942,18 +962,58 @@ mod unix {
     }
 
     /// The event source of `kind` on `server`, started: tmux's control client
-    /// ([`Control`]). `None`: the multiplexer has none, and is polled.
+    /// ([`Control`]), Rex's control API or `rex events` ([`rex_control`], its events
+    /// also to `tap`). `None`: the multiplexer has none (zellij), and is polled.
     fn connect_source(
         kind: MuxKind,
         server: Option<&str>,
+        rex_cache: Option<&Path>,
         sink: Sink,
+        tap: Option<rex_control::Tap>,
     ) -> Option<Result<Box<dyn Source>, String>> {
         match kind {
             MuxKind::Tmux => {
                 let socket = server?;
                 Some(Control::connect(socket, sink).map(|c| Box::new(c) as Box<dyn Source>))
             }
-            MuxKind::Rex | MuxKind::Zellij => None,
+            MuxKind::Rex => Some(
+                rex_control::connect(server, rex_cache, sink, tap)
+                    .map(|e| Box::new(e) as Box<dyn Source>),
+            ),
+            MuxKind::Zellij => None,
+        }
+    }
+
+    /// Where the daemon writes the agents' events from its Rex stream, as `tde hook
+    /// rex events` does from a `rex events` pipe: one writer at a time, by the lock
+    /// [`REX_EVENTS_LOCK`]. A hook pipe that holds it keeps writing and the daemon
+    /// does not; the daemon takes it as soon as it is free, and a hook pipe started
+    /// then exits.
+    pub(crate) struct AgentTap {
+        log: EventLog,
+        lock: PathBuf,
+        held: Mutex<Option<std::fs::File>>,
+    }
+
+    impl AgentTap {
+        fn new(log: EventLog, state: &Path) -> Self {
+            Self {
+                log,
+                lock: state.join(REX_EVENTS_LOCK),
+                held: Mutex::new(None),
+            }
+        }
+
+        fn line(&self, line: &str) {
+            let mut held = lock(&self.held);
+            if held.is_none() {
+                *held = tde_core::lock::take_at(&self.lock, Duration::ZERO).ok();
+            }
+            if held.is_some()
+                && let Some(e) = tde_store::rex::parse_line(line, crate::unix_now())
+            {
+                let _ = self.log.append(&e);
+            }
         }
     }
 
