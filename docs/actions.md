@@ -116,11 +116,48 @@ such a command as data (`sh -c 'nvim "$1"' sh "$TDE_FILE"`), or not at all.
 always there; Windows is not supported yet.
 
 The checkout, branch and change are read with git, for rows on this machine only.
-A row on another host gets `{host}` and what its row says, so an action that needs
-git hides there. In the portal git is read off the screen's thread: the menu opens at
+A row on another host runs there ([remote rows](#remote-rows)). In the portal git is read off the screen's thread: the menu opens at
 once, an action that needs git shows `(reading git…)` until it has answered, and one
 run before then opens when it has. `Esc` cancels it while it waits; if git has not
 answered within five seconds it is not run, and the portal says so.
+
+## Remote rows
+
+An action on a row of another host runs on that host. tde picks the way from what
+is already set up, and never connects to a host to find out:
+
+1. **Rex**, when the row is in a Rex session and `rex hosts` lists the host's
+   label. The command goes to that server through its API (`rex -S <host> api
+   call … session.new_layer`, or `session.new_split` for `open: split`), as a list
+   of arguments in JSON: no shell on the host reads it again. It opens in the
+   row's session there, in its directory.
+2. **ssh**, when the ssh config (`~/.ssh/config`) names the host on a `Host` line.
+   Patterns (`Host *.example.com`), `Match` blocks and `Include`d files are not
+   read, and neither is a host name typed nowhere: add a `Host my-host` entry. tde
+   runs `ssh -t -- my-host '…'`, opened where `open` says, as on this machine.
+3. **Anything else hides the action**: `my-host is neither a Rex host nor a Host
+   in the ssh config`.
+
+Over ssh, the command `sh -c` runs on the host is `cd -- '<dir>' || exit 1`, a
+newline, then the line it runs here: the variables set and exported, then your
+template, unchanged. ssh joins its arguments and the login shell on the host reads
+them, so tde quotes that line once more as one word that reads the same in sh,
+bash, zsh and fish. Values cross only inside it, single-quoted, never in ssh's
+environment. `tde run --print` shows the whole `ssh` line.
+
+What a remote row gives and hides:
+
+- `{host}` is the row's. A host that is not a plain name (letters, digits and `.
+  _ - @ :`, not starting with `-`) hides the action and never reaches ssh.
+- `{worktree}` and `{branch}` come from the snapshot, the worktree the row's
+  session is in. No git runs on the host. Without one, an action that needs them
+  hides.
+- `{repo}` and `{mr}` need git there, so they hide the action (unless `--set`
+  gives them). So does a `when` with `in`, `remote` or `files`.
+- `{file}` and `{plan}` come from `--set`, as everywhere.
+
+The directory is the snapshot's worktree, else the row's directory. If it is gone
+on the host, the command does not run.
 
 ## `when`
 
@@ -260,7 +297,7 @@ tde run lazygit                           # run it on the pane you are in
 tde run review --target web               # on a session or agent, by name
 tde run review --target %3                # on a tmux pane
 tde run notes --set file=src/main.rs      # give a variable a value
-tde run review --print                    # the line it would run, values included, and nothing else
+tde run review --print                    # the line it would run, values included (the ssh line on a remote row)
 tde run lazygit --here                    # in this terminal, whatever open says
 tde run --fake --target web               # the built-in sample data and a recording multiplexer
 ```
