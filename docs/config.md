@@ -463,7 +463,9 @@ portal) and `keys.nav` take one of your actions by its bare name beside tde's
 `keys.dash` already names the dashboard's key, so there is no dashboard scope.
 A key under `keys:` replaces tde's on that key, as these maps always have; a `bind:`
 on an action needs `override: true` for that, and for `C-h` `C-j` `C-k` `C-l`
-outside `global`. An unknown action name is an error with its line and column.
+outside `global`. `keys.normal` and `keys.nav` leave the digits to a blocked
+agent's card. An unknown action name, and a key a surface refuses, is an error
+with its line and column when the config loads.
 
 ### Answering a blocked agent
 
@@ -1045,6 +1047,10 @@ See [actions.md](actions.md).
 `menus:` orders the menus by surface (`portal`, `nav`, `context`), built-ins
 included, and `keys:` binds your actions per scope ([menus](actions.md#menus),
 [keys](actions.md#keys)).
+
+**Upgrading: an action may no longer be named `none`.** Under `keys:`, `none`
+unbinds a key, so an action of that name could never be bound. Rename it: until you
+do, the config fails to load with `action name "none"` and its line and column.
 
 ## Observe
 

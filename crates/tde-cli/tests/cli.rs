@@ -10645,6 +10645,26 @@ fn action_keys_tmux_reads_as_syntax_load_into_tmux() {
     );
 }
 
+/// A `bind:` on a key a surface binds is refused when the config loads, so `tde
+/// run` refuses it as the nav would, with the file, line and column.
+#[test]
+fn tde_run_refuses_a_bind_on_a_surface_key_with_its_line_and_column() {
+    let dir = scratch("run-bind-override");
+    let p = dir.join("config.yaml");
+    fs::write(
+        &p,
+        "actions:\n  - name: lazygit\n    run: lazygit\n    bind: [{key: o, scope: nav}]\n",
+    )
+    .expect("write");
+    let o = run_with(&p, &["lazygit", "--fake", "--print"]);
+    assert!(!o.status.success(), "{}", stdout(&o));
+    let err = stderr(&o);
+    assert!(
+        err.contains("config.yaml:4:12: actions[lazygit].bind[0]: o is the nav's nav:go"),
+        "{err}"
+    );
+}
+
 #[test]
 fn a_bind_on_a_tde_key_is_refused_unless_it_overrides() {
     let dir = scratch("action-bind-override");

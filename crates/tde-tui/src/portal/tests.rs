@@ -1704,32 +1704,34 @@ fn a_portal_key_of_yours_runs_the_action_on_the_cursors_row_in_normal_mode() {
 
 #[test]
 fn a_bind_on_a_default_portal_key_is_refused_unless_it_overrides() {
+    // Refused when the config loads.
     let config = |extra: &str| {
         tde_core::Config::parse(
             &format!("{LAZYGIT_AND_NOTES}    bind: [{{key: j, scope: portal{extra}}}]\n"),
             std::path::Path::new("/path/to/config.yaml"),
         )
-        .expect("valid")
     };
-    let err = crate::custom::bindings(&config("")).expect_err("j is tde:down");
+    let err = config("").expect_err("j is tde:down").to_string();
     assert!(
         err.contains("actions[notes].bind[0]")
             && err.contains("tde:down")
             && err.contains("override: true"),
         "{err}"
     );
-    let b = crate::custom::bindings(&config(", override: true")).expect("override");
+    let b =
+        crate::custom::bindings(&config(", override: true").expect("override")).expect("override");
     assert!(
         b.iter()
             .any(|b| b.key == Key::Char('j') && b.action == "notes")
     );
     // `g` starts `gg`, `gt`: a prefix of tde's own is taken too.
-    let c = tde_core::Config::parse(
+    let err = tde_core::Config::parse(
         &format!("{LAZYGIT_AND_NOTES}    bind: [{{key: g, scope: portal}}]\n"),
         std::path::Path::new("/path/to/config.yaml"),
     )
-    .expect("valid");
-    assert!(crate::custom::bindings(&c).is_err());
+    .expect_err("g starts gg")
+    .to_string();
+    assert!(err.contains("the start of a portal key"), "{err}");
     // A free key needs nothing.
     let c = tde_core::Config::parse(
         &format!("{LAZYGIT_AND_NOTES}    bind: [{{key: M-n, scope: portal}}]\n"),

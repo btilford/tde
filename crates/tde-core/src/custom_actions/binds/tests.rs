@@ -126,7 +126,7 @@ fn a_built_in_outside_its_surface_or_twice_is_refused() {
 fn keys_name_actions_per_scope_and_bind_appends_more() {
     let c = parse(&format!(
         "{TWO}    key: r\n    \
-             bind: [R, {{key: G, scope: nav}}, {{key: M-r, scope: root}}]\n\
+             bind: [R, {{key: w, scope: nav}}, {{key: M-r, scope: root}}]\n\
          keys:\n  \
            global: {{g: lazygit}}\n  \
            root: {{M-g: lazygit}}\n  \
@@ -138,7 +138,14 @@ fn keys_name_actions_per_scope_and_bind_appends_more() {
     let b = bindings(&c.keys, &c.actions).expect("valid");
     let got: Vec<(Scope, String, &str, bool)> = b
         .iter()
-        .map(|b| (b.scope, b.key.to_string(), b.action.as_str(), b.take))
+        .map(|b| {
+            (
+                b.scope,
+                b.key.to_string(),
+                b.action.as_str(),
+                b.override_default,
+            )
+        })
         .collect();
     assert_eq!(
         got,
@@ -150,7 +157,7 @@ fn keys_name_actions_per_scope_and_bind_appends_more() {
             (Scope::Context, "l".to_owned(), "lazygit", true),
             (Scope::Global, "r".to_owned(), "review", false),
             (Scope::Global, "R".to_owned(), "review", false),
-            (Scope::Nav, "G".to_owned(), "review", false),
+            (Scope::Nav, "w".to_owned(), "review", false),
             (Scope::Root, "M-r".to_owned(), "review", false),
         ],
         "keys: first, then each action's key and bind:, built-ins left to the keymaps"
@@ -181,7 +188,7 @@ fn one_key_one_action_in_a_scope_and_one_key_each() {
     assert!(message.contains("keys.global.g"), "{message}");
     // The same key in two scopes is fine.
     parse(&format!(
-        "{TWO}    bind: [{{key: g, scope: nav}}]\nkeys:\n  global:\n    g: lazygit\n"
+        "{TWO}    bind: [{{key: g, scope: root}}]\nkeys:\n  global:\n    g: lazygit\n"
     ))
     .expect("two scopes");
     let (_, _, message) = parse_err(&format!("{TWO}keys:\n  normal:\n    \"g g\": lazygit\n"));
@@ -242,4 +249,118 @@ fn a_drop_in_names_its_own_file_for_a_bad_reference() {
         other => panic!("{other:?}"),
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_bind_on_a_key_tde_binds_fails_at_load_with_its_line_and_column() {
+    // Each surface's own keys, checked when the config loads: `tde run` and the
+    // export refuse what the portal, the nav and the sidebar refuse.
+    for (bind, held) in [
+        ("{key: o, scope: nav}", "the nav's nav:go"),
+        ("{key: ']', scope: nav}", "the start of the nav's ]a"),
+        ("{key: j, scope: portal}", "the portal's tde:down"),
+        ("{key: g, scope: portal}", "the start of a portal key (g …)"),
+        (
+            "{key: r, scope: context}",
+            "the sidebar's fetch the ticket again",
+        ),
+        ("{key: '3', scope: context}", "a count in the sidebar"),
+    ] {
+        let (line, column, message) = parse_err(&format!("{TWO}    bind: [{bind}]\n"));
+        assert_eq!((line, column), (6, 12), "{bind}: {message}");
+        assert!(message.contains(held), "{bind}: {message}");
+        assert!(message.contains("override: true"), "{bind}: {message}");
+        let over = bind.replace('}', ", override: true}");
+        parse(&format!("{TWO}    bind: [{over}]\n")).expect("an override takes it");
+    }
+    // Your keys.normal and keys.nav move tde's keys, and the check follows them.
+    let (_, _, message) = parse_err(&format!(
+        "{TWO}    bind: [{{key: Z, scope: portal}}]\nkeys:\n  normal: {{Z: tde:kill}}\n"
+    ));
+    assert!(message.contains("the portal's tde:kill"), "{message}");
+    parse(&format!(
+        "{TWO}    bind: [{{key: o, scope: nav}}]\nkeys:\n  nav: {{o: none}}\n"
+    ))
+    .expect("keys.nav unbinds o: a bind: may take it");
+    parse(&format!(
+        "{TWO}    bind: [{{key: j, scope: portal}}]\nkeys:\n  normal: {{j: none}}\n"
+    ))
+    .expect("keys.normal unbinds j");
+    // The multiplexer prefix is never bound, override or not.
+    parse(&format!(
+        "{TWO}    bind: [{{key: C-u, scope: portal, override: true}}]\nkeys:\n  prefix: C-u\n"
+    ))
+    .expect_err("the prefix is never bound");
+}
+
+#[test]
+fn the_same_key_on_the_same_action_twice_is_one_binding() {
+    let c = parse(&format!("{TWO}    key: g\n    bind: [g]\n")).expect("one binding");
+    let b = bindings(&c.keys, &c.actions).expect("valid");
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!(b[0].entry, "actions[review].key");
+    // keys: and the action's own, the same: one too, and it keeps keys:'s leave to
+    // take tde's key.
+    let c = parse(&format!(
+        "{TWO}    bind: [{{key: w, scope: nav}}]\nkeys:\n  nav: {{w: review}}\n"
+    ))
+    .expect("one binding");
+    let b = bindings(&c.keys, &c.actions).expect("valid");
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert!(b[0].override_default);
+    // Another action on the key is still two.
+    assert!(
+        parse(&format!(
+            "{TWO}    key: g\nkeys:\n  global: {{g: lazygit}}\n"
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn none_unbinds_the_sidebar_s_key_and_is_an_error_where_tde_binds_nothing() {
+    let c = parse(&format!(
+        "{TWO}    bind: [{{key: r, scope: context}}]\nkeys:\n  context: {{r: none}}\n"
+    ))
+    .expect("keys.context unbinds the sidebar's r");
+    assert_eq!(defaults::context_unbound(&c.keys), [Key::Char('r')]);
+    assert!(held(&c.keys, Scope::Context, Key::Char('r')).is_none());
+    for map in ["global", "root"] {
+        let (line, column, message) = parse_err(&format!("{TWO}keys:\n  {map}:\n    g: none\n"));
+        assert_eq!((line, column), (8, 8), "{message}");
+        assert!(
+            message.contains(&format!("keys.{map}.g"))
+                && message.contains("tde binds none of its own")
+                && !message.contains("no action named"),
+            "{message}"
+        );
+    }
+    let (_, _, message) = parse_err(&format!("{TWO}keys:\n  context:\n    \"g g\": none\n"));
+    assert!(message.contains("one key"), "{message}");
+}
+
+#[test]
+fn keys_normal_and_keys_nav_leave_the_digits_to_the_cards() {
+    for map in ["normal", "nav"] {
+        let (line, column, message) =
+            parse_err(&format!("{TWO}keys:\n  {map}:\n    \"1\": lazygit\n"));
+        assert_eq!((line, column), (8, 10), "{message}");
+        assert!(
+            message.contains("the digits answer a blocked agent's card")
+                && message.contains("override: true"),
+            "{message}"
+        );
+    }
+    // A bind: takes one with override; the card still answers first.
+    parse(&format!(
+        "{TWO}    bind: [{{key: '1', scope: nav, override: true}}]\n"
+    ))
+    .expect("override");
+    let (_, _, message) = parse_err(&format!("{TWO}    bind: [{{key: '1', scope: nav}}]\n"));
+    assert!(
+        message.contains("a blocked agent's answer in the nav"),
+        "{message}"
+    );
+    // Elsewhere a digit is any other key.
+    parse(&format!("{TWO}keys:\n  global:\n    \"1\": lazygit\n")).expect("global");
 }

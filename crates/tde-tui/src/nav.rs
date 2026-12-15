@@ -1325,7 +1325,7 @@ pub struct NavKeys {
     chords: Vec<(Key, Key, NavAction)>,
     /// Keys that run one of your actions on the row (`keys.nav: {G: lazygit}`, a
     /// `bind:` with scope nav), before the nav's own.
-    mine: Vec<(Key, String)>,
+    action_keys: Vec<(Key, String)>,
 }
 
 impl Default for NavKeys {
@@ -1370,7 +1370,7 @@ impl Default for NavKeys {
                 (c(']'), c('a'), A::AttentionNext),
                 (c('['), c('a'), A::AttentionPrev),
             ],
-            mine: Vec::new(),
+            action_keys: Vec::new(),
         }
     }
 }
@@ -1382,15 +1382,15 @@ impl NavKeys {
         let mut keys = Self::default();
         // One of your actions (`G: lazygit`) takes its key from the nav's own; the
         // nav runs it ([`NavKeys::with_actions`]).
-        let (mine, own): (BTreeMap<_, _>, BTreeMap<_, _>) = config
+        let (yours, builtin): (BTreeMap<_, _>, BTreeMap<_, _>) = config
             .nav
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .partition(|(_, v)| tde_core::custom_actions::binds::names_action(v));
         keys.map
-            .configure(&own, &config.prefix, NavAction::from_name)?;
+            .configure(&builtin, &config.prefix, NavAction::from_name)?;
         let none: BTreeMap<String, String> =
-            mine.into_keys().map(|k| (k, "none".to_owned())).collect();
+            yours.into_keys().map(|k| (k, "none".to_owned())).collect();
         keys.map
             .configure(&none, &config.prefix, NavAction::from_name)?;
         Ok(keys)
@@ -1404,22 +1404,22 @@ impl NavKeys {
     /// These keys run your actions ([`crate::custom::bindings`], scope nav). They
     /// come before the nav's own keys and chords.
     #[must_use]
-    pub fn with_actions(mut self, mine: Vec<(Key, String)>) -> Self {
-        self.mine = mine;
+    pub fn with_actions(mut self, action_keys: Vec<(Key, String)>) -> Self {
+        self.action_keys = action_keys;
         self
     }
 
     /// The action of yours `key` runs, if any.
-    pub fn mine(&self, key: Key) -> Option<&str> {
-        self.mine
+    pub fn action_key(&self, key: Key) -> Option<&str> {
+        self.action_keys
             .iter()
             .find(|(k, _)| *k == key)
             .map(|(_, n)| n.as_str())
     }
 
     /// The keys that run your actions, in order.
-    pub fn mine_keys(&self) -> &[(Key, String)] {
-        &self.mine
+    pub fn action_keys(&self) -> &[(Key, String)] {
+        &self.action_keys
     }
 
     /// What the nav does on `key` by itself, said for an error: its action, or the
@@ -2669,7 +2669,7 @@ impl Nav {
         {
             return self.act(action);
         }
-        if let Some(name) = self.keys.mine(key).map(str::to_owned) {
+        if let Some(name) = self.keys.action_key(key).map(str::to_owned) {
             return self.run_named(&name);
         }
         if self.keys.starts_chord(key) {

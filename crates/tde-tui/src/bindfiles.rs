@@ -4158,7 +4158,7 @@ mod jump_tests {
                 scope,
                 key,
                 action: action.to_owned(),
-                take: true,
+                override_default: true,
                 entry: entry.to_owned(),
             };
         use tde_core::custom_actions::binds::Scope;

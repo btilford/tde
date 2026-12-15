@@ -326,17 +326,9 @@ pub struct Keymap {
 
 type Spec = (&'static str, Action);
 
-const SHARED: &[Spec] = &[
-    ("C-c", Action::Quit),
-    ("enter", Action::Switch),
-    ("down", Action::Down),
-    ("up", Action::Up),
-    ("pgdn", Action::PageDown),
-    ("pgup", Action::PageUp),
-    ("C-u", Action::ClearQuery),
-    ("f1", Action::Help),
-    ("C-/", Action::TogglePreview),
-];
+// The portal's keys in insert and normal mode, and its normal mode's own: tde-core
+// holds them as data, so the config is checked against them when it loads.
+use tde_core::custom_actions::binds::defaults::{PORTAL_NORMAL, PORTAL_SHARED};
 
 const VI_INSERT: &[Spec] = &[
     ("esc", Action::Normal),
@@ -344,50 +336,6 @@ const VI_INSERT: &[Spec] = &[
     ("bs", Action::DeleteChar),
     ("C-n", Action::Down),
     ("C-p", Action::Up),
-];
-
-const VI_NORMAL: &[Spec] = &[
-    ("esc", Action::Back),
-    ("q", Action::Quit),
-    ("a", Action::Actions),
-    ("j", Action::Down),
-    ("k", Action::Up),
-    ("g g", Action::Top),
-    ("home", Action::Top),
-    ("G", Action::Bottom),
-    ("end", Action::Bottom),
-    ("C-d", Action::PageDown),
-    // Tabs as in vim: `gt` and `gT`. `]` and `[` are only prefixes (`]a` the next
-    // agent that needs you), as in the dashboard and the sidebar.
-    ("g t", Action::NextMode),
-    ("g T", Action::PrevMode),
-    ("] a", Action::AttentionNext),
-    ("[ a", Action::AttentionPrev),
-    ("/", Action::Search),
-    ("i", Action::Search),
-    ("?", Action::Help),
-    (":", Action::Command),
-    ("v", Action::Visual),
-    ("space", Action::Toggle),
-    ("x", Action::Kill),
-    ("X", Action::KillNow),
-    // `r` replies wherever an agent's card is open; rename is `R` and the menu's
-    // `r` (P14).
-    ("R", Action::Rename),
-    ("b", Action::Mark),
-    ("e", Action::Edit),
-    ("y", Action::CopyPath),
-    ("m", Action::MarkAs),
-    ("'", Action::Jump),
-    // One capital per tab, the same letter as the view's key after the multiplexer
-    // prefix (`prefix S` opens Sessions, `S` in the portal goes to it). History's
-    // own keys take A, P and H inside History.
-    ("S", Action::ModeSessions),
-    ("A", Action::ModeAgents),
-    ("P", Action::ModeProjects),
-    ("B", Action::ModeBookmarks),
-    ("H", Action::ModeHistory),
-    ("*", Action::ModeAll),
 ];
 
 /// The dashboard's chords. `]` and `[` are pure prefixes, strict vim: a tab is `gt`
@@ -449,24 +397,31 @@ impl Keymap {
             bindings: Vec::new(),
             prefix: vec![Key::Ctrl('b')],
         };
-        let mut add = |context: Context, specs: &[Spec]| {
+        let mut add = |context: Context, specs: &mut dyn Iterator<Item = (&str, Action)>| {
             for (spec, action) in specs {
                 // The presets are constants that the tests parse.
                 if let Ok(keys) = parse_keys(spec) {
-                    map.bind(context, keys, *action);
+                    map.bind(context, keys, action);
                 }
             }
         };
+        // The tables tde-core holds name their actions; the tests check each name.
+        let named = |table: &'static [(&'static str, &'static str)]| {
+            table
+                .iter()
+                .filter_map(|(spec, name)| Some((*spec, Action::from_name(name)?)))
+        };
+        let typed = |table: &'static [Spec]| table.iter().copied();
         for ctx in [Context::Insert, Context::Normal] {
-            add(ctx, SHARED);
+            add(ctx, &mut named(PORTAL_SHARED));
         }
-        add(Context::Insert, VI_INSERT);
-        add(Context::Normal, VI_NORMAL);
-        add(Context::History, HISTORY);
+        add(Context::Insert, &mut typed(VI_INSERT));
+        add(Context::Normal, &mut named(PORTAL_NORMAL));
+        add(Context::History, &mut typed(HISTORY));
         // fzf's Ctrl keys in insert mode only, where letters type: normal mode keeps
         // one way to each thing, vim's.
         if preset == KeyPreset::Fzf {
-            add(Context::Insert, FZF);
+            add(Context::Insert, &mut typed(FZF));
         }
         map
     }
@@ -626,6 +581,33 @@ impl Default for Keymap {
     }
 }
 
+/// Every key a test can press: each printable ASCII character, alone and with
+/// Ctrl and Alt, the named keys and F1-F12. The tests that pin a surface's keys to
+/// tde-core's tables walk it.
+#[cfg(test)]
+pub(crate) fn every_key() -> Vec<Key> {
+    let mut out: Vec<Key> = (' '..='~')
+        .flat_map(|c| [Key::Char(c), Key::Ctrl(c), Key::Alt(c)])
+        .collect();
+    out.extend([
+        Key::Esc,
+        Key::Enter,
+        Key::Tab,
+        Key::BackTab,
+        Key::Backspace,
+        Key::Up,
+        Key::Down,
+        Key::Left,
+        Key::Right,
+        Key::PageUp,
+        Key::PageDown,
+        Key::Home,
+        Key::End,
+    ]);
+    out.extend((1..=12).map(Key::F));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -766,16 +748,15 @@ mod tests {
 
     #[test]
     fn every_preset_spec_parses() {
-        for (spec, _) in SHARED
-            .iter()
-            .chain(VI_INSERT)
-            .chain(VI_NORMAL)
-            .chain(HISTORY)
-            .chain(FZF)
-        {
+        for (spec, _) in VI_INSERT.iter().chain(HISTORY).chain(FZF) {
             assert!(parse_keys(spec).is_ok(), "{spec}");
         }
-        let n = SHARED.len() * 2 + VI_INSERT.len() + VI_NORMAL.len() + HISTORY.len();
+        // tde-core's tables name their actions: every name is one of the portal's.
+        for (spec, name) in PORTAL_SHARED.iter().chain(PORTAL_NORMAL) {
+            assert!(parse_keys(spec).is_ok(), "{spec}");
+            assert!(Action::from_name(name).is_some(), "{spec}: {name}");
+        }
+        let n = PORTAL_SHARED.len() * 2 + VI_INSERT.len() + PORTAL_NORMAL.len() + HISTORY.len();
         assert_eq!(Keymap::preset(KeyPreset::Vi).bindings().len(), n);
     }
 

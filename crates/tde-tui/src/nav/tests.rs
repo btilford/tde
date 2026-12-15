@@ -4630,6 +4630,7 @@ fn a_nav_key_of_yours_runs_the_action_on_the_row_before_the_nav_keys() {
 
 #[test]
 fn a_nav_bind_on_a_nav_key_needs_an_override() {
+    // Refused when the config loads, with its line and column.
     let parse = |extra: &str| {
         tde_core::Config::parse(
             &format!(
@@ -4637,17 +4638,46 @@ fn a_nav_bind_on_a_nav_key_needs_an_override() {
             ),
             std::path::Path::new("/path/to/config.yaml"),
         )
-        .expect("valid")
     };
-    let err = crate::custom::bindings(&parse("")).expect_err("o is nav:go");
-    assert!(err.contains("nav:go"), "{err}");
-    assert!(crate::custom::bindings(&parse(", override: true")).is_ok());
+    let err = parse("").expect_err("o is nav:go").to_string();
+    assert!(
+        err.contains("config.yaml:4:") && err.contains("nav:go"),
+        "{err}"
+    );
+    let c = parse(", override: true").expect("an override takes it");
+    assert!(crate::custom::bindings(&c).is_ok());
     // `]` starts `]a`.
-    let c = tde_core::Config::parse(
+    let err = tde_core::Config::parse(
         "actions:\n  - name: lazygit\n    run: lazygit\n    bind: [{key: ']', scope: nav}]\n",
         std::path::Path::new("/path/to/config.yaml"),
     )
-    .expect("valid");
-    let err = crate::custom::bindings(&c).expect_err("]a");
+    .expect_err("]a")
+    .to_string();
     assert!(err.contains("]a"), "{err}");
+}
+
+/// The nav's default keys and tde-core's copy, which the config is checked against
+/// when it loads, hold the same keys for the same actions.
+#[test]
+fn the_nav_s_default_keys_are_the_ones_tde_core_checks_binds_against() {
+    use tde_core::custom_actions::binds::defaults::{NAV, NAV_CHORDS};
+    let one = |spec: &str| match tde_core::keys::parse_keys(spec).as_deref() {
+        Ok([k]) => *k,
+        other => panic!("{spec}: {other:?}"),
+    };
+    let keys = NavKeys::default();
+    for k in crate::keys::every_key() {
+        let core = NAV.iter().find(|(spec, _)| one(spec) == k).map(|(_, n)| *n);
+        assert_eq!(keys.action(k).map(NavAction::name), core, "{k}");
+    }
+    let chords: Vec<(Key, Key, &str)> = keys
+        .chords
+        .iter()
+        .map(|(f, s, a)| (*f, *s, a.name()))
+        .collect();
+    let core: Vec<(Key, Key, &str)> = NAV_CHORDS
+        .iter()
+        .map(|(f, s, n)| (one(f), one(s), *n))
+        .collect();
+    assert_eq!(chords, core);
 }

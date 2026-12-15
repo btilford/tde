@@ -479,7 +479,7 @@ pub fn help_lines(nav: &Nav) -> Vec<NavLine> {
             Vec::new(),
         ));
     }
-    for (k, name) in nav.keys().mine_keys() {
+    for (k, name) in nav.keys().action_keys() {
         out.push(line(
             vec![
                 seg(format!("{:<6} ", k.to_string()), Tone::Accent),

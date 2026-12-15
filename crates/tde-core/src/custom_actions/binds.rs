@@ -11,11 +11,11 @@
 //! - `menu: [nav, portal]` and `bind: [g, {key: G, scope: nav}]` on an action append
 //!   it: `menus:` and `keys:` come first, so they win on order.
 //!
-//! Every name is checked here ([`validate`]) and an unknown one names the entry it
-//! is in, which [`crate::Config::validate_with`] turns into a file, line and
+//! Every name and key is checked here ([`validate`]) and a bad one names the entry
+//! it is in, which [`crate::Config::validate_with`] turns into a file, line and
 //! column. A key in `keys:` replaces what tde binds there, as `keys.normal` always
-//! has; a `bind:` that lands on a key tde binds by default is refused unless it
-//! says `override: true`, which the surfaces check against their keymaps.
+//! has; a `bind:` that lands on a key tde binds by default ([`defaults`]) is refused
+//! unless it says `override: true`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -115,6 +115,17 @@ impl Scope {
         }
     }
 
+    /// Where its keys work, as `tde keys` lists them.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Global => "any pane, after prefix a x",
+            Self::Root => "any pane, no prefix",
+            Self::Portal => "the portal, normal mode",
+            Self::Nav => "the nav",
+            Self::Context => "the context sidebar",
+        }
+    }
+
     /// The `keys:` map that holds this scope's keys.
     pub const fn keys_entry(self) -> &'static str {
         match self {
@@ -174,14 +185,14 @@ pub struct BindFull {
         rename = "override",
         skip_serializing_if = "std::ops::Not::not"
     )]
-    pub take: bool,
+    pub override_default: bool,
 }
 
 impl Bind {
     fn parts(&self) -> (&ActionKey, Scope, bool) {
         match self {
             Self::Key(k) => (k, Scope::Global, false),
-            Self::Full(f) => (&f.key, f.scope, f.take),
+            Self::Full(f) => (&f.key, f.scope, f.override_default),
         }
     }
 }
@@ -197,7 +208,7 @@ pub struct Bound {
     pub action: String,
     /// Whether it may take a key tde binds there by default: a `keys:` entry always
     /// may, a `bind:` only with `override: true`.
-    pub take: bool,
+    pub override_default: bool,
     /// The config entry that set it, as `--check` and errors name it
     /// (`keys.global.g`, `actions[lazygit].bind[1]`).
     pub entry: String,
@@ -214,11 +225,31 @@ fn map_entry(map: &str, key: &str) -> String {
     format!("{map}.{key}")
 }
 
+/// What tde binds `key` to in `scope` with `keys` over its defaults, said for an
+/// error (`the nav's nav:go`, `the start of a portal key (g …)`): the keys a
+/// `bind:` may take only with `override: true`. `None` when it is free, and always
+/// for `global` and `root`, where tde binds nothing of its own.
+pub fn held(keys: &KeysConfig, scope: Scope, key: Key) -> Option<String> {
+    match scope {
+        Scope::Portal => defaults::portal(keys, key),
+        Scope::Nav => defaults::nav(keys, key),
+        Scope::Context => defaults::context(keys, key),
+        Scope::Global | Scope::Root => None,
+    }
+}
+
 /// Every key bound to one of your actions: the `keys:` maps first, then each
-/// action's `key` and `bind:` in config order. Checked: the names exist, each key
-/// is one key, no two entries hold one key in one scope, and only an `override`
-/// takes `C-h` `C-j` `C-k` `C-l` or another scope's key tde binds. The error is
-/// `(entry, message)`.
+/// action's `key` and `bind:` in config order. The same key on the same action
+/// twice (`key: g` and `bind: [g]`) is one binding. A `keys:` entry of `none`
+/// unbinds tde's own key in the portal, the nav and the sidebar, which frees it for
+/// a `bind:`; tde binds nothing of its own in `global` and `root`, so `none` there
+/// is an error that says so.
+///
+/// Checked: the names exist, each key is one key, no two actions hold one key in
+/// one scope, no `keys.normal` or `keys.nav` entry takes a digit (a blocked agent's
+/// card answers on it), the multiplexer prefix is never bound, and a `bind:` takes
+/// `C-h` `C-j` `C-k` `C-l` or a key tde binds in its scope ([`held`]) only with
+/// `override: true`. The error is `(entry, message)`.
 pub fn bindings(keys: &KeysConfig, actions: &[ActionDef]) -> Result<Vec<Bound>, (String, String)> {
     let mut out: Vec<Bound> = Vec::new();
     let maps: [(Scope, &BTreeMap<String, String>); 5] = [
@@ -232,6 +263,34 @@ pub fn bindings(keys: &KeysConfig, actions: &[ActionDef]) -> Result<Vec<Bound>, 
         let shared = matches!(scope, Scope::Portal | Scope::Nav);
         for (spec, name) in map {
             let entry = map_entry(scope.keys_entry(), spec);
+            let one_key = || {
+                ActionKey::parse(spec).map(|k| k.key()).map_err(|e| {
+                    (
+                        entry.clone(),
+                        format!("{e} (an action of yours takes one key in {})", scope.name()),
+                    )
+                })
+            };
+            if name == "none" {
+                match scope {
+                    // The surface's own keymap reads it (a sequence too).
+                    Scope::Portal | Scope::Nav => {}
+                    Scope::Context => drop(one_key()?),
+                    Scope::Global | Scope::Root => {
+                        return Err((
+                            entry,
+                            format!(
+                                "none unbinds one of tde's keys, and tde binds none of its \
+                                 own in {} ({}); to drop an action's key here, remove its \
+                                 key or bind:",
+                                scope.name(),
+                                scope.label()
+                            ),
+                        ));
+                    }
+                }
+                continue;
+            }
             if shared && !names_action(name) {
                 // A built-in: the surface's own keymap reads it.
                 continue;
@@ -246,40 +305,59 @@ pub fn bindings(keys: &KeysConfig, actions: &[ActionDef]) -> Result<Vec<Bound>, 
                 ));
             }
             find(actions, name).map_err(|e| (entry.clone(), e.to_string()))?;
-            let key = ActionKey::parse(spec).map_err(|e| {
-                (
-                    entry.clone(),
-                    format!("{e} (an action of yours takes one key in {})", scope.name()),
-                )
-            })?;
+            let key = one_key()?;
+            if shared && defaults::card_digit(key) {
+                return Err((
+                    entry,
+                    format!(
+                        "{key}: in {} the digits answer a blocked agent's card; to run {name} \
+                         on it when no card is open, bind it on the action with \
+                         {{key: {key}, scope: {}, override: true}}",
+                        if scope == Scope::Portal {
+                            "the portal"
+                        } else {
+                            "the nav"
+                        },
+                        scope.name()
+                    ),
+                ));
+            }
             out.push(Bound {
                 scope,
-                key: key.key(),
+                key,
                 action: name.clone(),
-                take: true,
+                override_default: true,
                 entry,
             });
         }
     }
     for a in actions {
         let at = format!("actions[{}]", a.name);
-        if let Some(k) = &a.key {
-            out.push(Bound {
-                scope: Scope::Global,
-                key: k.key(),
-                action: a.name.clone(),
-                take: false,
-                entry: format!("{at}.key"),
-            });
-        }
-        for (i, b) in a.bind.iter().enumerate() {
-            let (key, scope, take) = b.parts();
+        let shorthand = a
+            .key
+            .iter()
+            .map(|k| (k, Scope::Global, false, format!("{at}.key")))
+            .chain(a.bind.iter().enumerate().map(|(i, b)| {
+                let (key, scope, override_default) = b.parts();
+                (key, scope, override_default, format!("{at}.bind[{i}]"))
+            }));
+        for (key, scope, override_default, entry) in shorthand {
+            let key = key.key();
+            // The same key on the same action again: one binding, and it may take
+            // tde's key if either says so.
+            if let Some(same) = out
+                .iter_mut()
+                .find(|b| b.scope == scope && b.key == key && b.action == a.name)
+            {
+                same.override_default |= override_default;
+                continue;
+            }
             out.push(Bound {
                 scope,
-                key: key.key(),
+                key,
                 action: a.name.clone(),
-                take,
-                entry: format!("{at}.bind[{i}]"),
+                override_default,
+                entry,
             });
         }
     }
@@ -308,13 +386,25 @@ pub fn bindings(keys: &KeysConfig, actions: &[ActionDef]) -> Result<Vec<Bound>, 
                 ),
             ));
         }
-        if b.scope != Scope::Global && !b.take && navigator_key(b.key) {
+        if b.override_default {
+            continue;
+        }
+        if b.scope != Scope::Global && navigator_key(b.key) {
             return Err((
                 b.entry.clone(),
                 format!(
                     "{}: no tde key takes C-h C-j C-k C-l, which pane navigators own \
                      (decision 57); add override: true to take it",
                     b.key
+                ),
+            ));
+        }
+        if let Some(what) = held(keys, b.scope, b.key) {
+            return Err((
+                b.entry.clone(),
+                format!(
+                    "{} is {what}; add override: true to take it for {}",
+                    b.key, b.action
                 ),
             ));
         }
@@ -429,6 +519,8 @@ pub fn validate(
     }
     bindings(keys, actions).map(drop)
 }
+
+pub mod defaults;
 
 #[cfg(test)]
 mod tests;

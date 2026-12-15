@@ -221,10 +221,21 @@ bare name is one of your actions. Each takes one key.
   action's `key` and `bind:` in config order.
 - **A key under `keys:` replaces what tde binds there,** as `keys.normal` always
   has: `keys.nav: {j: lazygit}` takes `j` from the nav's down (`↓` still moves).
+- **The same key on the same action twice** (`key: g` and `bind: [g]`) is one
+  binding.
 - **A `bind:` on a key tde binds by default is refused** unless it says
-  `override: true`: `bind: [{key: o, scope: nav}]` fails with `o is the nav's
-  nav:go`. A key that starts one of tde's (`g` in the portal starts `gg`) counts.
-  A digit answers a blocked agent's card, so it counts too.
+  `override: true`, when the config loads, with its file, line and column:
+  `bind: [{key: o, scope: nav}]` fails with `o is the nav's nav:go`. A key that
+  starts one of tde's (`g` in the portal starts `gg`) counts. Your own
+  `keys.normal` and `keys.nav` entries count too: `keys.nav: {o: none}` frees `o`.
+- **Digits answer a blocked agent's card** in the portal and the nav, so
+  `keys.normal` and `keys.nav` refuse one. A `bind:` with `override: true` takes it,
+  and runs your action only when no card is open: an open card answers first. In
+  the sidebar a digit is a count (`3gt`), refused there without `override` too.
+- **`none` unbinds tde's own key** under `keys.normal`, `keys.nav` and
+  `keys.context` (`keys.context: {r: none}`), which frees it for a `bind:`. tde binds
+  nothing of its own in `global` and `root`, so `none` there is an error: remove the
+  action's `key` or `bind:` instead.
 - **No preset binds `C-h` `C-j` `C-k` `C-l`** (decision 57): pane navigators own
   them. A `bind:` outside `global` may take one only with `override: true`.
 - **The multiplexer prefix** (`keys.prefix`) is never bound, override or not.

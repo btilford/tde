@@ -570,7 +570,7 @@ fn your_actions_keys_and_the_nav_menu_are_in_the_tde_group() {
             scope: Scope::Nav,
             key: Key::Char('G'),
             action: "review".to_owned(),
-            take: true,
+            override_default: true,
             entry: "keys.nav.G".to_owned(),
         }],
         menu_only: vec![(Surface::Context, "notes".to_owned())],

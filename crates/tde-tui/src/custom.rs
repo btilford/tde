@@ -45,78 +45,13 @@ impl Default for Actions {
     }
 }
 
-/// The context sidebar's own keys, which a `bind:` with scope `context` may take
-/// only with `override: true` ([`crate::context::Sidebar::key`] reads them).
-pub const CONTEXT_KEYS: &[(Key, &str)] = &[
-    (Key::Char('r'), "fetch the ticket again"),
-    (Key::Char(':'), "command line"),
-    (Key::Tab, "next tab"),
-    (Key::BackTab, "previous tab"),
-    (Key::Char('A'), "all worktrees"),
-    (Key::Char('j'), "scroll down"),
-    (Key::Down, "scroll down"),
-    (Key::Char('k'), "scroll up"),
-    (Key::Up, "scroll up"),
-    (Key::Home, "top"),
-    (Key::Char('g'), "gg top, gt gT tabs"),
-    (Key::Char('c'), "hide"),
-    (Key::Char('q'), "hide"),
-    (Key::Esc, "hide"),
-    (Key::Ctrl('c'), "hide"),
-];
-
 /// The keys that run your actions, from `keys:`, each action's `key` and its
-/// `bind:` ([`tde_core::custom_actions::binds::bindings`]), with each `bind:` that
-/// lands on a key a surface binds by default refused unless it says `override:
-/// true`. The error names the entry (`actions[lazygit].bind[1]`).
+/// `bind:` ([`tde_core::custom_actions::binds::bindings`]). A loaded config has been
+/// checked already, a `bind:` on a key tde binds by default included; the error
+/// (`actions[lazygit].bind[1]: …`) is for a config built some other way.
 pub fn bindings(config: &tde_core::Config) -> Result<Vec<Bound>, String> {
-    use crate::keys::{Context as KeyContext, Keymap, Lookup};
-    let bound = tde_core::custom_actions::binds::bindings(&config.keys, &config.actions)
-        .map_err(|(entry, message)| format!("{entry}: {message}"))?;
-    // A keymap the config breaks is reported where it is built; here it only
-    // checks nothing against it.
-    let portal = Keymap::from_config(&config.keys).ok();
-    let nav = crate::nav::NavKeys::from_config(&config.keys).ok();
-    let digit = |k: Key| matches!(k, Key::Char('1'..='9'));
-    for b in bound.iter().filter(|b| !b.take) {
-        let held: Option<String> = match b.scope {
-            Scope::Portal => {
-                portal
-                    .as_ref()
-                    .and_then(|m| match m.lookup(KeyContext::Normal, &[b.key]) {
-                        Lookup::Run(a) => Some(format!("the portal's {}", a.name())),
-                        Lookup::Pending(_) => {
-                            Some(format!("the start of a portal key ({} …)", b.key))
-                        }
-                        Lookup::None if digit(b.key) => {
-                            Some("a blocked agent's answer in the portal".to_owned())
-                        }
-                        Lookup::None => None,
-                    })
-            }
-            Scope::Nav => nav.as_ref().and_then(|n| {
-                n.taken(b.key).or_else(|| {
-                    digit(b.key).then(|| "a blocked agent's answer in the nav".to_owned())
-                })
-            }),
-            Scope::Context => CONTEXT_KEYS
-                .iter()
-                .find(|(k, _)| *k == b.key)
-                .map(|(_, what)| format!("the sidebar's {what}"))
-                .or_else(|| {
-                    matches!(b.key, Key::Char('0'..='9'))
-                        .then(|| "a count in the sidebar ({n}gt)".to_owned())
-                }),
-            Scope::Global | Scope::Root => None,
-        };
-        if let Some(held) = held {
-            return Err(format!(
-                "{}: {} is {held}; add override: true to take it for {}",
-                b.entry, b.key, b.action
-            ));
-        }
-    }
-    Ok(bound)
+    tde_core::custom_actions::binds::bindings(&config.keys, &config.actions)
+        .map_err(|(entry, message)| format!("{entry}: {message}"))
 }
 
 /// An action a menu offers for a row, with the letter that runs it there.
@@ -229,11 +164,11 @@ impl Actions {
         let mut used: Vec<char> = taken.to_vec();
         actions
             .map(|(a, loading)| {
-                let own = a.key.as_ref().and_then(|k| match k.key() {
+                let action_key = a.key.as_ref().and_then(|k| match k.key() {
                     Key::Char(c) if !used.contains(&c) => Some(c),
                     _ => None,
                 });
-                let key = own.or_else(|| ('1'..='9').find(|d| !used.contains(d)));
+                let key = action_key.or_else(|| ('1'..='9').find(|d| !used.contains(d)));
                 used.extend(key);
                 Offered {
                     key,
