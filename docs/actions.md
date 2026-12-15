@@ -429,8 +429,9 @@ event's pane:
   with focus off. A Rex layer is drawn over the view, but your keys stay in the
   pane you were typing in. zellij cannot open a pane without focus, so there an
   `auto` action is only suggested.
-- **A failed open** is written to `actions.log` in the state directory, and the
-  action is suggested instead.
+- **A failed open** is written to `actions.log` in the state directory. One that
+  fails before the action is started (its check, or starting `tde run`) is
+  suggested instead; a multiplexer refusing it after that is only logged.
 
 Any process running as you, an agent included, can write these events with `tde hook
 tde`, and so open an `auto` action. Give `auto` to actions that are safe to open
@@ -454,6 +455,9 @@ tde run --suggested --beside %3           # open it beside tmux pane %3 (what pr
 tde run ci --no-focus                     # open without taking focus, as auto does
 tde run --fake --target web               # the built-in sample data and a recording multiplexer
 ```
+
+`--suggested` runs on the suggestion's own row, so it takes no `--target`: name the
+pane it opens beside with `--beside`.
 
 It exits 1, and runs nothing, when the action is unknown or does not apply. Outside
 a multiplexer pane, `@pane` is this directory; inside one that tde cannot read, it

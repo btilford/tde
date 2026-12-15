@@ -22,7 +22,7 @@ use tde_core::custom_actions::binds::{Scope, Surface};
 use tde_core::custom_actions::suggest::Suggestion;
 use tde_core::custom_actions::{Context, Facts, Prepared, Var, Via, find};
 use tde_core::{
-    Attach, Config, Detail, EntityKind, Graph, Item, ItemId, MuxActions, Profile, Switched,
+    Attach, Config, Detail, EntityKind, Graph, HostId, Item, ItemId, MuxActions, Profile, Switched,
 };
 use tde_tui::custom::{context_of, pane_context};
 use tde_tui::{Entries, RecordingMux};
@@ -169,13 +169,14 @@ pub fn run(config_path: &Path, args: &RunArgs) -> Result<ExitCode> {
     if args.here && !aim.fake {
         aim.opener = Opener::Here;
     }
-    let fake = aim.fake;
-    let code = open(&prepared, aim)?;
-    // A suggestion is acted on once it opened: one that failed is offered again.
-    if let Some(s) = acting_on.filter(|_| !fake && code == ExitCode::SUCCESS) {
-        crate::suggest::mark_seen(&s);
-    }
-    Ok(code)
+    // A suggestion is acted on once it opened, or just before this process hands
+    // the terminal over to it, which never returns: one that failed is offered again.
+    let acting_on = acting_on.filter(|_| !aim.fake);
+    open(&prepared, aim, &mut || {
+        if let Some(s) = &acting_on {
+            crate::suggest::mark_seen(s);
+        }
+    })
 }
 
 /// `--suggested`: the newest suggestion, or `None` with the reason said. With
@@ -237,19 +238,20 @@ fn on_rex(p: &Prepared) -> Option<String> {
     ))
 }
 
-fn open(p: &Prepared, aim: Aim) -> Result<ExitCode> {
+/// Open `p`. `opened` is called once it is open, and on the paths that run it in
+/// this terminal (`--here`, a tmux popup's), which never return, just before.
+fn open(p: &Prepared, aim: Aim, opened: &mut dyn FnMut()) -> Result<ExitCode> {
     // A row on another Rex server opens there, whatever opens actions here: never
     // in this terminal.
     if !aim.fake
-        && let Some(opened) = tde_adapters::mux::rex::open_action(&SystemRunner, p)
+        && let Some(done) = tde_adapters::mux::rex::open_action(&SystemRunner, p)
     {
-        opened.map_err(|e| anyhow::anyhow!("tde run {}: {e}", p.name))?;
+        done.map_err(|e| anyhow::anyhow!("tde run {}: {e}", p.name))?;
+        opened();
         return Ok(ExitCode::SUCCESS);
     }
-    match aim.opener {
-        Opener::Here => {
-            crate::attach::finish(Switched::Attach(Attach::in_dir(&p.argv, p.cwd.as_deref())))
-        }
+    let switched = match aim.opener {
+        Opener::Here => Switched::Attach(Attach::in_dir(&p.argv, p.cwd.as_deref())),
         Opener::Mux(mut m) => {
             let switched = m
                 .open(p)
@@ -258,9 +260,21 @@ fn open(p: &Prepared, aim: Aim) -> Result<ExitCode> {
                 crate::emit(&format!("{} (sample data: nothing opened)\n", recorded(p)))?;
                 return Ok(ExitCode::SUCCESS);
             }
-            crate::attach::finish(switched)
+            switched
         }
-    }
+    };
+    hand_over(switched, opened, crate::attach::finish)
+}
+
+/// Call `opened`, then `finish` with `switched`: before, since `finish` may exec
+/// the action in this process and never return.
+fn hand_over(
+    switched: Switched,
+    opened: &mut dyn FnMut(),
+    finish: impl FnOnce(Switched) -> Result<ExitCode>,
+) -> Result<ExitCode> {
+    opened();
+    finish(switched)
 }
 
 /// What the recording multiplexer was asked, as its call reads.
@@ -295,9 +309,6 @@ fn local(config: &Config, target: &str, beside: Option<&str>) -> Result<Aim> {
         // The pane a tmux binding names: the one it acts on, and splits beside.
         env.tmux_pane = Some(target.to_owned());
     }
-    if let Some(pane) = beside {
-        place_beside(&mut env, pane);
-    }
     let mut warnings = Vec::new();
     let crate::LocalRead {
         mut items,
@@ -305,6 +316,9 @@ fn local(config: &Config, target: &str, beside: Option<&str>) -> Result<Aim> {
         mux: kind,
         host,
     } = crate::read_local(config, env.clone(), true, &mut |w| warnings.push(w))?;
+    if let Some(pane) = beside {
+        place_beside(&mut env, &host, pane);
+    }
     match nav::statuses() {
         Ok(s) => nav::add_agents(&mut items, &host, &s, unix_now(), nav::timeouts(config)),
         Err(e) => warnings.push(format!("{e:#}")),
@@ -336,25 +350,28 @@ fn local(config: &Config, target: &str, beside: Option<&str>) -> Result<Aim> {
 }
 
 /// Point `env` at `pane`, so a split or layer opens beside it: a tmux pane id
-/// (`%3`), or a pane's item id (`pane:<host>:tmux/%3`, `pane:<host>:rex/<session>/<block>`).
-/// Any other pane leaves `env` as it is: the action opens beside tde's own pane.
-fn place_beside(env: &mut Env, pane: &str) {
+/// (`%3`), or a pane's item id on this host `host` (`pane:<host>:tmux/%3`,
+/// `pane:<host>:rex/<session>/<block>`). A pane of another host, or any other
+/// form, leaves `env` as it is: the action opens beside tde's own pane.
+fn place_beside(env: &mut Env, host: &HostId, pane: &str) {
     if pane.starts_with('%') {
         env.tmux_pane = Some(pane.to_owned());
         return;
     }
-    let key = pane
-        .strip_prefix("pane:")
-        .and_then(|rest| rest.split_once(':'))
-        .map(|(_host, key)| key);
-    if let Some(p) = key.and_then(|k| k.strip_prefix("tmux/")) {
+    let local = format!("pane:{host}:");
+    let Some(key) = pane.strip_prefix(&local) else {
+        return;
+    };
+    if let Some(p) = key.strip_prefix("tmux/") {
         env.tmux_pane = Some(p.to_owned());
-    } else if let Some((session, block)) = key
-        .and_then(|k| k.strip_prefix("rex/"))
-        .and_then(|k| k.split_once('/'))
+    } else if let Some((session, block)) = key.strip_prefix("rex/").and_then(|k| k.split_once('/'))
     {
-        env.rex_session = Some(session.to_owned());
-        env.rex_block = Some(block.to_owned());
+        // Only a block of the Rex session tde is in: another session's is not
+        // where this one draws.
+        if env.rex_session.as_deref().is_none_or(|s| s == session) {
+            env.rex_session = Some(session.to_owned());
+            env.rex_block = Some(block.to_owned());
+        }
     }
 }
 
@@ -613,27 +630,55 @@ mod tests {
     }
 
     #[test]
-    fn an_action_opens_beside_the_pane_it_is_told() {
-        let beside = |pane: &str| {
+    fn an_action_opens_beside_the_pane_it_is_told_on_this_host_only() {
+        let host = HostId::new("host-a");
+        let beside = |session: Option<&str>, pane: &str| {
             let mut env = Env {
                 tmux_pane: Some("%1".into()),
+                rex_session: session.map(str::to_owned),
                 ..Env::default()
             };
-            place_beside(&mut env, pane);
+            place_beside(&mut env, &host, pane);
             (env.tmux_pane, env.rex_session, env.rex_block)
         };
-        assert_eq!(beside("%7").0.as_deref(), Some("%7"));
-        assert_eq!(beside("pane:host-a:tmux/%3").0.as_deref(), Some("%3"));
-        let (_, session, block) = beside("pane:host-a:rex/s1/b2");
+        assert_eq!(beside(None, "%7").0.as_deref(), Some("%7"));
+        assert_eq!(beside(None, "pane:host-a:tmux/%3").0.as_deref(), Some("%3"));
+        let (_, session, block) = beside(Some("s1"), "pane:host-a:rex/s1/b2");
         assert_eq!(
             (session.as_deref(), block.as_deref()),
             (Some("s1"), Some("b2"))
         );
         assert_eq!(
-            beside("pane:host-a:zellij/4").0.as_deref(),
+            beside(None, "pane:host-b:tmux/%3").0.as_deref(),
             Some("%1"),
-            "unchanged"
+            "another host's pane: unchanged"
         );
+        let (_, session, block) = beside(Some("s9"), "pane:host-a:rex/s1/b2");
+        assert_eq!(
+            (session.as_deref(), block),
+            (Some("s9"), None),
+            "another session"
+        );
+        assert_eq!(
+            beside(None, "pane:host-a:zellij/4").0.as_deref(),
+            Some("%1")
+        );
+    }
+
+    #[test]
+    fn a_suggestion_is_marked_before_this_process_hands_over_to_it() {
+        let marked = std::cell::Cell::new(false);
+        let code = hand_over(
+            Switched::Attach(Attach::in_dir(&["tuicr".to_owned()], None)),
+            &mut || marked.set(true),
+            |_| {
+                // `finish` execs here and never returns: the mark must be in.
+                assert!(marked.get(), "marked before the exec");
+                Ok(ExitCode::SUCCESS)
+            },
+        )
+        .expect("handed over");
+        assert_eq!(code, ExitCode::SUCCESS);
     }
 
     #[test]

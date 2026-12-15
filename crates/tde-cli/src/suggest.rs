@@ -107,12 +107,9 @@ fn row_of(items: &[Item], host: &HostId, h: &Happened) -> Option<ItemId> {
 /// `dir` or holds it, the deepest first, then the one active last, then by id, so
 /// every surface picks the same.
 fn pane_in(items: &[Item], dir: &str) -> Option<ItemId> {
-    let holds = |cwd: &str| {
-        dir == cwd
-            || dir
-                .strip_prefix(cwd)
-                .is_some_and(|rest| rest.starts_with('/') || cwd.ends_with('/'))
-    };
+    // By path components, so `/path/to/api` does not hold `/path/to/api-old`, on
+    // any platform's separators.
+    let holds = |cwd: &str| Path::new(dir).starts_with(Path::new(cwd));
     items
         .iter()
         .filter_map(|i| match &i.detail {
