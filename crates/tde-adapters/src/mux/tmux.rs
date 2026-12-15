@@ -22,6 +22,7 @@ use tde_core::spawn::SpawnParent;
 
 use super::{
     Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, check_name, place, spawn,
+    tmux_control,
 };
 use crate::{Adapter, AdapterError, Runner};
 
@@ -29,9 +30,10 @@ use crate::{Adapter, AdapterError, Runner};
 /// character in format output to `_` unless the locale is UTF-8, as in CI.
 const SEP: &str = "|~|";
 /// A session, with when the server started (`#{start_time}`, the same on every
-/// line) before the name, last since a name may hold anything.
+/// line) and whether it is tde's control session ([`tmux_control::CONTROL_OPTION`])
+/// before the name, last since a name may hold anything.
 const SESSIONS: &str = "#{session_id}|~|#{session_attached}|~|#{session_activity}\
-                        |~|#{start_time}|~|#{session_name}";
+                        |~|#{start_time}|~|#{@tde-control}|~|#{session_name}";
 const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_id}|~|#{window_name}";
 const FOCUS: &str = "#{window_active}|~|#{pane_active}|~|#{pane_id}";
 /// Every pane's place in the focus: whether its window is its session's active one
@@ -167,8 +169,12 @@ impl<R: Runner> Tmux<R> {
         let mut names = HashMap::new();
         let items = lines(&out)
             .map(|l| {
-                let [id, attached, activity, started, name] = fields::<5>(l)
-                    .ok_or_else(|| self.ids.parse_error(format!("bad session line `{l}`")))?;
+                fields::<6>(l)
+                    .ok_or_else(|| self.ids.parse_error(format!("bad session line `{l}`")))
+            })
+            .filter(|f| !matches!(f, Ok([.., mark, name]) if tmux_control::is_control_session(name, mark)))
+            .map(|f| {
+                let [id, attached, activity, started, _, name] = f?;
                 names.insert(id.to_owned(), name.to_owned());
                 // Keyed by the name tmux knows; shown without a workmux icon.
                 let mut item = self.item(
@@ -1035,7 +1041,7 @@ mod tests {
             .with(
                 &key(&["list-sessions", "-F", SESSIONS]),
                 CommandOutput::ok(
-                    "$1|~|1|~|1700000000|~|1699990000|~|api\n$2|~|0|~|1700000100|~||~|notes daily\n",
+                    "$1|~|1|~|1700000000|~|1699990000|~||~|api\n$2|~|0|~|1700000100|~||~||~|notes daily\n$3|~|1|~|1700000100|~|1699990000|~|1|~|_tde\n",
                 ),
             )
             .with(
@@ -1193,7 +1199,7 @@ mod tests {
         let r = FixtureRunner::new()
             .with(
                 &key(&["list-sessions", "-F", SESSIONS]),
-                CommandOutput::ok("$1|~|1|~|1700000000|~|1699990000|~|\u{f418} api-lint\n"),
+                CommandOutput::ok("$1|~|1|~|1700000000|~|1699990000|~||~|\u{f418} api-lint\n"),
             )
             .with(
                 &key(&["list-windows", "-a", "-F", WINDOWS]),

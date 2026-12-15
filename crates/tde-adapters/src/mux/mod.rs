@@ -9,12 +9,14 @@
 //! ([`AdapterError::Foreign`]).
 
 pub mod bridge;
+pub mod events;
 pub mod place;
 pub mod poll;
 pub mod rex;
 pub mod rex_poll;
 pub mod spawn;
 pub mod tmux;
+pub mod tmux_control;
 pub mod zellij;
 
 use tde_core::{EntityKind, HostId, ItemId, MuxKind, Profile, Switched};

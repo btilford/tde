@@ -316,7 +316,7 @@ cwd=/path/to/api
 [ -e "$FAKE_DIR/name-$sock" ] && read -r name < "$FAKE_DIR/name-$sock"
 [ -e "$FAKE_DIR/pane-cwd" ] && read -r cwd < "$FAKE_DIR/pane-cwd"
 case "$*" in
-  *list-sessions*) printf '$1|~|1|~|1700000000|~|1699990000|~|%s\n' "$name" ;;
+  *list-sessions*) printf '$1|~|1|~|1700000000|~|1699990000|~||~|%s\n' "$name" ;;
   *list-windows*) echo '@1|~|0|~|$1|~|edit' ;;
   *@tde-layout*) echo "%1|~|@1|~||~||~||~||~|1|~|101|~|nvim|~|$cwd" ;;
   *'#{host}'*) echo '%1|~|my-host|~|my-host' ;;

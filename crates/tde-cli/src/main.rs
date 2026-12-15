@@ -2400,7 +2400,7 @@ mod tests {
     fn a_multiplexer_that_cannot_be_read_warns_through_the_sink_not_stderr() {
         // tmux is installed but its server fails, as one that just went away.
         let runner = FixtureRunner::new().with(
-            "tmux list-sessions -F #{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{start_time}|~|#{session_name}",
+            "tmux list-sessions -F #{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{start_time}|~|#{@tde-control}|~|#{session_name}",
             CommandOutput::failed(1, "lost server"),
         );
         let mut items = Vec::new();
