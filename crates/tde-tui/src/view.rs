@@ -2189,7 +2189,8 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
                 ),
             ]);
             p.lines.push(Vec::new());
-            for (i, (key, _, label)) in portal.menu().iter().enumerate() {
+            for (i, (key, label)) in portal.menu_items().iter().enumerate() {
+                let key = key.map_or(' ', |k| k);
                 let mut l = vec![
                     bar(
                         Sel {
@@ -2388,12 +2389,19 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
         Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
         Span::styled("─".repeat(w.saturating_sub(tw + 3)), look.muted()),
     ]);
-    let menu = portal.menu();
+    let menu = portal.menu_items();
     let items: Vec<(String, &str, Hit, bool)> = match overlay {
         Some(Overlay::Actions { cursor }) => menu
             .iter()
             .enumerate()
-            .map(|(i, (k, _, label))| (k.to_string(), label.as_str(), Hit::Menu(i), i == *cursor))
+            .map(|(i, (k, label))| {
+                (
+                    k.map_or_else(|| " ".to_owned(), |k| k.to_string()),
+                    label.as_str(),
+                    Hit::Menu(i),
+                    i == *cursor,
+                )
+            })
             .collect(),
         Some(Overlay::Confirm(_)) => vec![
             ("y".to_owned(), "kill", Hit::Confirm(true), false),

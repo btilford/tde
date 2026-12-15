@@ -156,6 +156,7 @@ fn every_planned_subcommand_exists() {
         "cd",
         "status",
         "layout",
+        "run",
     ] {
         let o = tde(&[cmd, "--help"]);
         assert!(o.status.success(), "{cmd}: {}", stderr(&o));
@@ -10382,4 +10383,147 @@ fn observe_keeps_a_down_host_s_last_list_and_fresh_forgets_it() {
         stderr(&o)
     );
     assert!(!stderr(&o).contains("no earlier list"), "{}", stderr(&o));
+}
+
+/// A config with three actions, in a scratch directory: lazygit for any checkout,
+/// review for a GitHub one with a change, notes for a file.
+fn actions_config(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    let path = dir.join("config.yaml");
+    fs::write(
+        &path,
+        "actions:\n\
+         \x20 - name: lazygit\n\
+         \x20   run: lazygit -p {worktree}\n\
+         \x20   when: {in: repo}\n\
+         \x20   key: g\n\
+         \x20 - name: review\n\
+         \x20   run: tuicr {mr} --branch {branch}\n\
+         \x20   when: {remote: [github]}\n\
+         \x20   open: split\n\
+         \x20 - name: notes\n\
+         \x20   run: nvim {file}\n",
+    )
+    .expect("write config");
+    path
+}
+
+fn run_with(config: &Path, args: &[&str]) -> Output {
+    let mut all = vec!["--config", config.to_str().expect("utf-8 path"), "run"];
+    all.extend_from_slice(args);
+    tde(&all)
+}
+
+#[test]
+fn tde_run_lists_each_action_and_whether_it_applies() {
+    let config = actions_config("run-list");
+    let o = run_with(&config, &["--fake", "--target", "web"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(out.starts_with("actions for web:\n"), "{out}");
+    assert!(
+        out.contains("lazygit  applies · popup · lazygit -p {worktree}"),
+        "{out}"
+    );
+    assert!(out.contains("review   applies · split"), "{out}");
+    assert!(
+        out.contains("notes    hidden · {file} has no value here"),
+        "{out}"
+    );
+    // An empty --set is no value: the list says so, as running it would.
+    let o = run_with(&config, &["--fake", "--target", "web", "--set", "mr="]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains("review   hidden · {mr} has no value here"),
+        "{out}"
+    );
+}
+
+#[test]
+fn tde_run_prints_every_value_quoted() {
+    let config = actions_config("run-print");
+    let o = run_with(&config, &["review", "--fake", "--target", "web", "--print"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "TDE_BRANCH='feat/login'; TDE_MR='12'; export TDE_BRANCH TDE_MR;\n\
+         tuicr '12' --branch 'feat/login'\n"
+    );
+    // A hostile value stays one quoted word.
+    let o = run_with(
+        &config,
+        &["notes", "--fake", "--set", "file=a'b; $(x) `y`", "--print"],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "TDE_FILE='a'\\''b; $(x) `y`'; export TDE_FILE;\nnvim 'a'\\''b; $(x) `y`'\n"
+    );
+}
+
+#[test]
+fn tde_run_with_a_variable_missing_runs_nothing_and_fails() {
+    let config = actions_config("run-missing");
+    // The pane has no change: review is hidden, never run with an empty {mr}.
+    let o = run_with(&config, &["review", "--fake"]);
+    assert!(!o.status.success());
+    assert!(o.stdout.is_empty(), "{}", stdout(&o));
+    assert!(
+        stderr(&o).contains("tde run review: not for the pane you are in: {mr} has no value here"),
+        "{}",
+        stderr(&o)
+    );
+    // An empty --set is missing too.
+    let o = run_with(&config, &["notes", "--fake", "--set", "file=", "--print"]);
+    assert!(!o.status.success());
+    assert!(o.stdout.is_empty(), "{}", stdout(&o));
+}
+
+#[test]
+fn tde_run_opens_through_the_multiplexer_where_open_says() {
+    let config = actions_config("run-open");
+    let o = run_with(&config, &["review", "--fake", "--target", "web"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "open split review in /path/to/src/web: \
+         TDE_BRANCH='feat/login'; TDE_MR='12'; export TDE_BRANCH TDE_MR;\n\
+         tuicr '12' --branch 'feat/login' (sample data: nothing opened)\n"
+    );
+}
+
+#[test]
+fn tde_run_names_an_unknown_action_and_the_known_ones() {
+    let config = actions_config("run-unknown");
+    let o = run_with(&config, &["nosuch", "--fake"]);
+    assert!(!o.status.success());
+    assert_eq!(
+        stderr(&o),
+        "tde run: no action named \"nosuch\" (there are: lazygit, review, notes)\n"
+    );
+}
+
+#[test]
+fn an_action_key_is_bound_after_prefix_a_x() {
+    let config = actions_config("run-keys");
+    let o = tde(&[
+        "--config",
+        config.to_str().expect("utf-8"),
+        "keys",
+        "export",
+        "tmux",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains("bind-key -T tde-nav x switch-client -T tde-actions\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "bind-key -T tde-actions g run-shell -b \"tde run lazygit --target '#{pane_id}'\"\n"
+        ),
+        "{out}"
+    );
 }

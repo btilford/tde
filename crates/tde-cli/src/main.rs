@@ -32,6 +32,7 @@ mod portal_load;
 mod project;
 mod push;
 mod rex_panes;
+mod run_action;
 mod setup;
 mod shell;
 mod split;
@@ -195,6 +196,10 @@ enum Command {
     Switch(cmd::TargetsArgs),
     /// Print the directories of sessions or agents (`:yank` copies them).
     Yank(cmd::TargetsArgs),
+    /// Run one of your actions (`actions:` in the config) on a session, an agent or
+    /// the pane you are in: a popup or a split running its command, every value
+    /// quoted. Without a name, list the actions and whether each applies.
+    Run(run_action::RunArgs),
     /// Link this checkout to a work item, for the context sidebar and the status
     /// line, when its branch name does not say which: tde's own state, never the
     /// ticket source. Without a ticket, print the link.
@@ -695,6 +700,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Rename(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Rename(a)),
         Command::Switch(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Switch(a)),
         Command::Yank(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Yank(a)),
+        Command::Run(ref a) => run_action::run(&config_path()?, a),
         Command::Link(ref a) => link::link(a),
         Command::Unlink(ref a) => link::unlink(a),
         Command::Config(ConfigCommand::Check) => {
@@ -901,7 +907,8 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         } else {
             Vec::new()
         })
-        .with_cmd_history(cmd::shared_history(args.fake));
+        .with_cmd_history(cmd::shared_history(args.fake))
+        .with_actions(run_action::for_surface(&config, args.fake));
     // History reads days in the local zone; the demo data in UTC, so the pictures
     // are the same on every machine.
     let portal = if args.fake {
@@ -1264,6 +1271,11 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
         context_toggle,
         // `prefix :` in Rex and tmux alike (decision 22): not a config key.
         command: vec![tde_tui::keys::Key::Char(':')],
+        actions: config
+            .actions
+            .iter()
+            .filter_map(|a| a.key.as_ref().map(|k| (a.name.clone(), k.key())))
+            .collect(),
     };
     // The sub-prefix's own keys (decision 46) are tde's, and every key after it
     // must be one the which-key can replay.
@@ -1346,6 +1358,9 @@ fn render_sub_keys(e: &bindfiles::Exports) -> String {
             format!("{sub} {}", entry.key),
             entry.label
         );
+    }
+    for (name, key) in &e.actions {
+        let _ = writeln!(out, "{:<18} tde run {name}", format!("{sub} x {key}"));
     }
     out
 }

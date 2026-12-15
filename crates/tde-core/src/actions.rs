@@ -81,6 +81,29 @@ impl Attach {
     }
 }
 
+impl Attach {
+    /// Run `argv` in `cwd` in this terminal: `sh` changes to the directory, given as
+    /// an argument and never read as shell text, then runs the program.
+    pub fn in_dir(argv: &[String], cwd: Option<&str>) -> Self {
+        match cwd {
+            None => Self::new(argv.iter().cloned()),
+            Some(dir) => {
+                let mut a: Vec<String> = [
+                    "sh",
+                    "-c",
+                    "cd -- \"$1\" || exit; shift; exec \"$@\"",
+                    "sh",
+                    dir,
+                ]
+                .map(str::to_owned)
+                .into();
+                a.extend(argv.iter().cloned());
+                Self::new(a)
+            }
+        }
+    }
+}
+
 /// `argv` as one POSIX `sh` command line, for showing to a person. Never run: tde
 /// passes argv to programs as separate arguments, because a user's shell (fish) does
 /// not read POSIX quoting the same way.
@@ -161,6 +184,17 @@ pub trait MuxActions {
     /// Whether [`MuxActions::send`] can reach an agent at all: `r` replies only then.
     fn sends(&self) -> bool {
         true
+    }
+    /// Open a custom action's command ([`crate::custom_actions::Prepared`]) where
+    /// it says: a popup over the window or a split beside the pane you are in.
+    /// [`Switched::Attach`] when it must run in this terminal instead, once the
+    /// surface has closed: a tmux popup cannot open over another, so a popup action
+    /// chosen in a surface that is itself in a tmux popup takes that popup's place.
+    fn open(&mut self, action: &crate::custom_actions::Prepared) -> Result<Switched, MuxError> {
+        let _ = action;
+        Err(MuxError::Unsupported(
+            "opening an action is not supported here".to_owned(),
+        ))
     }
     /// The keys the multiplexer binds, for the `?` menu. Empty when unknown.
     fn keys(&mut self) -> Vec<MuxKey>;

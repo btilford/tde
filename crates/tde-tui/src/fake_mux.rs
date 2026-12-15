@@ -101,6 +101,17 @@ impl MuxActions for RecordingMux {
         self.record(format!("type {} {text}", t.name))
     }
 
+    fn open(&mut self, action: &tde_core::custom_actions::Prepared) -> Result<Switched, MuxError> {
+        self.record(format!(
+            "open {} {} in {}: {}",
+            action.open.name(),
+            action.name,
+            action.cwd.as_deref().unwrap_or("."),
+            action.line
+        ))?;
+        Ok(Switched::Done)
+    }
+
     fn keys(&mut self) -> Vec<MuxKey> {
         self.keys.clone()
     }
@@ -133,6 +144,10 @@ impl MuxActions for NoMux {
     }
 
     fn send(&mut self, _: &Target, _: &str) -> Result<(), MuxError> {
+        Err(MuxError::NoMux)
+    }
+
+    fn open(&mut self, _: &tde_core::custom_actions::Prepared) -> Result<Switched, MuxError> {
         Err(MuxError::NoMux)
     }
 

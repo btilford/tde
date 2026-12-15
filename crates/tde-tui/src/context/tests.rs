@@ -1117,3 +1117,14 @@ fn the_branchs_mr_and_stack_show_in_links_with_or_without_a_work_item() {
         Some("MR !9999 draft")
     );
 }
+
+#[test]
+fn run_goes_to_the_loop_which_names_the_pane_shown() {
+    let mut s = sidebar_on(&refactor_pane());
+    s.key(Key::Char(':'));
+    typed(&mut s, "run lazygit");
+    s.key(Key::Enter);
+    let line = s.take_command().expect("for the loop to run");
+    assert_eq!(line.verb.name, "run");
+    assert_eq!(line.words, ["lazygit"]);
+}

@@ -183,6 +183,12 @@ pub trait NavSource: Send + Sync {
     fn set_cursor(&self, agent: Option<ItemId>) {
         let _ = agent;
     }
+    /// `:run <name>`: open one of the user's actions on `target`, a row's item.
+    /// What to say, or why not. None here by default.
+    fn run_action(&self, name: &str, target: &ItemId) -> Result<String, String> {
+        let _ = target;
+        Err(format!(":run {name}: actions do not run from here"))
+    }
 }
 
 /// What a snapshot says of an agent: its state, message and `changed_at`.
@@ -1470,6 +1476,14 @@ pub enum NavRequest {
         /// sending ([`NavSource::blocked_on`]).
         guard: Option<Guard>,
     },
+    /// `:run <name>`: one of the user's actions on the cursor's row
+    /// ([`NavSource::run_action`]).
+    Run {
+        /// The action.
+        name: String,
+        /// The row it runs on.
+        target: Target,
+    },
 }
 
 /// A pane or a session to close.
@@ -1583,6 +1597,8 @@ pub struct Nav {
     cmd: crate::cmdline::LineEdit,
     /// The command line's history, shared with the portal and `tde cmd`.
     cmd_history: crate::cmdline::History,
+    /// Your actions, for `:run`'s completion.
+    action_names: Vec<(String, String)>,
     /// The status line drawn above the footer (`nav.status_line`), once read.
     bar: Option<crate::status_bar::Bar>,
 }
@@ -1641,6 +1657,7 @@ impl Nav {
             answered: HashMap::new(),
             cmd: crate::cmdline::LineEdit::new(),
             cmd_history: crate::cmdline::History::default(),
+            action_names: Vec::new(),
             bar: None,
         }
     }
@@ -1653,6 +1670,13 @@ impl Nav {
     /// The status line drawn above the footer, if any.
     pub const fn bar(&self) -> Option<&crate::status_bar::Bar> {
         self.bar.as_ref()
+    }
+
+    /// Your actions' names and commands, for `:run`'s completion.
+    #[must_use]
+    pub fn with_actions(mut self, actions: Vec<(String, String)>) -> Self {
+        self.action_names = actions;
+        self
     }
 
     /// Keep the command line's history in this file, shared with the portal and
@@ -1672,6 +1696,7 @@ impl Nav {
             .iter()
             .map(|l| (l.name.clone(), format!("by {}", lens_label(l))))
             .collect();
+        ctx.actions = self.action_names.clone();
         ctx
     }
 
@@ -3242,6 +3267,28 @@ impl Nav {
                 }
             }
             ("keys", _) => self.overlay = Some(Overlay::Help),
+            ("run", None) => {
+                self.status = Some("which action? :run <name> (tde run lists them)".to_owned());
+            }
+            ("run", Some(name)) => {
+                let target = self.jump_target().or_else(|| {
+                    self.focus.clone().map(|id| Target {
+                        name: id.to_string(),
+                        id,
+                        path: None,
+                    })
+                });
+                return match target {
+                    Some(target) => NavOutcome::Run(NavRequest::Run {
+                        name: name.clone(),
+                        target,
+                    }),
+                    None => {
+                        self.status = Some(format!(":run {name}: no row to run it on"));
+                        NavOutcome::Continue
+                    }
+                };
+            }
             ("q", _) => return NavOutcome::Quit,
             (other, _) => self.status = Some(format!(":{other} is not a nav command")),
         }
@@ -3402,6 +3449,9 @@ impl Nav {
             }
             (NavRequest::Send { what, .. }, Ok(())) => format!("sent to {what}"),
             (NavRequest::Close(c), Ok(())) => format!("closed {}", what_closes(c)),
+            (NavRequest::Run { name, target }, Ok(())) => {
+                format!("opening {name} on {}", target.name)
+            }
             (_, Err(e)) => e,
         });
         // In the middle of a cycle, an answer to the agent the cursor is on moves to

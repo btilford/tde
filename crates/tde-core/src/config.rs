@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::AgentsConfig;
 use crate::bookmarks::BookmarkDef;
+use crate::custom_actions::ActionDef;
 use crate::daterange::WeekStart;
 use crate::history::HistoryConfig;
 use crate::icons::Icons;
@@ -101,6 +102,12 @@ pub struct Config {
     /// `tde observe`: `observe.sources`, sources of logs and metrics of your own,
     /// beside the ones adapters find.
     pub observe: ObserveConfig,
+    /// Your own actions: a `name`, the command to `run` (it reads `"$TDE_WORKTREE"`,
+    /// `"$TDE_BRANCH"`, `"$TDE_FILE"` …, or a simple one writes `{worktree}`), `when` it
+    /// applies, where it `open`s (`popup` or `split`), and a `key` after `prefix a x`.
+    /// Run one with `:run <name>` or `tde run <name>`; the actions menu offers the
+    /// ones that apply to the row.
+    pub actions: Vec<ActionDef>,
 }
 
 /// Display settings that more than one surface reads.
@@ -184,7 +191,8 @@ impl Config {
     /// Parse config text. `path` is only used in error messages.
     pub fn parse(text: &str, path: &Path) -> Result<Self, ConfigError> {
         let config: Self = parse_strict(text, path)?;
-        config.validate(path)?;
+        let origins = crate::layers::origins_of(text, path);
+        config.validate_with(|k| origins.get(k), path)?;
         Ok(config)
     }
 
@@ -195,10 +203,11 @@ impl Config {
     }
 
     /// [`Config::validate`], naming the file that set the entry at fault. `origin`
-    /// maps an entry (`lenses[name]`) to its file; `path` stands in when it knows none.
+    /// maps an entry (`lenses[name]`) to where it was set; `path` stands in when it
+    /// knows none. An action's error names its line and column too.
     pub(crate) fn validate_with<'a>(
         &self,
-        origin: impl Fn(&str) -> Option<&'a Path>,
+        origin: impl Fn(&str) -> Option<&'a crate::layers::Origin>,
         path: &Path,
     ) -> Result<(), ConfigError> {
         crate::bookmarks::validate(&self.bookmarks).map_err(|message| ConfigError::Merge {
@@ -218,7 +227,12 @@ impl Config {
         Lenses::resolve(&self.lenses, &self.groups)
             .map(drop)
             .map_err(|e| ConfigError::Merge {
-                message: format!("{}: {e}", origin(&e.entry()).unwrap_or(path).display()),
+                message: format!(
+                    "{}: {e}",
+                    origin(&e.entry())
+                        .map_or(path, |o| o.file.as_path())
+                        .display()
+                ),
             })?;
         crate::layout::validate(&self.layouts).map_err(|message| ConfigError::Merge {
             message: format!("{}: {message}", path.display()),
@@ -235,7 +249,23 @@ impl Config {
             .validate()
             .map_err(|message| ConfigError::Merge {
                 message: format!("{}: {message}", path.display()),
-            })
+            })?;
+        crate::custom_actions::validate(&self.actions).map_err(|(entry, message)| {
+            match origin(&entry) {
+                Some(o) if o.line > 0 => ConfigError::Parse {
+                    path: o.file.clone(),
+                    line: o.line,
+                    column: o.column,
+                    message,
+                },
+                o => ConfigError::Merge {
+                    message: format!(
+                        "{}: {message}",
+                        o.map_or(path, |o| o.file.as_path()).display()
+                    ),
+                },
+            }
+        })
     }
 
     /// The built-in lenses with this config's lenses and groups merged in.
@@ -627,5 +657,53 @@ mod tests {
         assert!(parse("").expect("empty").ui.motion);
         assert!(!parse("ui:\n  motion: false\n").expect("valid").ui.motion);
         assert!(parse("ui:\n  motion: sometimes\n").is_err());
+    }
+
+    #[test]
+    fn actions_parse_and_a_bad_run_key_or_name_names_its_line_and_column() {
+        let c = parse(
+            "actions:\n  \
+               - name: lazygit\n    \
+                 run: lazygit -p {worktree}\n    \
+                 when:\n      in: repo\n    \
+                 key: g\n  \
+               - name: review\n    \
+                 run: tuicr {mr}\n    \
+                 open: split\n    \
+                 on: [mr.opened]\n",
+        )
+        .expect("valid");
+        assert_eq!(c.actions.len(), 2);
+        assert_eq!(c.actions[0].run.as_str(), "lazygit -p {worktree}");
+        assert_eq!(c.actions[1].open, crate::custom_actions::Open::Split);
+        let (line, column, message) =
+            parse_err("actions:\n  - name: a\n    run: echo x\n    key: g g\n");
+        assert_eq!((line, column), (4, 10), "{message}");
+        assert!(message.contains("one key"), "{message}");
+        let (line, column, message) =
+            parse_err("actions:\n  - name: a\n    run: echo '{branch}'\n");
+        assert_eq!((line, column), (3, 10), "{message}");
+        assert!(
+            message.contains("line 1 column 6 of run: `'` is shell syntax"),
+            "{message}"
+        );
+        assert!(
+            message.contains("\"$TDE_BRANCH\" instead of {branch}"),
+            "{message}"
+        );
+        let (line, _, message) = parse_err("actions:\n  - name: tde:kill\n    run: x\n");
+        assert_eq!(line, 2, "{message}");
+        let (line, _, message) = parse_err("actions:\n  - name: a\n    rnu: x\n");
+        assert_eq!(line, 3, "{message}");
+        // A check across actions names the line and column of the one at fault.
+        let (line, column, message) =
+            parse_err("actions:\n  - name: a\n    run: x\n  - name: a\n    run: y\n");
+        assert_eq!((line, column), (4, 5), "{message}");
+        assert!(message.contains("defined twice"), "{message}");
+        let (line, column, message) = parse_err(
+            "actions:\n  - name: lazy-git\n    run: x\n  - name: b\n    run: y\n  - name: lazy_git\n    run: z\n",
+        );
+        assert_eq!((line, column), (6, 5), "{message}");
+        assert!(message.contains("differ only in - and _"), "{message}");
     }
 }

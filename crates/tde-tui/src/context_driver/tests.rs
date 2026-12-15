@@ -112,6 +112,9 @@ impl ContextSource for Gated {
         if let Some(g) = &self.command {
             g.wait();
         }
+        if line.verb.name == "run" {
+            return Ok(format!("ran :run {}", line.words.join(" ")));
+        }
         Ok(format!("ran :{}", line.verb.name))
     }
 
@@ -438,4 +441,24 @@ fn a_wedged_read_draws_nothing_until_it_answers() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(drew, "the panes' answer is drawn");
+}
+
+#[test]
+fn run_runs_on_the_pane_the_sidebar_shows() {
+    let source = Arc::new(Gated::default());
+    source.panes.open();
+    source.ticket.open();
+    source.todos.open();
+    let mut d = driver(Arc::clone(&source), Showing::Focus);
+    pump_until(&mut d, "never settled", |d| !d.loading());
+    let shown = d.shown().expect("a pane shown").to_string();
+    d.sidebar_mut().key(crate::keys::Key::Char(':'));
+    for c in "run lazygit".chars() {
+        d.sidebar_mut().key(crate::keys::Key::Char(c));
+    }
+    d.sidebar_mut().key(crate::keys::Key::Enter);
+    let want = format!("ran :run lazygit {shown}");
+    pump_until(&mut d, "never said", |d| {
+        d.sidebar().flash() == Some(want.as_str())
+    });
 }

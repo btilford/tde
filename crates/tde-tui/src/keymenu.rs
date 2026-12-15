@@ -233,6 +233,22 @@ pub fn tde_entries(keymap: &Keymap, nav: &NavKeys, exports: Option<&Exports>) ->
             });
         }
     }
+    if let Some(e) = exports
+        && let Some(sub) = e.sub_prefix()
+    {
+        for (name, key) in &e.actions {
+            let keys = format!("prefix {sub} x {key}");
+            out.push(Entry {
+                source: Source::Tde,
+                copy: format!("{keys}  tde run {name}"),
+                note: format!("{keys}: tde run {name} on the pane"),
+                keys,
+                what: format!("run {name}"),
+                detail: format!("tde run {name}"),
+                run: Run::None,
+            });
+        }
+    }
     let menu = crate::portal::MENU.iter().map(|(k, a, _)| (*k, *a));
     for a in Action::ALL {
         let mut keys = crate::portal::action_keys(

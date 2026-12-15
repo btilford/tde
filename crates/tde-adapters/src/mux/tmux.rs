@@ -745,6 +745,20 @@ impl<R: Runner> Mux for Tmux<R> {
         self.tmux(&args).map(drop)
     }
 
+    fn split(&self, split: &Float) -> Result<(), AdapterError> {
+        let args = place::tmux_split(split, self.env.tmux_pane.as_deref());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.tmux(&args).map(drop)
+    }
+
+    fn in_popup(&self) -> bool {
+        // A popup's command gets the session's environment, which has `$TMUX` and
+        // no `$TMUX_PANE`; a `run-shell` job has none of a terminal either.
+        self.env.tmux.is_some()
+            && self.env.tmux_pane.is_none()
+            && std::io::IsTerminal::is_terminal(&std::io::stdin())
+    }
+
     fn run_binding(&self, binding: &Binding) -> Result<(), AdapterError> {
         // tmux parses the command line itself, quoting and `{ }` blocks included;
         // `-F 1` is a condition that always holds, so no shell is involved.
@@ -1931,6 +1945,30 @@ mod tests {
                 repeat: false,
             })
             .expect("run");
+    }
+
+    #[test]
+    fn split_opens_beside_the_pane_tde_runs_in_with_the_command_as_arguments() {
+        let f = Float {
+            title: "tde · review".to_owned(),
+            command: ["sh", "-c", "tuicr 'x; rm -rf ~'"]
+                .map(str::to_owned)
+                .into(),
+            cwd: Some("/path/to/a#b".to_owned()),
+            cols: None,
+        };
+        let r = FixtureRunner::new().with(
+            "tmux split-window -h -t %9 -c /path/to/a##b sh -c tuicr 'x; rm -rf ~'",
+            CommandOutput::ok(""),
+        );
+        let env = Env {
+            tmux: Some("/tmp/tmux-1/default,1,0".to_owned()),
+            tmux_pane: Some("%9".to_owned()),
+            ..Env::default()
+        };
+        let t = tmux(r, env);
+        t.split(&f).expect("split");
+        assert!(!t.in_popup(), "a pane is no popup");
     }
 
     #[test]

@@ -68,8 +68,9 @@ pub trait ContextSource: Send + Sync {
     }
     /// Now, in seconds since the Unix epoch. On the UI thread: must not block.
     fn now(&self) -> i64;
-    /// Run a `:` line the sidebar cannot answer itself (`:link`, `:unlink`) for the
-    /// checkout at `at`: what it said, or the problem.
+    /// Run a `:` line the sidebar cannot answer itself (`:link`, `:unlink`, and
+    /// `:run <name> <shown item>`) for the checkout at `at`: what it said, or the
+    /// problem.
     fn command(&self, line: &Line, at: &Locus) -> Result<String, String> {
         let _ = at;
         Err(format!(":{} is not available here", line.verb.name))
@@ -422,8 +423,15 @@ impl ContextDriver {
     }
 
     /// Run a `:` line the sidebar handed over, on its worker: one at a time.
-    fn command(&mut self, line: Line) {
+    fn command(&mut self, mut line: Line) {
         let at = self.sidebar.locus().clone();
+        // `:run <name>` runs on what the sidebar shows, named by its id.
+        if line.verb.name == "run"
+            && line.words.len() == 1
+            && let Some(shown) = &self.shown
+        {
+            line.words.push(shown.to_string());
+        }
         let verb = line.verb.name;
         if self.cmd.start_with((line, at)) {
             self.sidebar.said(Ok(format!("⋯ running :{verb}")));

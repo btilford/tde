@@ -413,6 +413,8 @@ pub struct Ctx {
     pub modes: Vec<(String, String)>,
     /// The nav's lenses, with what each groups by.
     pub lenses: Vec<(String, String)>,
+    /// Your actions (`actions:`), with what each runs, for `:run`.
+    pub actions: Vec<(String, String)>,
     /// The targets.
     pub scope: Scope,
     /// Now, in seconds since the Unix epoch, for ages.
@@ -452,6 +454,7 @@ impl Ctx {
                 })
                 .collect(),
             lenses: Vec::new(),
+            actions: Vec::new(),
             scope: Scope::default(),
             now,
             edit: None,
@@ -646,6 +649,7 @@ pub fn complete(text: &str, ctx: &Ctx) -> Completion {
     match line.verb.arg {
         Arg::Mode => simple(pick(ctx.modes.clone())),
         Arg::Lens => simple(pick(ctx.lenses.clone())),
+        Arg::Action => simple(pick(ctx.actions.clone())),
         Arg::Group => simple(pick(
             Grouping::ALL
                 .iter()

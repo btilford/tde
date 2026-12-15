@@ -310,8 +310,14 @@ impl ContextSource for LiveContext {
         unix_now()
     }
 
-    /// `:link [<id>]` and `:unlink` for the checkout at `at`.
+    /// `:link [<id>]` and `:unlink` for the checkout at `at`; `:run <name>` on the
+    /// pane shown ([`crate::run_action::launch`]).
     fn command(&self, line: &tde_tui::cmdline::Line, at: &Locus) -> Result<String, String> {
+        if line.verb.name == "run" {
+            return run_line(line, |name, target| {
+                crate::run_action::launch(&self.config_path, name, target, false)
+            });
+        }
         if !matches!(line.verb.name, "link" | "unlink") {
             return Err(format!(":{} is not a context command", line.verb.name));
         }
@@ -385,6 +391,13 @@ impl ContextSource for FakeContext {
     }
 
     fn command(&self, line: &tde_tui::cmdline::Line, at: &Locus) -> Result<String, String> {
+        if line.verb.name == "run" {
+            return run_line(line, |name, target| {
+                Ok(format!(
+                    "would run tde run {name} --target {target} (sample data)"
+                ))
+            });
+        }
         if !matches!(line.verb.name, "link" | "unlink") {
             return Err(format!(":{} is not a context command", line.verb.name));
         }
@@ -396,6 +409,19 @@ impl ContextSource for FakeContext {
             "would {} (sample data: nothing stored)",
             what.trim_end()
         ))
+    }
+}
+
+/// `:run <name> <target>` as the driver passes it: the target is what the sidebar
+/// shows.
+fn run_line(
+    line: &tde_tui::cmdline::Line,
+    launch: impl Fn(&str, &str) -> Result<String, String>,
+) -> Result<String, String> {
+    match line.words.as_slice() {
+        [] => Err("which action? :run <name> (tde run lists them)".to_owned()),
+        [name] => Err(format!(":run {name}: the sidebar shows no pane yet")),
+        [name, target, ..] => launch(name, target),
     }
 }
 
@@ -440,6 +466,7 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     let config = Config::load_from(config_path)?;
+    let action_names = crate::run_action::names(&config);
     let env = Env::from_process();
     let look = Look::new(
         crate::terminal_theme(&config, args.colors),
@@ -485,6 +512,7 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
     let now = source.now();
     let mut sidebar = Sidebar::new(Graph::default(), now)
         .with_cmd_history(crate::cmd::shared_history(args.fake))
+        .with_actions(action_names)
         .with_full(args.full)
         .following(target);
     if let Some(t) = args.tab.clone() {

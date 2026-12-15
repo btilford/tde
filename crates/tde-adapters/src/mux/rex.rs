@@ -783,6 +783,25 @@ impl<R: Runner + Sync> Mux for Rex<R> {
             .map(drop)
     }
 
+    fn split(&self, split: &Float) -> Result<(), AdapterError> {
+        let Some(session) = self.env.rex_session.as_deref() else {
+            return Err(AdapterError::Unsupported {
+                adapter: MuxKind::Rex.name().to_owned(),
+                operation: "a split outside a Rex session",
+            });
+        };
+        let view = self.json(&["api", "call", "-s", session, "session.view"])?;
+        let anchor = self
+            .env
+            .rex_block
+            .clone()
+            .or_else(|| place::rex_focused_block(&view))
+            .ok_or_else(|| self.ids.parse_error("session.view names no focused block"))?;
+        let args = place::rex_split(split, session, &anchor);
+        self.rex(&["api", "call", "-s", session, "session.new_split", &args])
+            .map(drop)
+    }
+
     fn run_binding(&self, binding: &Binding) -> Result<(), AdapterError> {
         let action = binding.command.split(' ').next().unwrap_or_default();
         if action.is_empty() || action.starts_with('-') {
@@ -1796,6 +1815,38 @@ mod tests {
             .find(|b| b.keys == "cmd+d")
             .expect("cmd+d");
         x.run_binding(&split).expect("run");
+    }
+
+    #[test]
+    fn split_opens_after_the_block_tde_runs_in() {
+        let f = Float {
+            title: "tde · lazygit".to_owned(),
+            command: ["sh", "-c", "lazygit -p '/path/to/api'"]
+                .map(str::to_owned)
+                .into(),
+            cwd: Some("/path/to/api".to_owned()),
+            cols: None,
+        };
+        let json = place::rex_split(&f, S2, "block:01a2-0411");
+        let r = FixtureRunner::new()
+            .with(
+                &format!("rex api call -s {S2} session.view"),
+                CommandOutput::ok("{}"),
+            )
+            .with(
+                &format!("rex api call -s {S2} session.new_split {json}"),
+                CommandOutput::ok("{\"block_ids\":[\"block:2\"]}"),
+            );
+        let env = Env {
+            rex_session: Some(S2.to_owned()),
+            rex_block: Some("block:01a2-0411".to_owned()),
+            ..Env::default()
+        };
+        rex(r, env).split(&f).expect("split");
+        let err = rex(FixtureRunner::new(), Env::default())
+            .split(&f)
+            .expect_err("outside Rex");
+        assert!(err.to_string().contains("outside a Rex session"), "{err}");
     }
 
     #[test]

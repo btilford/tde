@@ -1,0 +1,13 @@
+# The actions scenes' config (docs/tapes/scenes/actions.tape): three actions, two of
+# which apply to the sample's checkouts. Read with `--config`, from the repo root.
+actions:
+  - name: lazygit
+    run: lazygit -p {worktree}
+    when: { in: repo }
+    key: g
+  - name: review
+    run: tuicr {mr} --branch {branch}
+    when: { remote: [github, gitlab] }
+    open: split
+  - name: notes
+    run: nvim {file}

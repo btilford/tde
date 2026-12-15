@@ -30,6 +30,7 @@ pub mod bookmarks;
 pub mod cmdline;
 pub mod config;
 pub mod config_example;
+pub mod custom_actions;
 pub mod daterange;
 pub mod history;
 pub mod history_state;

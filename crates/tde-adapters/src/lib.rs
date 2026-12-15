@@ -22,6 +22,7 @@
 //! - [`projects`]: repos under roots, zoxide, the sesh config, and the project preview.
 //! - [`tickets`]: ticket source commands and the sidebar's ticket source.
 
+pub mod action_facts;
 pub mod conversations;
 pub mod fake;
 pub mod forge;

@@ -383,6 +383,8 @@ pub struct Sidebar {
     cmd: Option<crate::cmdline::LineEdit>,
     /// The history `:` shares with the portal, the nav and `tde cmd`.
     cmd_history: crate::cmdline::History,
+    /// Your actions, for `:run`'s completion.
+    action_names: Vec<(String, String)>,
     /// A `:` line for the loop to run, which needs tde's state (`:link`).
     command: Option<crate::cmdline::Line>,
     /// What the last `:` line went wrong with, until the next key.
@@ -418,6 +420,7 @@ impl Sidebar {
             refresh: false,
             cmd: None,
             cmd_history: crate::cmdline::History::default(),
+            action_names: Vec::new(),
             command: None,
             cmd_problem: None,
             branch: Vec::new(),
@@ -436,6 +439,13 @@ impl Sidebar {
         &self.load
     }
 
+    /// Your actions' names and commands, for `:run`'s completion.
+    #[must_use]
+    pub fn with_actions(mut self, actions: Vec<(String, String)>) -> Self {
+        self.action_names = actions;
+        self
+    }
+
     /// The `:` line's history, shared with the other surfaces.
     #[must_use]
     pub fn with_cmd_history(mut self, history: crate::cmdline::History) -> Self {
@@ -445,7 +455,9 @@ impl Sidebar {
 
     /// What `:` completes against: the sidebar's verbs.
     pub fn cmd_ctx(&self) -> crate::cmdline::Ctx {
-        crate::cmdline::Ctx::new(crate::cmdline::Surface::Context, self.now)
+        let mut ctx = crate::cmdline::Ctx::new(crate::cmdline::Surface::Context, self.now);
+        ctx.actions = self.action_names.clone();
+        ctx
     }
 
     /// The `:` line, while it is open.
@@ -493,7 +505,7 @@ impl Sidebar {
             Err(e) => self.cmd_problem = Some(e.to_string()),
             Ok(Some(l)) => match l.verb.name {
                 "q" => self.quit = true,
-                "link" | "unlink" => self.command = Some(l),
+                "link" | "unlink" | "run" => self.command = Some(l),
                 other => self.cmd_problem = Some(format!(":{other} is not a context command")),
             },
         }

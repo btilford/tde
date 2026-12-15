@@ -511,6 +511,7 @@ Every tde key from a pane sits behind one sub-prefix, `prefix a` (the first key 
 | `c` | the context sidebar (`keys.context_toggle`) |
 | `d` | the dashboard (`keys.dash`) |
 | `o` | observe a service: asks which, then `tde observe` ([observe.md](observe.md#from-a-pane-prefix-a-o)) |
+| `x` | then an action's `key`: `tde run <name>` on the pane ([actions.md](actions.md)); shown once an action has a `key` |
 | `a` | the next item that needs you (`keys.attention`) |
 | `b` | back to the nav after a go (`tde nav --back`) |
 | `?` | every key, searchable ([the key menu](#the-key-menu-tde-keys---menu), `tde keys --menu`) |
@@ -559,8 +560,13 @@ rex.action({
 `prefix a o` runs the action `tde_observe` the same way, printed after its bind: the
 same float, `label = "tde · observe"`, running `{ "tde", "observe" }`.
 
-`p`, `'`, `:`, `o` and `?` are the sub-prefix's own: a two-key `keys.attention`,
+`p`, `'`, `:`, `o`, `x` and `?` are the sub-prefix's own: a two-key `keys.attention`,
 `keys.dash` or `keys.context_toggle` that starts with the sub-prefix may not use them.
+
+**Upgrading: `x` is new.** It is reserved for [actions](actions.md) whether or not
+you declare any. If your `keys.attention`, `keys.dash` or `keys.context_toggle` is
+`a x`, move it to another key: until you do, `tde keys export` (and so the
+binds it writes) fails with `keys.…: a x is the sub-prefix's actions key`.
 With a one-key `keys.nav_toggle` there is no sub-prefix and no which-key. The bare
 `prefix C-s`, `prefix '` and `prefix :` binds stay as they were.
 
@@ -1004,6 +1010,14 @@ mcp:
   allow_push: true
   push_kinds: [status, note]
 ```
+
+## Actions
+
+`actions:` declares your own tools, opened on the row you picked or the pane you
+are in: a `name`, the command to `run` (it reads `"$TDE_WORKTREE"`, `"$TDE_BRANCH"`,
+`"$TDE_FILE"` …, or a simple one writes `{worktree}`), `when` it applies, where it
+`open`s, and a `key` after `prefix a x`. A variable with no value hides the action.
+See [actions.md](actions.md).
 
 ## Observe
 

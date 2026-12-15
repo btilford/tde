@@ -1376,3 +1376,259 @@ fn parts_loading_show_until_every_one_is_in() {
     )]);
     assert!(!p.loading());
 }
+
+/// A portal with `yaml`'s actions and `facts`, its cursor on a row on this machine
+/// in a sample checkout (a remote row is never probed).
+fn with_actions_of(
+    p: Portal,
+    yaml: &str,
+    facts: std::sync::Arc<dyn tde_core::custom_actions::Facts + Send + Sync>,
+) -> Portal {
+    let defs = tde_core::Config::parse(yaml, std::path::Path::new("/path/to/config.yaml"))
+        .expect("valid")
+        .actions;
+    let mut p = p.with_actions(crate::custom::Actions {
+        defs: std::sync::Arc::new(defs),
+        facts,
+    });
+    let at = p
+        .visible()
+        .position(|e| {
+            e.host_status == crate::HostStatus::Local
+                && e.path
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("/path/to/src/"))
+        })
+        .expect("a local row in a checkout");
+    for _ in 0..at {
+        p.handle(Key::Down);
+    }
+    p
+}
+
+const LAZYGIT_AND_NOTES: &str = "actions:\n  - name: lazygit\n    run: lazygit -p {worktree}\n    when: {in: repo}\n    key: g\n  - name: notes\n    run: nvim {file}\n";
+
+fn with_actions(p: Portal) -> Portal {
+    with_actions_of(
+        p,
+        LAZYGIT_AND_NOTES,
+        std::sync::Arc::new(tde_adapters::action_facts::SampleFacts),
+    )
+}
+
+/// Let git's answers in, as the loop's frames do, until none is out.
+fn settle(p: &mut Portal) {
+    for _ in 0..400 {
+        p.preview_tick();
+        if !p.prober.busy() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("git never answered");
+}
+
+/// Sample facts that wait until the test lets them answer.
+struct Gated {
+    gate: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl tde_core::custom_actions::Facts for Gated {
+    fn checkout(&self, dir: &str) -> Option<tde_core::custom_actions::Checkout> {
+        let _ = self.gate.lock().map(|r| r.recv());
+        tde_adapters::action_facts::SampleFacts.checkout(dir)
+    }
+    fn change(&self, dir: &str) -> Option<String> {
+        tde_adapters::action_facts::SampleFacts.change(dir)
+    }
+}
+
+#[test]
+fn the_actions_menu_offers_your_actions_that_apply_and_runs_one_by_its_key() {
+    let mut p = with_actions(portal());
+    p.handle(Key::Tab);
+    settle(&mut p);
+    assert_eq!(p.overlay(), Some(&Overlay::Actions { cursor: 0 }));
+    let items = p.menu_items();
+    assert_eq!(items.len(), MENU.len() + 1, "notes has no file: {items:?}");
+    assert_eq!(items.last(), Some(&(Some('g'), "lazygit".to_owned())));
+    let row = cursor_name(&p);
+    match p.handle(Key::Char('g')) {
+        Outcome::Run(Request::Open(prep)) => {
+            assert_eq!(prep.name, "lazygit");
+            assert!(
+                prep.line.starts_with("TDE_WORKTREE='/path/to/")
+                    && prep.line.contains(";\nlazygit -p '/path/to/"),
+                "{row}: {}",
+                prep.line
+            );
+        }
+        other => panic!("{row}: {other:?}"),
+    }
+    assert_eq!(p.overlay(), None);
+}
+
+#[test]
+fn the_actions_menu_opens_before_git_answers_and_runs_the_action_once_it_has() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let gated = Gated {
+        gate: std::sync::Mutex::new(rx),
+    };
+    let yaml = "actions:\n  - name: lazygit\n    run: lazygit -p {worktree}\n    when: {in: repo}\n    key: g\n  - name: top\n    run: top\n  - name: notes\n    run: nvim {file}\n";
+    let mut p = with_actions_of(portal(), yaml, std::sync::Arc::new(gated));
+    let t = std::time::Instant::now();
+    p.handle(Key::Tab);
+    p.preview_tick();
+    assert!(
+        t.elapsed() < std::time::Duration::from_millis(500),
+        "the menu never waits on git"
+    );
+    let items = p.menu_items();
+    assert_eq!(
+        &items[MENU.len()..],
+        [
+            (Some('g'), "lazygit (reading git…)".to_owned()),
+            (Some('1'), "top".to_owned()),
+        ],
+        "top needs no git; notes has no file"
+    );
+    // Its key, pressed before git has answered, waits for it.
+    assert_eq!(p.handle(Key::Char('g')), Outcome::Continue);
+    assert!(p.flash().is_some_and(|f| f.contains("reading git")));
+    assert_eq!(p.ready_action(), None);
+    tx.send(()).expect("let git answer");
+    let mut got = None;
+    for _ in 0..400 {
+        p.preview_tick();
+        got = p.ready_action();
+        if got.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    match got {
+        Some(Request::Open(prep)) => assert_eq!(prep.name, "lazygit"),
+        other => panic!("{other:?}"),
+    }
+    // Read once per directory: the menu opens on what git said.
+    p.handle(Key::Tab);
+    assert_eq!(
+        p.menu_items().get(MENU.len()),
+        Some(&(Some('g'), "lazygit".to_owned()))
+    );
+}
+
+/// A portal whose actions read git through facts held until `gate` is let go, and
+/// whose prober gives up after `deadline`.
+fn with_gated_actions(deadline: std::time::Duration) -> (Portal, std::sync::mpsc::Sender<()>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let gated = Gated {
+        gate: std::sync::Mutex::new(rx),
+    };
+    let mut p = with_actions_of(portal(), LAZYGIT_AND_NOTES, std::sync::Arc::new(gated));
+    p.prober = crate::custom::Prober::with_deadline(p.prober.actions().clone(), deadline);
+    (p, tx)
+}
+
+#[test]
+fn an_action_waiting_on_a_hung_git_is_dropped_at_the_deadline_and_says_so() {
+    let (mut p, tx) = with_gated_actions(std::time::Duration::from_millis(30));
+    assert_eq!(p.command(":run lazygit"), Outcome::Continue);
+    assert!(p.preview_busy(), "waiting on git");
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    p.preview_tick();
+    assert_eq!(p.ready_action(), None);
+    let flash = p.flash().unwrap_or_default().to_owned();
+    assert!(flash.contains("git didn't answer"), "{flash}");
+    assert!(flash.contains("action not run"), "{flash}");
+    assert!(
+        !p.preview_busy(),
+        "a hung git does not keep the portal waking"
+    );
+    // Git answers late: the dropped action still does not open.
+    tx.send(()).expect("let git answer");
+    for _ in 0..100 {
+        p.preview_tick();
+        assert_eq!(p.ready_action(), None);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn esc_cancels_an_action_waiting_on_git() {
+    let (mut p, tx) = with_gated_actions(std::time::Duration::from_secs(30));
+    // With nothing open, Esc only cancels.
+    assert_eq!(p.command(":run lazygit"), Outcome::Continue);
+    assert_eq!(p.handle(Key::Esc), Outcome::Continue);
+    assert!(p.flash().is_some_and(|f| f.contains("lazygit: cancelled")));
+    assert!(p.pending_run.is_none());
+    // Run from the menu, then the menu opened again and closed with Esc.
+    p.handle(Key::Tab);
+    assert_eq!(p.handle(Key::Char('g')), Outcome::Continue);
+    assert!(p.flash().is_some_and(|f| f.contains("reading git")));
+    p.handle(Key::Tab);
+    assert_eq!(p.handle(Key::Esc), Outcome::Continue);
+    assert_eq!(p.overlay(), None);
+    assert!(p.flash().is_some_and(|f| f.contains("cancelled")));
+    assert!(p.pending_run.is_none());
+    tx.send(()).expect("let git answer");
+    settle(&mut p);
+    assert_eq!(p.ready_action(), None, "cancelled, so never opened");
+}
+
+#[test]
+fn an_action_keyed_like_the_menus_own_keys_gets_a_digit() {
+    let yaml = "actions:\n  - name: kk\n    run: top\n    key: k\n  - name: qq\n    run: htop\n    key: q\n";
+    let mut p = with_actions_of(
+        portal(),
+        yaml,
+        std::sync::Arc::new(tde_adapters::action_facts::SampleFacts),
+    );
+    p.handle(Key::Tab);
+    settle(&mut p);
+    let items = p.menu_items();
+    assert_eq!(
+        &items[MENU.len()..],
+        [(Some('1'), "kk".to_owned()), (Some('2'), "qq".to_owned())]
+    );
+    // k still moves up and q still closes.
+    p.handle(Key::Char('k'));
+    assert_eq!(
+        p.overlay(),
+        Some(&Overlay::Actions {
+            cursor: items.len() - 1
+        })
+    );
+    assert_eq!(p.handle(Key::Char('q')), Outcome::Continue);
+    assert_eq!(p.overlay(), None);
+    p.handle(Key::Tab);
+    settle(&mut p);
+    assert!(matches!(
+        p.handle(Key::Char('1')),
+        Outcome::Run(Request::Open(o)) if o.name == "kk"
+    ));
+}
+
+#[test]
+fn run_on_the_command_line_opens_an_action_or_says_why_it_is_hidden() {
+    let mut p = with_actions(portal());
+    // Git has not answered for the row yet: it opens once git has.
+    assert_eq!(p.command(":run lazygit"), Outcome::Continue);
+    settle(&mut p);
+    assert!(matches!(p.ready_action(), Some(Request::Open(_))));
+    assert!(matches!(
+        p.command(":run lazygit"),
+        Outcome::Run(Request::Open(_))
+    ));
+    assert_eq!(p.command(":run notes"), Outcome::Continue);
+    let flash = p.flash().unwrap_or_default().to_owned();
+    assert!(flash.contains("notes: not for"), "{flash}");
+    assert!(flash.contains("{file} has no value here"), "{flash}");
+    assert_eq!(p.command(":run nosuch"), Outcome::Continue);
+    assert!(p.flash().is_some_and(|f| f.contains("nosuch")));
+    // Without actions the menu is the built-in one.
+    let mut plain = portal();
+    plain.handle(Key::Esc);
+    plain.handle(Key::Tab);
+    assert_eq!(plain.menu_items().len(), MENU.len());
+}

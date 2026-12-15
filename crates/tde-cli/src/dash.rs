@@ -190,6 +190,7 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
             cursor: std::sync::Mutex::new(None),
             status: None,
             seen: Some(seen),
+            run_from: None,
         }),
         work: Box::new(|_: &Graph| Box::new(NoWork) as Box<dyn WorkItemSource>),
         quota: None,

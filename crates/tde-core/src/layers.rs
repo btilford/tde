@@ -41,6 +41,7 @@ pub const NAMED_LISTS: &[&str] = &[
     "projects.entries",
     "observe.sources",
     "observe.providers",
+    "actions",
 ];
 
 /// The name of the drop-in directory, beside `config.yaml`.
@@ -53,7 +54,16 @@ pub struct Layered {
     pub config: Config,
     /// The files read, in the order they were applied.
     pub files: Vec<PathBuf>,
-    origins: BTreeMap<String, PathBuf>,
+    origins: Origins,
+}
+
+/// Where a value or a named entry was set: its file, and the 1-based line and
+/// column it starts at there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Origin {
+    pub(crate) file: PathBuf,
+    pub(crate) line: u64,
+    pub(crate) column: u64,
 }
 
 impl Layered {
@@ -65,7 +75,7 @@ impl Layered {
     /// The file that set `path` (`theme.accent`, `mux.layouts[dev]`), or `None` when
     /// the value is the built-in default.
     pub fn origin(&self, path: &str) -> Option<&Path> {
-        self.origins.get(path).map(PathBuf::as_path)
+        self.origins.get(path).map(|o| o.file.as_path())
     }
 
     /// The effective config as YAML. With `origins`, each value carries a trailing
@@ -131,7 +141,7 @@ impl Layered {
 /// gives the defaults.
 pub fn load(path: &Path) -> Result<Layered, ConfigError> {
     let (config, files, origins) = load_typed::<Config>(path, NAMED_LISTS)?;
-    config.validate_with(|k| origins.get(k).map(PathBuf::as_path), path)?;
+    config.validate_with(|k| origins.get(k), path)?;
     Ok(Layered {
         config,
         files,
@@ -139,7 +149,18 @@ pub fn load(path: &Path) -> Result<Layered, ConfigError> {
     })
 }
 
-type Origins = BTreeMap<String, PathBuf>;
+type Origins = BTreeMap<String, Origin>;
+
+/// The origins of one file's text, `path`, as [`load`] records them: what
+/// [`Config::parse`] names a line and column with when a check after the parse
+/// fails. Empty when the text does not parse as YAML (the strict parse says why).
+pub(crate) fn origins_of(text: &str, path: &Path) -> Origins {
+    let mut origins = Origins::new();
+    if let Ok(root) = tree(text, 0, path, false) {
+        record(&root, "", &[path.to_owned()], &mut origins, NAMED_LISTS);
+    }
+    origins
+}
 
 /// [`load`] for any strict config type, with its named-entry lists. Generic so the
 /// merge can be tested through real files against a type that has a named list.
@@ -535,7 +556,7 @@ fn merge(
         (Node::Seq(b, _), Node::Seq(o, _)) if named.contains(&path) => {
             for entry in o {
                 let name = entry.entry_name().unwrap_or_default().to_owned();
-                origins.insert(format!("{path}[{name}]"), file_of(&entry, files));
+                origins.insert(format!("{path}[{name}]"), origin_of(&entry, files));
                 match b.iter().position(|e| e.entry_name() == Some(name.as_str())) {
                     Some(i) => b[i] = entry,
                     None => b.push(entry),
@@ -550,8 +571,13 @@ fn merge(
     }
 }
 
-fn file_of(node: &Node, files: &[PathBuf]) -> PathBuf {
-    files.get(node.pos().file).cloned().unwrap_or_default()
+fn origin_of(node: &Node, files: &[PathBuf]) -> Origin {
+    let at = node.pos();
+    Origin {
+        file: files.get(at.file).cloned().unwrap_or_default(),
+        line: at.line,
+        column: at.col,
+    }
 }
 
 /// Record the file of every leaf under `node` as its origin.
@@ -565,12 +591,12 @@ fn record(node: &Node, path: &str, files: &[PathBuf], origins: &mut Origins, nam
         Node::Seq(items, _) if named.contains(&path) => {
             for item in items {
                 let name = item.entry_name().unwrap_or_default();
-                origins.insert(format!("{path}[{name}]"), file_of(item, files));
+                origins.insert(format!("{path}[{name}]"), origin_of(item, files));
             }
         }
         _ if path.is_empty() => {}
         _ => {
-            origins.insert(path.to_owned(), file_of(node, files));
+            origins.insert(path.to_owned(), origin_of(node, files));
         }
     }
 }
@@ -1093,9 +1119,9 @@ mod tests {
                 l("three", 3, None)
             ]
         );
-        assert!(origins["layouts[one]"].ends_with("config.yaml"));
-        assert!(origins["layouts[two]"].ends_with("10-a.yaml"));
-        assert!(origins["layouts[three]"].ends_with("20-b.yaml"));
+        assert!(origins["layouts[one]"].file.ends_with("config.yaml"));
+        assert!(origins["layouts[two]"].file.ends_with("10-a.yaml"));
+        assert!(origins["layouts[three]"].file.ends_with("20-b.yaml"));
 
         // Without the declaration the same list is a plain list and replaces.
         let (got, _, _) = load_typed::<WithList>(&dir.join("config.yaml"), &[]).expect("load");
@@ -1270,7 +1296,7 @@ mod tests {
     fn plain_lists_replace() {
         let (v, o) = merged(&["k: [1, 2, 3]\n", "k: [9]\n"], &[]);
         assert_eq!(v["k"], serde_json::json!([9]));
-        assert_eq!(o["k"], PathBuf::from("b"));
+        assert_eq!(o["k"].file, PathBuf::from("b"));
     }
 
     #[test]
@@ -1291,9 +1317,9 @@ mod tests {
                 {"name": "three", "size": 3},
             ])
         );
-        assert_eq!(o["l[one]"], PathBuf::from("a"));
-        assert_eq!(o["l[two]"], PathBuf::from("b"));
-        assert_eq!(o["l[three]"], PathBuf::from("b"));
+        assert_eq!(o["l[one]"].file, PathBuf::from("a"));
+        assert_eq!(o["l[two]"].file, PathBuf::from("b"));
+        assert_eq!(o["l[three]"].file, PathBuf::from("b"));
     }
 
     #[test]

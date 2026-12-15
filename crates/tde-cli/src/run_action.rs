@@ -1,0 +1,485 @@
+//! `tde run <name> [--target …]`: one of your actions (`actions:` in the config) on
+//! a session, an agent, or the pane you are in. `:run <name>` on the command lines
+//! and `prefix a x <key>` from `tde keys export` come here too.
+//!
+//! The target is read like `tde cmd` reads it ([`crate::read_local`]); git is asked
+//! about its directory ([`GitFacts`]); the action's variables are set in its
+//! environment (and put in quoted for a `{var}`), and the command opens where its
+//! `open` says ([`MuxActions::open`]). A variable with no value is refused, never
+//! run empty. Outside a multiplexer the action runs in
+//! this terminal, on this directory.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::ExitCode;
+
+use anyhow::{Context as _, Result, bail};
+use clap::Args;
+use tde_adapters::action_facts::{GitFacts, SampleFacts};
+use tde_adapters::mux::{self, Env};
+use tde_adapters::{Adapter as _, Fake, SystemRunner};
+use tde_core::custom_actions::{Context, Facts, Prepared, Var, find};
+use tde_core::{
+    Attach, Config, Detail, EntityKind, Graph, Item, ItemId, MuxActions, Profile, Switched,
+};
+use tde_tui::custom::{context_of, pane_context};
+use tde_tui::{Entries, RecordingMux};
+
+use crate::{nav, unix_now};
+
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    /// The action: its `name` in `actions:`. Without one, lists every action and
+    /// whether it applies to the target.
+    #[arg(value_name = "NAME")]
+    name: Option<String>,
+    /// What it runs on: `@pane`, the pane you are in (the default); a session or
+    /// agent, by name (`api` or `@api`); or a tmux pane id (`%3`). Outside a
+    /// multiplexer, `@pane` is this directory.
+    #[arg(long, value_name = "TARGET")]
+    target: Option<String>,
+    /// Give a variable a value, over what the target says: `--set file=src/main.rs`.
+    /// Repeat for more. The variables: worktree, repo, branch, file, mr, plan, host.
+    #[arg(long = "set", value_name = "VAR=VALUE")]
+    set: Vec<String>,
+    /// Print the command line it would run, the variables it sets included, and open
+    /// nothing.
+    #[arg(long)]
+    print: bool,
+    /// Run it in this terminal, whatever its `open` says: how a Rex float bound to
+    /// `prefix a x <key>` runs it.
+    #[arg(long, conflicts_with = "print")]
+    here: bool,
+    /// Use the built-in sample data and a recording multiplexer.
+    #[arg(long)]
+    fake: bool,
+}
+
+/// `--set` values, by variable.
+fn sets(set: &[String]) -> Result<BTreeMap<Var, String>> {
+    set.iter()
+        .map(|s| {
+            let (name, value) = s
+                .split_once('=')
+                .with_context(|| format!("--set {s}: write VAR=VALUE"))?;
+            let var = Var::from_name(name).with_context(|| {
+                format!(
+                    "--set {s}: {name} is not a variable (one of {})",
+                    Var::ALL.map(Var::name).join(", ")
+                )
+            })?;
+            Ok((var, value.to_owned()))
+        })
+        .collect()
+}
+
+/// Where an action opens: through a multiplexer, or here.
+enum Opener {
+    /// A multiplexer, or the recording one with `--fake`.
+    Mux(Box<dyn MuxActions>),
+    /// No multiplexer: in this terminal.
+    Here,
+}
+
+/// What the action runs on, and through what.
+struct Aim {
+    cx: Context,
+    /// The target as the messages name it.
+    shown: String,
+    opener: Opener,
+    facts: Box<dyn Facts>,
+    fake: bool,
+}
+
+pub fn run(config_path: &Path, args: &RunArgs) -> Result<ExitCode> {
+    let config = Config::load_from(config_path)?;
+    let set = sets(&args.set)?;
+    let target = args.target.as_deref().unwrap_or("@pane");
+    let mut aim = if args.fake {
+        sample(target)?
+    } else {
+        local(&config, target)?
+    };
+    let change = match &args.name {
+        Some(n) => find(&config.actions, n).is_ok_and(|a| a.needs_change()),
+        None => config.actions.iter().any(|a| a.needs_change()),
+    };
+    aim.cx.values.extend(set);
+    aim.cx.probe(aim.facts.as_ref(), change);
+    let Some(name) = &args.name else {
+        return list(&config, &aim);
+    };
+    let def = match find(&config.actions, name) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("tde run: {e}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    let prepared = match def.prepare(&aim.cx) {
+        Ok(p) => p,
+        Err(why) => {
+            eprintln!("tde run {name}: not for {}: {why}", aim.shown);
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    if args.print {
+        crate::emit(&format!("{}\n", prepared.line))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args.here && !aim.fake {
+        aim.opener = Opener::Here;
+    }
+    open(&prepared, aim)
+}
+
+/// Every action, and whether it applies to the target or why not.
+fn list(config: &Config, aim: &Aim) -> Result<ExitCode> {
+    if config.actions.is_empty() {
+        crate::emit("no actions: add them under actions: in the config (docs/actions.md)\n")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let width = config
+        .actions
+        .iter()
+        .map(|a| a.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut out = format!("actions for {}:\n", aim.shown);
+    for a in &config.actions {
+        let state = match a.check(&aim.cx) {
+            Ok(()) => format!("applies · {} · {}", a.open.name(), a.run.as_str()),
+            Err(why) => format!("hidden · {why}"),
+        };
+        out.push_str(&format!("  {:width$}  {state}\n", a.name));
+    }
+    crate::emit(&out)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn open(p: &Prepared, aim: Aim) -> Result<ExitCode> {
+    match aim.opener {
+        Opener::Here => {
+            crate::attach::finish(Switched::Attach(Attach::in_dir(&p.argv, p.cwd.as_deref())))
+        }
+        Opener::Mux(mut m) => {
+            let switched = m
+                .open(p)
+                .map_err(|e| anyhow::anyhow!("tde run {}: {e}", p.name))?;
+            if aim.fake {
+                crate::emit(&format!("{} (sample data: nothing opened)\n", recorded(p)))?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            crate::attach::finish(switched)
+        }
+    }
+}
+
+/// What the recording multiplexer was asked, as its call reads.
+fn recorded(p: &Prepared) -> String {
+    let mut m = RecordingMux::default();
+    let _ = m.open(p);
+    m.calls.join("\n")
+}
+
+/// The sample's target: its shell pane `%4` by default, a pane `%N`, or a row by
+/// name.
+fn sample(target: &str) -> Result<Aim> {
+    let items = Fake::sample().snapshot()?;
+    let local = tde_core::HostId::new("host-a");
+    let (cx, shown) = resolve(&items, &local, target, |p| {
+        Some(ItemId::new(format!("pane:host-a:{}", p.unwrap_or("%4"))))
+    })?;
+    Ok(Aim {
+        cx,
+        shown,
+        opener: Opener::Mux(Box::new(RecordingMux::sample())),
+        facts: Box::new(SampleFacts),
+        fake: true,
+    })
+}
+
+/// This machine's target, read as `tde cmd` reads it.
+fn local(config: &Config, target: &str) -> Result<Aim> {
+    let mut env = Env::from_process();
+    if target.starts_with('%') {
+        // The pane a tmux binding names: the one it acts on, and splits beside.
+        env.tmux_pane = Some(target.to_owned());
+    }
+    let mut warnings = Vec::new();
+    let crate::LocalRead {
+        mut items,
+        current,
+        mux: kind,
+        host,
+    } = crate::read_local(config, env.clone(), true, &mut |w| warnings.push(w))?;
+    match nav::statuses() {
+        Ok(s) => nav::add_agents(&mut items, &host, &s, unix_now(), nav::timeouts(config)),
+        Err(e) => warnings.push(format!("{e:#}")),
+    }
+    for w in &warnings {
+        eprintln!("tde: {w}");
+    }
+    let cwd =
+        std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
+    let m = kind.map(|k| mux::local(k, SystemRunner, host.clone(), Profile::Personal, env));
+    let own = m.as_ref().and_then(|m| m.own_pane());
+    let (cx, shown) = resolve_or_here(&items, &host, target, own, &cwd)?;
+    let opener = match m {
+        Some(m) => Opener::Mux(Box::new(
+            crate::lineage::bridge(m, &items, cwd).with_current(current),
+        )),
+        None => Opener::Here,
+    };
+    Ok(Aim {
+        cx,
+        shown,
+        opener,
+        facts: Box::new(GitFacts(tde_adapters::BoundedRunner::within(
+            std::time::Duration::from_secs(5),
+        ))),
+        fake: false,
+    })
+}
+
+/// [`resolve`] on this machine, where `own` is the pane tde runs in. With no pane
+/// (no multiplexer, or not in one of its panes), `@pane` and a pane id are this
+/// directory, `cwd`. Any other failure is an error: a pane that is there but cannot
+/// be read is never quietly swapped for this directory.
+fn resolve_or_here(
+    items: &[Item],
+    host: &tde_core::HostId,
+    target: &str,
+    own: Option<ItemId>,
+    cwd: &str,
+) -> Result<(Context, String)> {
+    if own.is_none() && (target == "@pane" || target.starts_with('%')) {
+        return Ok((
+            Context {
+                host: Some(host.to_string()),
+                local: true,
+                dir: Some(cwd.to_owned()),
+                ..Context::default()
+            },
+            cwd.to_owned(),
+        ));
+    }
+    resolve(items, host, target, |_| own.clone())
+}
+
+/// The context of `target` among `items`: `@pane` or a pane id (`%3`) through
+/// `pane`, which names the pane's item; anything else a session or agent row by
+/// name.
+fn resolve(
+    items: &[Item],
+    local: &tde_core::HostId,
+    target: &str,
+    pane: impl Fn(Option<&str>) -> Option<ItemId>,
+) -> Result<(Context, String)> {
+    let entries = Entries::build(&Graph::build(items.to_vec())?);
+    // A pane's context: the agent running in it, if one is.
+    let of_pane = |item: &Item| {
+        let agent = entries
+            .rows
+            .iter()
+            .find(|e| e.pane.as_ref() == Some(&item.id) && e.kind == EntityKind::Agent);
+        pane_context(item, agent, &item.host == local)
+    };
+    // An item id, as a surface names its row: `pane:<host>:tmux/%3`.
+    if let Some(item) = items.iter().find(|i| i.id.as_str() == target) {
+        if matches!(item.detail, Detail::Pane { .. }) {
+            return Ok((of_pane(item), item.name.clone()));
+        }
+        if let Some(row) = entries.rows.iter().find(|e| e.id == item.id) {
+            return Ok((context_of(row), row.name.clone()));
+        }
+    }
+    if target == "@pane" || target.starts_with('%') {
+        let raw = target.starts_with('%').then_some(target);
+        let id = pane(raw).context("no pane to run on: not in a multiplexer pane")?;
+        let item = items
+            .iter()
+            .find(|i| i.id == id || i.id.is_pane(&id))
+            .with_context(|| format!("pane {id} is not in the snapshot"))?;
+        if !matches!(item.detail, Detail::Pane { .. }) {
+            bail!("{id} is not a pane");
+        }
+        let shown = raw.map_or_else(|| "the pane you are in".to_owned(), |p| format!("pane {p}"));
+        return Ok((of_pane(item), shown));
+    }
+    let name = target.strip_prefix('@').unwrap_or(target);
+    let row = entries
+        .rows
+        .iter()
+        .filter(|e| e.name == name)
+        .min_by_key(|e| match e.row {
+            tde_tui::entry::RowKind::Session => 0,
+            tde_tui::entry::RowKind::Agent => 1,
+            _ => 2,
+        })
+        .with_context(|| format!("no session, agent or project named {name}"))?;
+    Ok((context_of(row), name.to_owned()))
+}
+
+/// The config's actions for a surface's menu and `:run`, with git read through a
+/// bounded runner, or the sample's facts with `--fake`.
+pub(crate) fn for_surface(config: &Config, fake: bool) -> tde_tui::custom::Actions {
+    let facts: std::sync::Arc<dyn Facts + Send + Sync> = if fake {
+        std::sync::Arc::new(SampleFacts)
+    } else {
+        std::sync::Arc::new(GitFacts(tde_adapters::BoundedRunner::within(
+            std::time::Duration::from_secs(2),
+        )))
+    };
+    tde_tui::custom::Actions {
+        defs: std::sync::Arc::new(config.actions.clone()),
+        facts,
+    }
+}
+
+/// The actions' names and commands, for `:run`'s completion.
+pub(crate) fn names(config: &Config) -> Vec<(String, String)> {
+    config
+        .actions
+        .iter()
+        .map(|a| (a.name.clone(), a.run.as_str().to_owned()))
+        .collect()
+}
+
+/// Run `name` on `target` from a surface: checked first with `--print`, so a
+/// hidden action says why at once, then opened by a `tde run` left running, so the
+/// surface goes on. What to tell the user, or the problem.
+pub(crate) fn launch(
+    config_path: &Path,
+    name: &str,
+    target: &str,
+    fake: bool,
+) -> Result<String, String> {
+    let mut args = vec!["run", name, "--target", target];
+    if fake {
+        args.push("--fake");
+    }
+    let mut check = args.clone();
+    check.push("--print");
+    let out = crate::split::tde_argv(config_path, &check)
+        .and_then(|argv| {
+            std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .output()
+                .with_context(|| format!("tde {}", check.join(" ")))
+        })
+        .map_err(|e| format!("{e:#}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(err.trim().trim_start_matches("tde ").to_owned());
+    }
+    if fake {
+        return Ok(format!("would open {name} (sample data)"));
+    }
+    let argv = crate::split::tde_argv(config_path, &args).map_err(|e| format!("{e:#}"))?;
+    let mut cmd = std::process::Command::new(&argv[0]);
+    // What goes wrong after the check (the multiplexer refusing to open it) is
+    // written to the actions log in tde's state directory: the surface has moved on.
+    let log = tde_store::state_dir()
+        .ok()
+        .and_then(|dir| action_log(&dir, name, target))
+        .map(|(file, _)| file);
+    let stderr = log.map_or_else(std::process::Stdio::null, std::process::Stdio::from);
+    cmd.args(&argv[1..])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    cmd.spawn()
+        .map(|_| format!("opening {name}"))
+        .map_err(|e| format!("tde run {name}: {e}"))
+}
+
+/// The name of the actions log, in tde's state directory.
+const ACTION_LOG: &str = "actions.log";
+
+/// The actions log in `state`, opened to append, with a line naming the run that
+/// follows: what a `tde run` launched from a surface writes its errors to. `None`
+/// when it cannot be opened (the run's errors are then lost, not its launch).
+fn action_log(
+    state: &Path,
+    name: &str,
+    target: &str,
+) -> Option<(std::fs::File, std::path::PathBuf)> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(state).ok()?;
+    let path = state.join(ACTION_LOG);
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&path).ok()?;
+    writeln!(file, "{} tde run {name} --target {target}", unix_now()).ok()?;
+    Some((file, path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sets_take_known_variables_only() {
+        let s = sets(&["file=src/a b.rs".to_owned(), "mr=7".to_owned()]).expect("ok");
+        assert_eq!(s.get(&Var::File).map(String::as_str), Some("src/a b.rs"));
+        assert!(sets(&["nope=1".to_owned()]).is_err());
+        assert!(sets(&["file".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn with_no_pane_the_target_is_this_directory_and_an_unreadable_pane_is_an_error() {
+        let items = Fake::sample().snapshot().expect("sample");
+        let host = tde_core::HostId::new("host-a");
+        let (cx, shown) =
+            resolve_or_here(&items, &host, "@pane", None, "/path/to/here").expect("no pane");
+        assert_eq!(cx.dir.as_deref(), Some("/path/to/here"));
+        assert_eq!(shown, "/path/to/here");
+        // In a pane the snapshot does not have: said, never run here instead.
+        let gone = Some(ItemId::new("pane:host-a:%99"));
+        let err = resolve_or_here(&items, &host, "@pane", gone, "/path/to/here")
+            .expect_err("a pane it cannot read");
+        assert!(err.to_string().contains("not in the snapshot"), "{err:#}");
+        // A name that is no row is an error with or without a pane.
+        assert!(resolve_or_here(&items, &host, "@nosuch", None, "/path/to/here").is_err());
+    }
+
+    #[test]
+    fn the_actions_log_is_appended_to_with_a_line_per_run() {
+        let dir =
+            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/tmp"))
+                .join(format!("tde-action-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (_, path) = action_log(&dir, "lazygit", "%3").expect("opened");
+        assert!(action_log(&dir, "review", "@pane").is_some());
+        let text = std::fs::read_to_string(&path).expect("written");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].ends_with(" tde run lazygit --target %3"), "{text}");
+        assert!(
+            lines[1].ends_with(" tde run review --target @pane"),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_samples_targets_resolve_to_their_rows() {
+        let a = sample("@pane").expect("the shell pane");
+        assert_eq!(a.cx.kind, Some(EntityKind::Pane));
+        assert_eq!(a.cx.dir.as_deref(), Some("/path/to/src/infra"));
+        let a = sample("%3").expect("an agent's pane");
+        assert_eq!(a.cx.kind, Some(EntityKind::Agent));
+        let a = sample("web").expect("a session by name");
+        assert_eq!(a.cx.kind, Some(EntityKind::Session));
+        assert!(a.cx.local);
+        assert!(sample("@nosuch").is_err());
+        let a = sample("pane:host-a:%10").expect("a pane by its id");
+        assert_eq!(a.cx.kind, Some(EntityKind::Agent));
+        assert_eq!(a.cx.dir.as_deref(), Some("/path/to/src/web"));
+    }
+}

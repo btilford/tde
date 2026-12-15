@@ -14,9 +14,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use tde_core::custom_actions::{Open, Prepared};
 use tde_core::{
-    Detail, EntityKind, Item, ItemId, LinkKind, MuxActions, MuxError, MuxKey, MuxKind, Switched,
-    Target,
+    Attach, Detail, EntityKind, Item, ItemId, LinkKind, MuxActions, MuxError, MuxKey, MuxKind,
+    Switched, Target,
 };
 
 use super::tmux::tmux_name;
@@ -739,6 +740,25 @@ impl MuxActions for MuxBridge {
             .unwrap_or(&id)
             .clone();
         self.mux.type_text(&to, text).map_err(error)
+    }
+
+    fn open(&mut self, action: &Prepared) -> Result<Switched, MuxError> {
+        let float = super::Float {
+            title: action.title.clone(),
+            command: action.argv.clone(),
+            cwd: action.cwd.clone(),
+            cols: None,
+        };
+        match action.open {
+            // A tmux popup opens over no other: the action takes this one's place.
+            Open::Popup if self.mux.in_popup() => Ok(Switched::Attach(Attach::in_dir(
+                &action.argv,
+                action.cwd.as_deref(),
+            ))),
+            Open::Popup => self.mux.float(&float).map(|()| Switched::Done),
+            Open::Split => self.mux.split(&float).map(|()| Switched::Done),
+        }
+        .map_err(error)
     }
 
     fn keys(&mut self) -> Vec<MuxKey> {
@@ -2372,6 +2392,112 @@ mod tests {
         assert_eq!(
             shell_line(&argv(&["a b", "it's", ""])),
             r"'a b' 'it'\''s' ''"
+        );
+    }
+
+    /// A tmux that says whether it runs in a popup, and is asked nothing else.
+    struct Popup(bool, Tmux<FixtureRunner>);
+    impl crate::Adapter for Popup {
+        fn name(&self) -> &str {
+            "tmux"
+        }
+        fn snapshot(&self) -> Result<Vec<Item>, AdapterError> {
+            Ok(Vec::new())
+        }
+    }
+    impl Mux for Popup {
+        fn kind(&self) -> MuxKind {
+            MuxKind::Tmux
+        }
+        fn current(&self) -> Result<Option<ItemId>, AdapterError> {
+            Ok(None)
+        }
+        fn switch(&self, t: &ItemId) -> Result<Switched, AdapterError> {
+            self.1.switch(t)
+        }
+        fn create(&self, n: &NewSession) -> Result<ItemId, AdapterError> {
+            self.1.create(n)
+        }
+        fn rename(&self, s: &ItemId, n: &str) -> Result<ItemId, AdapterError> {
+            self.1.rename(s, n)
+        }
+        fn kill(&self, s: &ItemId) -> Result<(), AdapterError> {
+            self.1.kill(s)
+        }
+        fn send(&self, t: &ItemId, x: &str) -> Result<(), AdapterError> {
+            self.1.send(t, x)
+        }
+        fn float(&self, f: &super::super::Float) -> Result<(), AdapterError> {
+            self.1.float(f)
+        }
+        fn split(&self, f: &super::super::Float) -> Result<(), AdapterError> {
+            self.1.split(f)
+        }
+        fn in_popup(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn an_action_opens_as_a_popup_or_a_split_and_in_a_tmux_popup_takes_its_place() {
+        use tde_core::custom_actions::{Open, Prepared};
+        let mut p = Prepared {
+            name: "lg".to_owned(),
+            title: "tde · lg".to_owned(),
+            line: "lazygit -p '/path/to/a'".to_owned(),
+            argv: ["sh", "-c", "lazygit -p '/path/to/a'"]
+                .map(str::to_owned)
+                .into(),
+            cwd: Some("/path/to/a".to_owned()),
+            open: Open::Popup,
+        };
+        let env = Env {
+            tmux_pane: Some("%9".to_owned()),
+            ..Env::default()
+        };
+        let r = FixtureRunner::new()
+            .with(
+                "tmux display-popup -E -t %9 -w 80% -h 70% -T tde · lg -d /path/to/a \
+                 sh -c lazygit -p '/path/to/a'",
+                ok(),
+            )
+            .with(
+                "tmux display-message -p -t %9 #{client_width}",
+                CommandOutput::ok("120\n"),
+            )
+            .with(
+                "tmux split-window -h -t %9 -c /path/to/a sh -c lazygit -p '/path/to/a'",
+                ok(),
+            );
+        let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, env);
+        let mut b = MuxBridge::new(Box::new(Popup(false, tmux)), &[], "/path/to/here");
+        assert_eq!(b.open(&p).expect("popup"), Switched::Done);
+        p.open = Open::Split;
+        assert_eq!(b.open(&p).expect("split"), Switched::Done);
+        // In a tmux popup, a popup action runs in this terminal once it closes.
+        p.open = Open::Popup;
+        let tmux = Tmux::new(
+            FixtureRunner::new(),
+            HostId::new("host-a"),
+            Profile::Personal,
+            Env::default(),
+        );
+        let mut b = MuxBridge::new(Box::new(Popup(true, tmux)), &[], "/path/to/here");
+        let Switched::Attach(a) = b.open(&p).expect("here") else {
+            panic!("runs here");
+        };
+        assert_eq!(
+            a.argv,
+            [
+                "sh",
+                "-c",
+                "cd -- \"$1\" || exit; shift; exec \"$@\"",
+                "sh",
+                "/path/to/a",
+                "sh",
+                "-c",
+                "lazygit -p '/path/to/a'"
+            ]
         );
     }
 

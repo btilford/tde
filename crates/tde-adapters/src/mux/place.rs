@@ -97,6 +97,65 @@ pub fn tmux_popup(f: &Float, pane: Option<&str>) -> Vec<String> {
     a
 }
 
+/// The arguments of `tmux split-window` for `f`: beside `pane` (the pane tde runs
+/// in, when known), on its right, focused, closing with its command.
+pub fn tmux_split(f: &Float, pane: Option<&str>) -> Vec<String> {
+    let mut a: Vec<String> = ["split-window", "-h"].map(str::to_owned).into();
+    if let Some(p) = pane {
+        a.extend(["-t".to_owned(), p.to_owned()]);
+    }
+    if let Some(c) = &f.cwd {
+        // tmux expands formats in the directory.
+        a.extend(["-c".to_owned(), tmux_literal(c)]);
+    }
+    a.extend(tmux_argv(&f.command));
+    a
+}
+
+/// The arguments of `zellij action new-pane` for `f` as a tiled pane to the right.
+pub fn zellij_split(f: &Float) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "action",
+        "new-pane",
+        "--direction",
+        "right",
+        "--close-on-exit",
+        "--name",
+    ]
+    .map(str::to_owned)
+    .into();
+    a.push(f.title.clone());
+    if let Some(c) = &f.cwd {
+        a.extend(["--cwd".to_owned(), c.clone()]);
+    }
+    a.push("--".to_owned());
+    a.extend(f.command.iter().cloned());
+    a
+}
+
+/// The arguments of Rex's `session.new_split` for `f`, as JSON: a terminal block
+/// that runs the command, after `anchor` (the focused block), half its width.
+pub fn rex_split(f: &Float, session: &str, anchor: &str) -> String {
+    let mut options = json!({ "command": f.command });
+    if let Some(c) = &f.cwd {
+        options["cwd"] = json!(c);
+    }
+    json!({
+        "session_id": session,
+        "anchor_id": anchor,
+        "direction": "horizontal",
+        "side": "after",
+        "ratio": 0.5,
+        "focus": true,
+        "layout": { "block": {
+            "flavor": "com.superlogical.terminal.shell",
+            "label": f.title,
+            "options": options,
+        }},
+    })
+    .to_string()
+}
+
 /// The arguments of `zellij action new-pane` for `f`.
 pub fn zellij_pane(f: &Float) -> Vec<String> {
     let s = Size::for_cols(f.cols);
@@ -231,6 +290,42 @@ mod tests {
         assert_eq!(Size::for_cols(Some(59)), Size { w: 100, h: 100 });
         let s = Size::for_cols(Some(120));
         assert_eq!((s.x(), s.y()), (10, 15));
+    }
+
+    #[test]
+    fn splits_pass_the_command_as_arguments_and_the_directory_literally() {
+        let mut f = float(Some(120));
+        f.command = ["sh", "-c", "tuicr '$(x); #{pane_id}'"]
+            .map(str::to_owned)
+            .into();
+        f.cwd = Some("/p/a#{b}".to_owned());
+        let t = tmux_split(&f, Some("%3"));
+        assert_eq!(
+            t,
+            [
+                "split-window",
+                "-h",
+                "-t",
+                "%3",
+                "-c",
+                "/p/a##{b}",
+                "sh",
+                "-c",
+                "tuicr '$(x); #{pane_id}'"
+            ]
+        );
+        let z = zellij_split(&f);
+        let at = z.iter().position(|w| w == "--").expect("--");
+        assert_eq!(z[at + 1..], f.command[..]);
+        assert!(z.windows(2).any(|w| w == ["--cwd", "/p/a#{b}"]), "{z:?}");
+        assert!(!z.contains(&"--floating".to_owned()));
+        let r: serde_json::Value =
+            serde_json::from_str(&rex_split(&f, "session:1", "block:2")).expect("json");
+        assert_eq!(r["anchor_id"], "block:2");
+        assert_eq!(
+            r["layout"]["block"]["options"]["command"],
+            serde_json::json!(f.command)
+        );
     }
 
     #[test]
