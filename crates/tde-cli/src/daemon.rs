@@ -2183,9 +2183,10 @@ mod unix {
             std::thread::sleep(PANES_EVERY * 2 + Duration::from_millis(200));
             assert!(e.reads() > down, "polled while down");
             assert_eq!(e.record().every_ms, 1000);
+            // Changed while reads fail: the first read that works must find it.
+            e.sessions.store(4, AtomicOrdering::SeqCst);
             *lock(&e.fail) = false;
             e.until("up again", |r| r.events.is_some() && r.down.is_none());
-            e.sessions.store(4, AtomicOrdering::SeqCst);
             let start = Instant::now();
             while e.sessions_held() != 4 {
                 // Nothing announced the change: only a full read on reconnecting,
