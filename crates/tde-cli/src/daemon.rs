@@ -85,10 +85,6 @@ mod unix {
     use super::{DaemonArgs, DaemonCommand};
     use crate::panes;
 
-    /// The lock of the one writer of the agents' Rex events: the daemon, or a `tde
-    /// hook rex events` pipe. In the state dir.
-    pub(crate) const REX_EVENTS_LOCK: &str = "rex-events.lock";
-
     /// How long `--ensure` waits for a new daemon to answer.
     const START_WAIT: Duration = Duration::from_secs(5);
 
@@ -111,6 +107,7 @@ mod unix {
     /// The first wait before an event source is connected again; it doubles up to
     /// [`RECONNECT_MAX`] while connecting fails.
     const RECONNECT_MIN: Duration = Duration::from_secs(1);
+    /// The longest wait before an event source is connected again.
     const RECONNECT_MAX: Duration = Duration::from_secs(30);
 
     /// A multiplexer nobody asked about for this long, and nobody follows, is no
@@ -139,6 +136,8 @@ mod unix {
             );
             return Ok(ExitCode::SUCCESS);
         }
+        // It serves every client, and switches none.
+        tde_adapters::mux::serve_no_client();
         if args.detached {
             // A new session: no controlling terminal, out of the caller's job control.
             nix::unistd::setsid().context("setsid")?;
@@ -412,6 +411,8 @@ mod unix {
         wake: Arc<Wake>,
     }
 
+    /// How a poller's event source is started ([`connect_source`]); a test's
+    /// stand-in. Shared by every poller's follow thread.
     type ConnectFn = Arc<ConnectFnInner>;
 
     /// The watcher's bell: an event source rings it, the watcher waits on it.
@@ -450,11 +451,19 @@ mod unix {
         Up(String),
     }
 
+    /// A poller's event source as the poller sees it: up or down, what came that is
+    /// not read yet, and what the safety re-reads found.
     #[derive(Debug, Default)]
     struct Link {
         state: LinkState,
         /// The first event not read yet: the next read must start after it.
         dirty: Option<Instant>,
+        /// The last event not read yet: the read waits until none came for
+        /// [`DEBOUNCE`].
+        last: Option<Instant>,
+        /// The read an event asked for failed: read on the poller's own clock (its
+        /// back-off) until one succeeds, rather than wait for the safety re-read.
+        retry: bool,
         /// Safety re-reads that found a change no event announced.
         missed: u64,
     }
@@ -527,10 +536,7 @@ mod unix {
             muxes.connect = Some(Arc::new(move |kind, server, sink| {
                 // The agents' events come on the stream of the Rex server the hooks'
                 // `rex events` pipe would read: this daemon's own.
-                let tap = (kind == MuxKind::Rex && server == own_rex.as_deref()).then(|| {
-                    let tap = Arc::clone(&tap);
-                    Box::new(move |line: &str| tap.line(line)) as rex_control::Tap
-                });
+                let tap = (kind == MuxKind::Rex && server == own_rex.as_deref()).then(|| tap.tap());
                 connect_source(kind, server, cache.as_deref(), sink, tap)
             }));
             muxes.reread = reread;
@@ -659,17 +665,38 @@ mod unix {
                 self.refresh(w);
                 return;
             }
-            if let Some(t) = dirty {
-                std::thread::sleep(DEBOUNCE.saturating_sub(t.elapsed()));
-                lock(&w.link).dirty = None;
-                self.read(w, Some(t));
+            if let Some(first) = dirty {
+                // A burst (a split is several events) is one read: wait until no
+                // event came for the debounce.
+                loop {
+                    let last = lock(&w.link).last.unwrap_or(first);
+                    let Some(left) = DEBOUNCE.checked_sub(last.elapsed()) else {
+                        break;
+                    };
+                    std::thread::sleep(left);
+                }
+                {
+                    let mut link = lock(&w.link);
+                    link.dirty = None;
+                    link.last = None;
+                }
+                if self.read(w, Some(first)).failed {
+                    lock(&w.link).retry = true;
+                }
+                return;
+            }
+            if lock(&w.link).retry {
+                let o = self.read(w, None);
+                if o.fresh && !o.failed {
+                    lock(&w.link).retry = false;
+                }
                 return;
             }
             let due = lock(&w.view)
                 .stored
                 .is_none_or(|t| t.elapsed() >= self.reread);
-            if due && self.read(w, Some(Instant::now())) {
-                // The tree changed and no event said so.
+            if due && self.read(w, Some(Instant::now())).moved {
+                // The tree changed in a way an event announces, and none did.
                 lock(&w.link).missed += 1;
             }
         }
@@ -677,13 +704,13 @@ mod unix {
         /// Read `w` if its last read is due, keep what it gave, and announce `panes`
         /// if that differs from before.
         fn refresh(&self, w: &Watched) {
-            self.read(w, None);
+            let _ = self.read(w, None);
         }
 
         /// Read `w`: with `since`, unless a read started after it; else if its last
         /// read is older than its time to live. Keep what it gave, and announce
-        /// `panes` if that differs from before; whether it did.
-        fn read(&self, w: &Watched, since: Option<Instant>) -> bool {
+        /// `panes` if that differs from before.
+        fn read(&self, w: &Watched, since: Option<Instant>) -> ReadOutcome {
             // Held until the view is stored: a caller due for a read that waits here
             // finds this read's view once it gets in.
             let _refreshing = lock(&w.refreshing);
@@ -694,7 +721,7 @@ mod unix {
                 None => w.poller.get(read),
             };
             if !polled.fresh {
-                return false;
+                return ReadOutcome::default();
             }
             let last = lock(&w.view).clone();
             let mut view = View {
@@ -745,12 +772,17 @@ mod unix {
             }
             let changed = (&last.sessions, &last.warnings, &last.error)
                 != (&view.sessions, &view.warnings, &view.error);
+            let outcome = ReadOutcome {
+                fresh: true,
+                moved: view.error.is_none() && evented(&last.sessions) != evented(&view.sessions),
+                failed: view.error.is_some(),
+            };
             view.stored = Some(Instant::now());
             *lock(&w.view) = view;
             if changed {
                 self.hub.notify(Topic::Panes);
             }
-            changed
+            outcome
         }
 
         /// Put the agents in the panes of every view again, with no read of a
@@ -971,6 +1003,32 @@ mod unix {
         Some(server.to_owned())
     }
 
+    /// What one read of a poller found.
+    #[derive(Debug, Clone, Copy, Default)]
+    struct ReadOutcome {
+        /// A read ran: not the last answer served again.
+        fresh: bool,
+        /// It differs in what the event sources announce ([`evented`]).
+        moved: bool,
+        /// The read failed, or timed out in part: the tree before stands.
+        failed: bool,
+    }
+
+    /// `sessions` without what no event announces: a session's last activity (any
+    /// output moves it, and the control client takes no output) and the agents
+    /// (folded from the event log, not the multiplexer). What is left changing with
+    /// no event is a missed event.
+    fn evented(sessions: &[MuxSession]) -> Vec<MuxSession> {
+        let mut out = sessions.to_vec();
+        for s in &mut out {
+            s.changed_at = None;
+            for p in s.windows.iter_mut().flat_map(|w| w.panes.iter_mut()) {
+                p.agent = None;
+            }
+        }
+        out
+    }
+
     /// The event source of `kind` on `server`, started: tmux's control client
     /// ([`Control`]), Rex's control API or `rex events` ([`rex_control`], its events
     /// also to `tap`). `None`: the multiplexer has none (zellij), and is polled.
@@ -994,36 +1052,47 @@ mod unix {
         }
     }
 
-    /// Where the daemon writes the agents' events from its Rex stream, as `tde hook
-    /// rex events` does from a `rex events` pipe: one writer at a time, by the lock
-    /// [`REX_EVENTS_LOCK`]. A hook pipe that holds it keeps writing and the daemon
-    /// does not; the daemon takes it as soon as it is free, and a hook pipe started
-    /// then exits.
+    /// Where the daemon writes the agents' events from its own Rex server's stream,
+    /// as `tde hook rex events` does from a `rex events` pipe, while it is the one
+    /// writer ([`tde_store::rex::OneWriter`]).
     pub(crate) struct AgentTap {
         log: EventLog,
-        lock: PathBuf,
-        held: Mutex<Option<std::fs::File>>,
+        writer: Mutex<tde_store::rex::OneWriter>,
     }
 
     impl AgentTap {
         fn new(log: EventLog, state: &Path) -> Self {
             Self {
                 log,
-                lock: state.join(REX_EVENTS_LOCK),
-                held: Mutex::new(None),
+                writer: Mutex::new(tde_store::rex::OneWriter::new(state)),
             }
         }
 
+        /// Write the event in `line`, if it is one and this is the writer.
         fn line(&self, line: &str) {
-            let mut held = lock(&self.held);
-            if held.is_none() {
-                *held = tde_core::lock::take_at(&self.lock, Duration::ZERO).ok();
-            }
-            if held.is_some()
-                && let Some(e) = tde_store::rex::parse_line(line, crate::unix_now())
+            if let Some(e) = tde_store::rex::parse_line(line, crate::unix_now())
+                && lock(&self.writer).may_write()
             {
                 let _ = self.log.append(&e);
             }
+        }
+
+        /// A tap of this for one Rex event source: when the source ends (its tap is
+        /// dropped with it), the daemon stops being the writer, so a hook pipe
+        /// writes instead.
+        fn tap(self: &Arc<Self>) -> rex_control::Tap {
+            /// Lets go of the writer's lock when the source's tap is dropped.
+            struct Release(Arc<AgentTap>);
+            impl Drop for Release {
+                fn drop(&mut self) {
+                    lock(&self.0.writer).release();
+                }
+            }
+            // Claimed as the stream starts: a hook pipe that starts later reads on
+            // without writing.
+            let _ = lock(&self.writer).may_write();
+            let held = Release(Arc::clone(self));
+            Box::new(move |line: &str| held.0.line(line))
         }
     }
 
@@ -1035,7 +1104,9 @@ mod unix {
             if let Some(w) = weak.upgrade() {
                 let mut link = lock(&w.link);
                 if matches!(state, LinkState::Up(_)) {
-                    link.dirty.get_or_insert_with(Instant::now);
+                    let now = Instant::now();
+                    link.dirty.get_or_insert(now);
+                    link.last = Some(now);
                 }
                 link.state = state;
             }
@@ -1059,7 +1130,11 @@ mod unix {
                                 let Some(w) = weak.upgrade() else {
                                     return;
                                 };
-                                lock(&w.link).dirty.get_or_insert_with(Instant::now);
+                                let now = Instant::now();
+                                let mut link = lock(&w.link);
+                                link.dirty.get_or_insert(now);
+                                link.last = Some(now);
+                                drop(link);
                                 wake.ring();
                             }
                             Ok(Note::Gone(why)) => break why,
@@ -1088,6 +1163,8 @@ mod unix {
         }
     }
 
+    /// [`ConnectFn`]'s function: the source of a multiplexer kind on a server
+    /// (`None`: the daemon's own), sending to the sink; `None` when it has none.
     type ConnectFnInner = dyn Fn(MuxKind, Option<&str>, Sink) -> Option<Result<Box<dyn Source>, String>>
         + Send
         + Sync;

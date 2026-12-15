@@ -50,8 +50,8 @@ resvg = { version = "=0.50.0", default-features = false }
 unicode-normalization = "=0.1.26"
 unicode-width = "=0.2.3"
 nix = { version = "=0.31.4", default-features = false, features = ["fs", "hostname", "process", "signal", "socket", "term", "user"] }
-# The daemon's watch on the event log: inotify, FSEvents (default feature), or
-# ReadDirectoryChangesW, so the watch is the same on Linux, macOS and Windows.
+# The daemon's watch on the event log: inotify on Linux, FSEvents (the default
+# feature) on macOS; ReadDirectoryChangesW once the daemon runs on Windows.
 notify = "=9.0.0"
 # Test only: validates the IPC golden fixtures against the committed schemas
 # (tde-proto). No network or file resolving: the schemas are self-contained.

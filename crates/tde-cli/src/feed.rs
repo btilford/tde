@@ -50,15 +50,15 @@ mod unix {
         static STARTED: OnceLock<()> = OnceLock::new();
         STARTED.get_or_init(|| {
             let config_path = config_path.to_owned();
-            let _ = (autostart(|k| std::env::var(k).ok())).then(|| {
-                std::thread::Builder::new()
+            if autostart(|k| std::env::var(k).ok()) {
+                let _ = std::thread::Builder::new()
                     .name("tde-ensure".to_owned())
                     .spawn(move || {
                         // A surface owns the terminal: a daemon that cannot start says why
                         // in its log, and the surface reads for itself meanwhile.
                         let _ = crate::daemon::ensure(&config_path, "tde surface");
-                    })
-            });
+                    });
+            }
             let Ok(state) = tde_store::state_dir() else {
                 return;
             };

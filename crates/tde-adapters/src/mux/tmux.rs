@@ -102,6 +102,18 @@ impl<R: Runner> Tmux<R> {
         self
     }
 
+    /// Where this process is in tmux, as `display-message` arguments: its pane
+    /// (`-t %3`), else the client it acts for (`-c /dev/pts/3`: a popup's surface,
+    /// which has no pane). `None` outside tmux, or with neither.
+    fn here(&self) -> Option<[&str; 2]> {
+        self.env.tmux.as_ref()?;
+        match (&self.env.tmux_pane, &self.env.tmux_client) {
+            (Some(p), _) => Some(["-t", p]),
+            (None, Some(c)) => Some(["-c", c]),
+            (None, None) => None,
+        }
+    }
+
     /// Whether this tmux takes `-e` on `new-session` and `new-window` (3.2+), from
     /// `tmux -V`, asked once. An older one fails the whole command on it, so a
     /// spawn there carries no `TDE_SPAWN_PARENT` and lineage falls back to what
@@ -419,18 +431,31 @@ impl<R: Runner> Mux for Tmux<R> {
     }
 
     fn current(&self) -> Result<Option<ItemId>, AdapterError> {
-        let (Some(_), Some(pane)) = (&self.env.tmux, &self.env.tmux_pane) else {
+        let Some(at) = self.here() else {
             return Ok(None);
         };
-        let out = self.tmux(&["display-message", "-p", "-t", pane, "#{session_name}"])?;
+        let mut args = vec!["display-message", "-p"];
+        args.extend(at);
+        args.push("#{session_name}");
+        let out = self.tmux(&args)?;
         let name = out.trim_end_matches(['\r', '\n']);
         Ok((!name.is_empty()).then(|| self.ids.id(EntityKind::Session, name)))
     }
 
     fn focused(&self) -> Result<Option<ItemId>, AdapterError> {
-        let (Some(_), Some(pane)) = (&self.env.tmux, &self.env.tmux_pane) else {
+        let Some(at) = self.here() else {
             return Ok(None);
         };
+        if self.env.tmux_pane.is_none() {
+            // A popup's surface: the pane its client shows.
+            let mut args = vec!["display-message", "-p"];
+            args.extend(at);
+            args.push("#{pane_id}");
+            let out = self.tmux(&args)?;
+            let id = out.trim_end_matches(['\r', '\n']);
+            return Ok((!id.is_empty()).then(|| self.ids.id(EntityKind::Pane, id)));
+        }
+        let pane = self.env.tmux_pane.as_deref().unwrap_or_default();
         // One read of the session's panes: the one active in the active window.
         let out = self.tmux(&["list-panes", "-s", "-t", pane, "-F", FOCUS])?;
         Ok(lines(&out)
@@ -794,7 +819,6 @@ fn is_session_id(key: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// tmux's target for a session key: the `$N` id as it is, a name matched exactly.
 /// The tmux client a surface started without `--client` acts for, from `env`
 /// (`$TMUX`): the client tmux names as current where it runs (a popup's own
 /// client), unless that is a control client (tde's own, `_tde`: never a user's
@@ -831,6 +855,7 @@ pub fn own_client(runner: &impl Runner, env: &Env) -> Option<String> {
         .map(|(_, name)| name)
 }
 
+/// tmux's target for a session key: the `$N` id as it is, a name matched exactly.
 fn session_target(key: &str) -> String {
     if is_session_id(key) {
         key.to_owned()
@@ -1327,6 +1352,39 @@ mod tests {
                 .snapshot()
                 .expect("empty")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_popup_surface_reads_where_its_client_is() {
+        let env = Env {
+            tmux: Some("/tmp/tmux-0/default,1,0".to_owned()),
+            tmux_client: Some("/dev/pts/3".to_owned()),
+            ..Env::default()
+        };
+        let r = FixtureRunner::new()
+            .with(
+                &key(&[
+                    "display-message",
+                    "-p",
+                    "-c",
+                    "/dev/pts/3",
+                    "#{session_name}",
+                ]),
+                CommandOutput::ok("api\n"),
+            )
+            .with(
+                &key(&["display-message", "-p", "-c", "/dev/pts/3", "#{pane_id}"]),
+                CommandOutput::ok("%7\n"),
+            );
+        let t = tmux(r, env);
+        assert_eq!(
+            t.current().expect("current"),
+            Some(ItemId::new("session:host-a:tmux/api"))
+        );
+        assert_eq!(
+            t.focused().expect("focused"),
+            Some(ItemId::new("pane:host-a:tmux/%7"))
         );
     }
 

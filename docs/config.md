@@ -720,8 +720,10 @@ or the nav moves that client, not whichever one tmux would pick. The binds `tde 
 export tmux` prints pass it: the portal and dashboard popups run through `run-shell -C`,
 which puts `#{client_name}` into their command as `--client` (tmux expands no format in
 a popup's own command), and the nav's binds pass `--client '#{client_name}'`. In Rex,
-pass `ctx.client_id` from your action: `tde portal --float --client ` ..
-`ctx.client_id`. A surface started without `--client` in a popup or `run-shell` acts for
+pass `ctx.client_id` from each action that runs a tde surface (`tde_portal`,
+`tde_dash`, `tde_nav`, `tde_context`): `tde portal --float --client ` .. `ctx.client_id`.
+In a popup, a surface takes focus from its client too: which session it is on, and
+the pane it shows. A surface started without `--client` in a popup or `run-shell` acts for
 the client tmux names there, or the most recently active one of its own session; never
 for tde's control client.
 

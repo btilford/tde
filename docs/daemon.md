@@ -263,12 +263,15 @@ re-reads.
 - **The safety re-read.** Every `daemon.reread` seconds (default 60, at least 5; see
   [config.md](config.md#daemon)) the daemon reads a followed server even with no event.
   A re-read that finds a change no event announced counts it as **missed** in
-  `tde daemon status`: a number that grows means events are being lost.
+  `tde daemon status`: a number that grows means events are being lost. What no event
+  carries is left out of that count: a session's last activity (any output moves it)
+  and the agents (from the event log). Those show at the next event or re-read.
 - **When events stop.** A control client that drops, a Rex connection that closes or
   skips an event, or a server too old for events falls back to polling about once a
   second, as before events, with a warning in `tde daemon status` (`polled every 1s
   (warning: events down: ...)`). The daemon connects again after 1 second, doubling to
-  30, and reads the whole tree when it is back.
+  30, and reads the whole tree when it is back. A read an event asked for that fails
+  is tried again on the poller's own clock (with its back-off) until one succeeds.
 - **Changes.** `changed: panes` carries no server: any poller whose read gives a
   different tree announces it, and every surface following the feed re-reads its own.
   An agent's status change in the event log re-folds the agents into every tree too.
@@ -314,6 +317,12 @@ the client attaches to a session of tde's own, `_tde`, which it creates detached
   resizes a window, never takes focus, receives no pane output, and is not `read-only`.
   It sits only in `_tde`, so it never counts as a client of your sessions: a session of
   yours with `destroy-unattached` still goes when its last real client leaves.
+- **Never where you land.** With `detach-on-destroy off` (or `next`, `previous`) tmux
+  moves a client whose session ends to another session, and `prefix (` and `)` cycle
+  through every session: either can bring your client to `_tde`. The control client
+  sees it arrive and sends it on to the next session at once. `_tde` sorts before
+  lowercase names, so `prefix (` from your first session comes back to it instead of
+  wrapping to the last.
 - **Goes when you do.** `_tde` has `destroy-unattached on`, so it ends with the control
   client, and the daemon ends it when `_tde` is the only session left: tde never keeps a
   tmux server running on its own. A daemon that finds no server running starts none; it
@@ -342,9 +351,11 @@ control client.
   that block, so the read the event triggers asks Rex.
 - **Agents' status rides the same stream.** The daemon writes the agents' program status
   (OSC 7501) from its own Rex server's events to the event log, as `tde hook rex events`
-  does from a `rex events` pipe. One of them writes at a time, by a lock in the state
-  directory: while the daemon holds it, a `tde hook rex events` started from your Rex
-  config says it is not needed and exits 0.
+  does from a `rex events` pipe. Both keep reading; one of them writes, by a lock in the
+  state directory (`rex-events.lock`). The daemon takes it as its stream starts, if it
+  is free, and lets go when the stream ends (Rex stopped, or no surface asked for Rex
+  for 30 seconds); a hook pipe that is running then takes over at its next event. No
+  event is written twice.
 
 To see the cache:
 

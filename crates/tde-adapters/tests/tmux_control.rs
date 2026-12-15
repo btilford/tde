@@ -389,3 +389,34 @@ fn a_server_with_only_tdes_session_is_let_go() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// A user whose session ends with `detach-on-destroy off` is moved to another
+/// session by tmux: never into `_tde`, which sends it on.
+#[test]
+fn a_user_client_never_lands_in_tdes_session() {
+    let Some(mut server) = Server::start() else {
+        return;
+    };
+    server.ok(&["new-session", "-d", "-s", "work"]);
+    let user = server.attach("user");
+    let (tx, _rx) = channel();
+    let _control = Control::connect(&server.socket, tx).expect("connect");
+    std::thread::sleep(Duration::from_millis(300));
+    server.ok(&["set-option", "-g", "detach-on-destroy", "off"]);
+    server.ok(&["kill-session", "-t", "=user"]);
+    let session_of = |s: &Server| {
+        s.ok(&["display-message", "-c", &user, "-p", "#{client_session}"])
+            .trim()
+            .to_owned()
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while session_of(&server) != "work" {
+        assert!(
+            Instant::now() < deadline,
+            "the client is in {}",
+            session_of(&server)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(server.has_session(CONTROL_SESSION));
+}

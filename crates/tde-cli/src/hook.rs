@@ -172,26 +172,16 @@ fn snapshot_wanted(env: Option<&OsStr>, config: Option<&Path>) -> bool {
     Config::load_from(&path).is_ok_and(|c| c.worktree.snapshot_dir(&path).is_some())
 }
 
-/// The lock of the one writer of the agents' Rex events, in the state dir: the
-/// daemon's (`daemon.rs`), which reads Rex's events itself.
-const REX_EVENTS_LOCK: &str = "rex-events.lock";
-
+/// Write the agents' events from a `rex events --json` pipe, while this pipe is
+/// the one writer ([`rex::OneWriter`]): a daemon that follows Rex writes them from
+/// its own stream, and this pipe takes over whenever the daemon lets go.
 fn rex_stream(log: &EventLog, state: &Path) -> anyhow::Result<()> {
-    // One stream: a daemon that follows Rex writes these events itself.
-    let _held =
-        match tde_core::lock::take_at(&state.join(REX_EVENTS_LOCK), std::time::Duration::ZERO) {
-            Ok(f) => f,
-            Err(tde_core::lock::LockError::Busy) => {
-                eprintln!(
-                    "tde hook rex events: the tde daemon follows Rex's events and records them; \
-                 this stream is not needed"
-                );
-                return Ok(());
-            }
-            Err(tde_core::lock::LockError::Io(e)) => return Err(e.into()),
-        };
+    let mut writer = rex::OneWriter::new(state);
     for line in io::stdin().lock().lines() {
-        if let Some(e) = rex::parse_line(&line?, unix_now()) {
+        let line = line?;
+        if let Some(e) = rex::parse_line(&line, unix_now())
+            && writer.may_write()
+        {
             log.append(&e)?;
         }
     }

@@ -67,6 +67,16 @@ pub struct Env {
 /// ([`capture_client`]).
 static CLIENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// Set by [`serve_no_client`]: this process acts for no client.
+static NO_CLIENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Make this process act for no tmux or Rex client, whatever its environment: the
+/// daemon's. Started from a popup it inherits `$TMUX` without `$TMUX_PANE`, and
+/// would otherwise take that popup's client for its own for as long as it runs.
+pub fn serve_no_client() {
+    NO_CLIENT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Capture the client a surface was started for (its key bind's `--client`: tmux
 /// `#{client_name}`, Rex `ctx.client_id`), once per process: every
 /// [`Env::from_process`] after it acts for that client, so a switch from the
@@ -88,7 +98,9 @@ impl Env {
         static OWN_CLIENT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         let mut env = Self::from_lookup(|k| std::env::var(k).ok());
         env.rex_cache = rex_poll::default_dir();
-        if let Some(c) = CLIENT.get() {
+        if NO_CLIENT.load(std::sync::atomic::Ordering::Relaxed) {
+            env.tmux_client = None;
+        } else if let Some(c) = CLIENT.get() {
             if env.tmux.is_some() {
                 env.tmux_client = Some(c.clone());
             } else if env.rex_client.is_none() {

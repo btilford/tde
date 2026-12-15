@@ -21,6 +21,11 @@
 //!   no pane output. Never `read-only`: on tmux 3.7 and later a read-only client
 //!   makes `send-keys` from the command line fail.
 //! - **No focus.** It runs no command that selects a window or pane.
+//! - **Never where you land.** With `detach-on-destroy off` (or `next`, `previous`)
+//!   tmux moves a client whose session ends to another session, and `prefix (` and
+//!   `)` cycle through every session: either can bring a user's client to `_tde`. A
+//!   client that is not a control client and lands there is sent on to the next
+//!   session at once ([`Line::Landed`]).
 //!
 //! tmux before [`MIN_VERSION`] (3.2: subscriptions, `attach -f`) has no source;
 //! the daemon polls it as before.
@@ -88,6 +93,8 @@ pub enum Line {
     Changed(String),
     /// The client is leaving (`%exit`, with tmux's reason).
     Exit(String),
+    /// Another client came to `_tde` (`%client-session-changed`): by name.
+    Landed(String),
     /// Anything else: a command's reply, output, or a notification of no interest.
     Other,
 }
@@ -122,10 +129,44 @@ pub fn classify(line: &str) -> Line {
                 .to_owned(),
         );
     }
+    if name == "%client-session-changed"
+        && let Some(rest) = line.strip_prefix("%client-session-changed ")
+        && let Some((client, session)) = rest
+            .rsplit_once(' ')
+            .and_then(|(head, session)| Some((head.rsplit_once(' ')?.0, session)))
+        && session == CONTROL_SESSION
+    {
+        return Line::Landed(client.to_owned());
+    }
     if TREE_NOTES.contains(&name) {
         return Line::Changed(name.to_owned());
     }
     Line::Other
+}
+
+/// Send `client`, which came to `_tde`, on to the next session, unless it is a
+/// control client (tde's own, or another tde's). Run beside the reader: it asks tmux.
+fn send_away(socket: &str, client: &str) {
+    let tmux = |args: &[&str]| {
+        Command::new("tmux")
+            .arg("-S")
+            .arg(socket)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+    };
+    let control = tmux(&[
+        "display-message",
+        "-c",
+        client,
+        "-p",
+        "#{client_control_mode}",
+    ]);
+    if control.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "0")
+    {
+        let _ = tmux(&["switch-client", "-c", client, "-n"]);
+    }
 }
 
 /// A running control client. Dropping it ends the client, and tmux destroys `_tde`.
@@ -290,6 +331,7 @@ impl Control {
     }
 }
 
+/// Write one command line to the control client's input, unless it is closed.
 fn send(stdin: &Mutex<Option<ChildStdin>>, line: &str) -> Result<(), String> {
     let mut stdin = stdin.lock().unwrap_or_else(PoisonError::into_inner);
     let s = stdin.as_mut().ok_or("tmux -C: closed")?;
@@ -318,6 +360,9 @@ fn read_lines(
     let mut reader = BufReader::new(stdout);
     let mut buf = Vec::new();
     let mut in_reply = false;
+    // Whether the server was looked at once this client was attached: a session
+    // closed while it attached sent it no `%sessions-changed`.
+    let mut looked = false;
     let why = loop {
         buf.clear();
         match reader.read_until(b'\n', &mut buf) {
@@ -335,6 +380,13 @@ fn read_lines(
         }
         if in_reply {
             in_reply = !(line.starts_with("%end ") || line.starts_with("%error "));
+            if !in_reply && !looked {
+                // The first reply is the attach's: from here every change is told.
+                looked = true;
+                if only_control_left(socket) == Some(true) {
+                    let _ = send(stdin, &format!("kill-session -t {}", exact()));
+                }
+            }
             continue;
         }
         match classify(line) {
@@ -352,6 +404,12 @@ fn read_lines(
                     let _ = send(stdin, &format!("kill-session -t {}", exact()));
                 }
                 let _ = sink.send(Note::Changed(name));
+            }
+            Line::Landed(client) => {
+                let socket = socket.to_owned();
+                let _ = std::thread::Builder::new()
+                    .name("tmux-send-away".to_owned())
+                    .spawn(move || send_away(&socket, &client));
             }
             Line::Other => {}
         }
@@ -406,6 +464,10 @@ mod tests {
         assert_eq!(
             classify("%client-session-changed /dev/pts/3 $1 work"),
             Line::Changed("%client-session-changed".into())
+        );
+        assert_eq!(
+            classify("%client-session-changed /dev/pts/3 $2 _tde"),
+            Line::Landed("/dev/pts/3".to_owned())
         );
         assert_eq!(classify("%output %1 hi"), Line::Other);
         assert_eq!(classify("%client-detached /dev/pts/3"), Line::Other);

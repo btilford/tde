@@ -111,6 +111,23 @@ struct Handler {
 }
 
 impl Handler {
+    /// The handler of `server`'s events (`None`: this machine's own server), with
+    /// the shared Rex cache in `cache`.
+    fn new(
+        server: Option<&str>,
+        cache: Option<&std::path::Path>,
+        sink: Sink,
+        tap: Option<Tap>,
+    ) -> Self {
+        let poll = RexPoller::new(cache.map(|d| RexCache::new(d, None)));
+        let poll = match server {
+            Some(s) => poll.for_server(s),
+            None => poll,
+        };
+        Self { sink, tap, poll }
+    }
+
+    /// Pass on one event: to the tap, and as a change when it is one.
     fn handle(&self, event: &Value, line: &str) {
         if let Some(tap) = &self.tap {
             tap(line);
@@ -128,6 +145,7 @@ impl Handler {
         }
     }
 
+    /// The source ended, and why.
     fn gone(&self, why: String) {
         let _ = self.sink.send(Note::Gone(why));
     }
@@ -140,6 +158,7 @@ pub struct Events {
     stop: Stop,
 }
 
+/// How a running source is ended.
 enum Stop {
     #[cfg(unix)]
     Socket(std::os::unix::net::UnixStream),
@@ -195,12 +214,7 @@ pub fn connect(
     sink: Sink,
     tap: Option<Tap>,
 ) -> Result<Events, String> {
-    let poll = RexPoller::new(cache.map(|d| RexCache::new(d, None)));
-    let poll = match server {
-        Some(s) => poll.for_server(s),
-        None => poll,
-    };
-    let handler = Handler { sink, tap, poll };
+    let handler = Handler::new(server, cache, sink, tap);
     #[cfg(unix)]
     {
         if let Some(path) = socket_path(server) {
@@ -226,12 +240,7 @@ pub fn connect_stream(
     sink: Sink,
     tap: Option<Tap>,
 ) -> Result<Events, String> {
-    let poll = RexPoller::new(cache.map(|d| RexCache::new(d, None)));
-    let poll = match server {
-        Some(s) => poll.for_server(s),
-        None => poll,
-    };
-    stream(server, Handler { sink, tap, poll })
+    stream(server, Handler::new(server, cache, sink, tap))
 }
 
 /// The Unix socket of `server`: a path as given, else the endpoint `rex server
@@ -273,7 +282,14 @@ fn stream(server: Option<&str>, handler: Handler) -> Result<Events, String> {
         .spawn()
         .map_err(|e| format!("rex events: {e}"))?;
     let stdout = child.stdout.take().ok_or("rex events: no output")?;
-    let stderr = child.stderr.take();
+    // Read beside the output, so a server that says much there never blocks it.
+    let stderr = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut why = String::new();
+            let _ = std::io::Read::read_to_string(&mut e, &mut why);
+            why
+        })
+    });
     std::thread::Builder::new()
         .name("rex-events".to_owned())
         .spawn(move || {
@@ -289,10 +305,7 @@ fn stream(server: Option<&str>, handler: Handler) -> Result<Events, String> {
                     handler.handle(&event, buf.trim_end());
                 }
             }
-            let mut why = String::new();
-            if let Some(mut e) = stderr {
-                let _ = std::io::Read::read_to_string(&mut e, &mut why);
-            }
+            let why = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
             let why = why.lines().next().unwrap_or("").trim().to_owned();
             handler.gone(if why.is_empty() {
                 "rex events ended".to_owned()
@@ -323,12 +336,14 @@ mod control {
     /// The subprotocol.
     const PROTOCOL: &str = "rex.control.v1";
 
-    /// The largest message taken: Rex's own limit is 1 MiB.
+    /// The largest message taken: well above Rex's own limit (1 MiB, its
+    /// `welcome` says), so a server that raises it still gets through.
     const MAX_MESSAGE: usize = 16 << 20;
 
     /// How long connecting may take, up to the snapshot.
     const SETUP: Duration = Duration::from_secs(5);
 
+    /// Why the control API could not be followed.
     pub(super) enum Failed {
         /// No server answers there: nothing else is tried.
         Refused(String),
@@ -336,6 +351,8 @@ mod control {
         Older(Box<Handler>, String),
     }
 
+    /// Connect to the control API on the Unix socket `path`, attach to every
+    /// session and follow its events on a thread of their own.
     pub(super) fn connect(path: &str, handler: Handler) -> Result<Events, Failed> {
         let refused = |e: io::Error| Failed::Refused(format!("rex: {path}: {e}"));
         let stream = UnixStream::connect(path).map_err(refused)?;
@@ -374,11 +391,18 @@ mod control {
                 "method": "session.attach_all",
                 "payload": {"event_scope": "all"},
             }))?;
-            // Events may come before the snapshot; they are tree changes either way.
+            // Events may come before the snapshot: the tree is read in full once
+            // connected, so only the tap needs them (an agent's status is in no
+            // snapshot).
             loop {
                 let Some(msg) = ws.message()? else {
                     return Ok(Err("closed before the snapshot".to_owned()));
                 };
+                if msg.get("type").and_then(Value::as_str) == Some("event")
+                    && let Some(tap) = &handler.tap
+                {
+                    tap(&msg.get("payload").unwrap_or(&Value::Null).to_string());
+                }
                 if msg.get("id").and_then(Value::as_str) == Some("tde-attach") {
                     if msg.get("error").is_some()
                         || msg.get("type").and_then(Value::as_str) != Some("response")
@@ -413,14 +437,16 @@ mod control {
                     if msg.get("type").and_then(Value::as_str) != Some("event") {
                         continue;
                     }
-                    let n = msg.get("seq").and_then(Value::as_u64).unwrap_or(0);
-                    if n <= seq {
-                        continue; // in the snapshot already
+                    // An event without a number cannot be checked for a gap: taken.
+                    if let Some(n) = msg.get("seq").and_then(Value::as_u64) {
+                        if n <= seq {
+                            continue; // in the snapshot already
+                        }
+                        if n != seq + 1 {
+                            break format!("Rex skipped events {}..{}", seq + 1, n - 1);
+                        }
+                        seq = n;
                     }
-                    if n != seq + 1 {
-                        break format!("Rex skipped events {}..{}", seq + 1, n - 1);
-                    }
-                    seq = n;
                     let event = msg.get("payload").cloned().unwrap_or(Value::Null);
                     handler.handle(&event, &event.to_string());
                 }
@@ -431,11 +457,13 @@ mod control {
         handler.gone(why);
     }
 
+    /// A WebSocket client on a Unix socket.
     struct Ws {
         stream: UnixStream,
     }
 
     impl Ws {
+        /// The HTTP upgrade to the control API's subprotocol.
         fn handshake(&mut self) -> io::Result<()> {
             let key = base64(&random_bytes::<16>());
             write!(
@@ -469,6 +497,7 @@ mod control {
             Ok(())
         }
 
+        /// Send `msg` as one text frame.
         fn send(&mut self, msg: &Value) -> io::Result<()> {
             self.frame(0x1, msg.to_string().as_bytes())
         }
@@ -557,11 +586,14 @@ mod control {
         }
     }
 
+    /// A protocol error, as an I/O error.
     fn invalid(why: &str) -> io::Error {
         io::Error::new(io::ErrorKind::InvalidData, why.to_owned())
     }
 
-    /// Bytes no one can guess ahead: the key and masks need only not repeat.
+    /// Bytes for the handshake key and the frame masks, from the standard
+    /// library's per-process random hash keys. Not secret, and need not be: on a
+    /// Unix socket a mask protects nothing; RFC 6455 only asks that it vary.
     fn random_bytes<const N: usize>() -> [u8; N] {
         use std::hash::{BuildHasher, Hasher};
         let mut out = [0u8; N];
@@ -574,6 +606,7 @@ mod control {
         out
     }
 
+    /// `bytes` in standard base64 (RFC 4648), padded.
     fn base64(bytes: &[u8]) -> String {
         const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut out = String::new();

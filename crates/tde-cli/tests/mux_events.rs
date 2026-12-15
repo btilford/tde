@@ -118,6 +118,16 @@ impl Sandbox {
     }
 }
 
+impl Sandbox {
+    /// End the daemon: its locks go with it.
+    fn stop_daemon(&mut self) {
+        if let Some(mut d) = self.daemon.take() {
+            let _ = d.kill();
+            let _ = d.wait();
+        }
+    }
+}
+
 impl Drop for Sandbox {
     fn drop(&mut self) {
         if let Some(d) = &mut self.daemon {
@@ -288,7 +298,7 @@ impl Drop for RexServer {
 }
 
 #[test]
-fn a_rex_change_reaches_a_subscriber_within_200_ms_and_the_hook_stands_down() {
+fn a_rex_change_reaches_a_subscriber_within_200_ms_and_one_writer_records_agents() {
     let dir = scratch("rex");
     let Some(rex) = RexServer::start(&dir) else {
         return;
@@ -361,20 +371,64 @@ fn a_rex_change_reaches_a_subscriber_within_200_ms_and_the_hook_stands_down() {
         std::thread::sleep(Duration::from_millis(20));
     }
 
-    // The daemon writes the agents' events from its own stream now: a hook pipe
-    // stands down rather than run a second one.
-    let o = Command::new(env!("CARGO_BIN_EXE_tde"))
+    // The daemon is the one writer of the agents' events now, from its own stream:
+    // a hook pipe reads on but writes nothing, so no event is recorded twice.
+    let status = r#"{"type":"session_event","payload":{"session_id":"session:s","event":{"type":"block_event","payload":{"block_id":"block:b","creator_name":"com.superlogical.terminal","name":"program_status_changed","payload":{"id":"","record":{"state":"working","app":"claude-code","effective_app":"claude-code","msg":"Editing files","updated_at":"2026-11-21T19:05:33.512617595-07:00"},"reason":"report"}}}}}"#;
+    let events = |dir: &Path| -> usize {
+        fs::read_dir(dir.join("state").join("events"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+            .map(|e| {
+                fs::read_to_string(e.path())
+                    .unwrap_or_default()
+                    .lines()
+                    .count()
+            })
+            .sum()
+    };
+    let before = events(&dir);
+    let mut hook = Command::new(env!("CARGO_BIN_EXE_tde"))
         .args(["hook", "rex", "events"])
         .env("HOME", &dir)
         .env("TDE_STATE_DIR", dir.join("state"))
         .env("XDG_RUNTIME_DIR", dir.join("rt"))
-        .stdin(Stdio::null())
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    assert!(o.status.success());
-    assert!(
-        String::from_utf8_lossy(&o.stderr).contains("not needed"),
-        "{}",
-        String::from_utf8_lossy(&o.stderr)
+    {
+        use std::io::Write as _;
+        let mut stdin = hook.stdin.take().unwrap();
+        writeln!(stdin, "{status}").unwrap();
+    }
+    let o = hook.wait_with_output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        events(&dir),
+        before,
+        "the hook pipe wrote beside the daemon"
     );
+
+    // Without a daemon the pipe is the writer.
+    sb.stop_daemon();
+    let mut hook = Command::new(env!("CARGO_BIN_EXE_tde"))
+        .args(["hook", "rex", "events"])
+        .env("HOME", &dir)
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .env("XDG_RUNTIME_DIR", dir.join("rt"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write as _;
+        let mut stdin = hook.stdin.take().unwrap();
+        writeln!(stdin, "{status}").unwrap();
+    }
+    assert!(hook.wait().unwrap().success());
+    assert_eq!(events(&dir), before + 1);
 }
