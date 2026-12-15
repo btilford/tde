@@ -716,8 +716,11 @@ pub struct Reach {
 }
 
 /// The Rex session (and block) a row is in, read from its item ids.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RexAt {
+    /// The host the ids name: a row's action runs through Rex only when it is the
+    /// row's own.
+    pub host: String,
     /// The session's id on its server.
     pub session: String,
     /// The block's id, when the row is a pane.
@@ -727,22 +730,53 @@ pub struct RexAt {
 impl RexAt {
     /// The Rex session of a session item id (`session:<host>:rex/<session>`), with
     /// the block of a pane item id (`pane:<host>:rex/<session>/<block>`) in it.
-    /// `None` when neither is a Rex item.
+    /// With both, the session is the session id's whole key (it may hold a `/`)
+    /// and the pane id must be on the same host and in that session; with only a
+    /// pane id, the block is what follows its last `/`. `None` when neither is a
+    /// Rex item.
     pub fn of_ids(session: Option<&str>, pane: Option<&str>) -> Option<Self> {
-        fn parts(id: &str) -> Option<(&str, Option<&str>)> {
-            let (_, rest) = id.split_once(":rex/")?;
-            let (s, b) = rest
-                .split_once('/')
-                .map_or((rest, None), |(s, b)| (s, Some(b)));
-            (!s.is_empty()).then_some((s, b.filter(|b| !b.is_empty())))
+        /// `<kind>:<host>:rex/<rest>` as its host and rest.
+        fn split<'a>(id: &'a str, kind: &str) -> Option<(&'a str, &'a str)> {
+            let rest = id.strip_prefix(kind)?.strip_prefix(':')?;
+            let (host, rest) = rest.split_once(":rex/")?;
+            (!host.is_empty() && !rest.is_empty()).then_some((host, rest))
         }
-        let from_pane = pane.and_then(parts).filter(|(_, b)| b.is_some());
-        let (s, b) = from_pane.or_else(|| session.and_then(parts))?;
-        Some(Self {
-            session: s.to_owned(),
-            block: b.map(str::to_owned),
-        })
+        let at = |host: &str, session: &str, block: Option<&str>| Self {
+            host: host.to_owned(),
+            session: session.to_owned(),
+            block: block.filter(|b| !b.is_empty()).map(str::to_owned),
+        };
+        let pane = pane.and_then(|p| split(p, "pane"));
+        match (session.and_then(|s| split(s, "session")), pane) {
+            (Some((host, s)), Some((pane_host, rest))) if pane_host == host => {
+                let block = rest.strip_prefix(s).and_then(|r| r.strip_prefix('/'));
+                Some(at(host, s, block))
+            }
+            (Some((host, s)), _) => Some(at(host, s, None)),
+            (None, Some((host, rest))) => {
+                let (s, b) = rest.rsplit_once('/')?;
+                (!s.is_empty()).then(|| at(host, s, Some(b)))
+            }
+            (None, None) => None,
+        }
     }
+}
+
+/// The word ssh hands the login shell on the host for `script`, a POSIX `sh`
+/// script. That shell may be sh, bash, zsh, fish, csh or tcsh, and they disagree
+/// on quoting: csh takes no newline inside quotes, expands `!` in them, and fish
+/// reads a backslash inside single quotes. So the script never appears in the word
+/// as text. Each byte is a printf octal escape (`\\101`, the backslash doubled
+/// outside quotes, which every one of them reads as one backslash), and a fixed
+/// decoder in single quotes, with no `!`, backslash, quote or newline in it, has
+/// `printf` turn them back into the exact bytes and `sh -c` run them. POSIX
+/// printf is on every host; base64 is not, and its decode flag differs.
+pub fn remote_word(script: &str) -> String {
+    let mut word = String::from(r#"sh -c 'exec sh -c "$(printf "$1")" sh' sh "#);
+    for b in script.bytes() {
+        word.push_str(&format!(r"\\{b:03o}"));
+    }
+    word
 }
 
 impl ActionDef {
@@ -764,7 +798,9 @@ impl ActionDef {
         self.check(cx)?;
         let line = self.run.expand(|v| cx.value(v)).map_err(Hidden::Missing)?;
         // `{worktree}`'s value, so `--set worktree=…` moves both together.
-        let cwd = cx.value(Var::Worktree).or_else(|| cx.dir.clone());
+        let cwd = cx
+            .value(Var::Worktree)
+            .or_else(|| cx.dir.clone().filter(|d| !d.is_empty()));
         let mut p = Prepared {
             name: self.name.clone(),
             title: format!("tde · {}", self.name),
@@ -779,14 +815,15 @@ impl ActionDef {
         }
         match cx.via.clone() {
             Some(Via::Ssh { host }) => {
-                // The script `sh -c` runs on the host: into the directory, then the
-                // line as it runs here. ssh hands its command word to the login
-                // shell there, which reads it once more: quoted for sh and fish.
-                let script = match p.cwd.take() {
-                    Some(dir) => format!("cd -- {} || exit 1\n{}", shell_quote(&dir), p.line),
-                    None => p.line.clone(),
-                };
-                let word = format!("sh -c {}", sh_quote(&script));
+                // The script `sh -c` runs on the host: into the directory (which
+                // [`ActionDef::remote`] made sure of), then the line as it runs
+                // here. Its values are already quoted for that `sh`
+                // ([`shell_quote`]); [`remote_word`] carries it through whatever
+                // login shell ssh hands it to, and [`sh_quote`] quotes the ssh line
+                // `--print` shows for a shell here.
+                let dir = p.cwd.take().unwrap_or_default();
+                let script = format!("cd -- {} || exit 1\n{}", shell_quote(&dir), p.line);
+                let word = remote_word(&script);
                 p.line = format!("ssh -t -- {} {}", sh_quote(&host), sh_quote(&word));
                 p.argv = ["ssh", "-t", "--", host.as_str(), word.as_str()]
                     .map(str::to_owned)
@@ -812,6 +849,17 @@ impl ActionDef {
             return Err(Hidden::Remote(format!(
                 "its when reads git or files, which tde does not do on {host}"
             )));
+        }
+        if let Some(at) = cx.rex.as_ref().filter(|at| at.host != host) {
+            return Err(Hidden::Remote(format!(
+                "its Rex ids name the host {:?}, not {host}",
+                at.host
+            )));
+        }
+        // A remote command runs in the row's directory or not at all: with none it
+        // would run wherever the login lands.
+        if cx.value(Var::Worktree).is_none() && cx.dir.as_deref().is_none_or(str::is_empty) {
+            return Err(Hidden::Missing(Var::Worktree));
         }
         if cx.via.is_none() {
             return Err(unreachable(cx));
@@ -985,7 +1033,7 @@ pub fn files_present(top: &Path, glob: &str) -> bool {
 
 /// Whether one path part `name` matches `pattern`: `*` any run, `?` any one
 /// character, everything else itself.
-fn glob_match(pattern: &str, name: &str) -> bool {
+pub fn glob_match(pattern: &str, name: &str) -> bool {
     if name.starts_with('.') && !pattern.starts_with('.') {
         return false;
     }
@@ -1137,6 +1185,7 @@ impl Context {
         check_word("host", host).ok()?;
         let reach = facts.reach(host);
         match &self.rex {
+            Some(at) if at.host != host => None,
             Some(at) if reach.rex => Some(Via::Rex {
                 server: host.to_owned(),
                 session: at.session.clone(),

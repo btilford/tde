@@ -874,7 +874,8 @@ pub fn open_on_server(
         ("session", Some(session)),
         ("block", block),
     ] {
-        if word.is_some_and(|w| w.is_empty() || w.starts_with('-')) {
+        if word.is_some_and(|w| w.is_empty() || w.starts_with('-') || w.contains(char::is_control))
+        {
             return Err(ids.parse_error(format!("refusing the Rex {what} {word:?}")));
         }
     }
@@ -899,6 +900,39 @@ pub fn open_on_server(
     };
     let args = place::rex_split(f, session, &anchor);
     call(&["session.new_split", &args]).map(drop)
+}
+
+/// Open a custom action on the Rex server of its row ([`Via::Rex`]), where its
+/// `open` says ([`open_on_server`]). `None` for an action that runs no such way.
+///
+/// [`Via::Rex`]: tde_core::custom_actions::Via::Rex
+pub fn open_action(
+    runner: &impl Runner,
+    action: &tde_core::custom_actions::Prepared,
+) -> Option<Result<(), AdapterError>> {
+    let Some(tde_core::custom_actions::Via::Rex {
+        server,
+        session,
+        block,
+    }) = &action.via
+    else {
+        return None;
+    };
+    let f = Float {
+        title: action.title.clone(),
+        command: action.argv.clone(),
+        cwd: action.cwd.clone(),
+        cols: None,
+    };
+    let split = action.open == tde_core::custom_actions::Open::Split;
+    Some(open_on_server(
+        runner,
+        server,
+        session,
+        block.as_deref(),
+        &f,
+        split,
+    ))
 }
 
 /// The floating layer of `session.view` that holds `block`, if it is in one.

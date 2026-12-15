@@ -182,10 +182,10 @@ impl Actions {
 /// open, so a menu opens at once and a row read before is not read again.
 pub struct Prober {
     actions: Actions,
-    fetch: crate::worker::Fetch<(String, Context), Context>,
+    fetch: crate::worker::Fetch<(ProbeKey, Context), Context>,
     /// The probed context of each read, by [`probe_key`]: a directory, or a remote
     /// row's host.
-    cache: std::collections::HashMap<String, Context>,
+    cache: std::collections::HashMap<ProbeKey, Context>,
     /// A row asked for while another was being read: read next.
     want: Option<Context>,
 }
@@ -290,19 +290,28 @@ impl Prober {
     }
 }
 
-/// What a read for `cx` is kept under: a local row's directory; a remote row's
-/// host and Rex session, which say how it is reached.
-fn probe_key(cx: &Context) -> String {
+/// What a read for a row is kept under.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ProbeKey {
+    /// A local row: its directory, which git is asked about.
+    Dir(String),
+    /// A remote row: its host and Rex session, which say how it is reached.
+    Remote {
+        host: Option<String>,
+        rex: Option<tde_core::custom_actions::RexAt>,
+    },
+}
+
+/// The key `cx`'s read is kept under.
+fn probe_key(cx: &Context) -> ProbeKey {
     if cx.local {
-        return cx.dir.clone().unwrap_or_default();
+        ProbeKey::Dir(cx.dir.clone().unwrap_or_default())
+    } else {
+        ProbeKey::Remote {
+            host: cx.host.clone(),
+            rex: cx.rex.clone(),
+        }
     }
-    let rex = cx.rex.as_ref();
-    format!(
-        "\0{}\0{}\0{}",
-        cx.host.as_deref().unwrap_or_default(),
-        rex.map_or("", |r| r.session.as_str()),
-        rex.and_then(|r| r.block.as_deref()).unwrap_or_default()
-    )
 }
 
 /// What a portal row says of itself: its kind, state, host and directory, the Rex

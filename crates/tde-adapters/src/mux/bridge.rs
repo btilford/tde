@@ -27,33 +27,23 @@ use crate::{AdapterError, Runner};
 /// Opens a custom action on another Rex server: what a [`MuxBridge`] does with a
 /// row reached through Rex ([`Via::Rex`]).
 pub trait RexRemote {
-    /// Open `f` in `session` on `server`: a floating layer, or with `split` a split
-    /// beside `block`.
-    fn open(
-        &self,
-        server: &str,
-        session: &str,
-        block: Option<&str>,
-        f: &super::Float,
-        split: bool,
-    ) -> Result<(), AdapterError>;
+    /// Open `action`, whose `via` is [`Via::Rex`], on its server.
+    fn open(&self, action: &Prepared) -> Result<(), AdapterError>;
 }
 
 /// [`RexRemote`] through the `rex` CLI, run by a [`Runner`]
-/// ([`super::rex::open_on_server`]).
+/// ([`super::rex::open_action`]).
 #[derive(Debug, Clone)]
 pub struct RexServers<R>(pub R);
 
 impl<R: Runner> RexRemote for RexServers<R> {
-    fn open(
-        &self,
-        server: &str,
-        session: &str,
-        block: Option<&str>,
-        f: &super::Float,
-        split: bool,
-    ) -> Result<(), AdapterError> {
-        super::rex::open_on_server(&self.0, server, session, block, f, split)
+    fn open(&self, action: &Prepared) -> Result<(), AdapterError> {
+        super::rex::open_action(&self.0, action).unwrap_or_else(|| {
+            Err(AdapterError::Unsupported {
+                adapter: MuxKind::Rex.name().to_owned(),
+                operation: "an action that is not on a Rex server",
+            })
+        })
     }
 }
 
@@ -794,28 +784,14 @@ impl MuxActions for MuxBridge {
             cols: None,
         };
         // A row on another Rex server opens there, through its API: never here.
-        if let Some(Via::Rex {
-            server,
-            session,
-            block,
-        }) = &action.via
-        {
+        if let Some(Via::Rex { server, .. }) = &action.via {
             let Some(remote) = &self.remote else {
                 return Err(MuxError::Unsupported(format!(
                     "{} runs on Rex server {server}, which this surface cannot reach",
                     action.name
                 )));
             };
-            return remote
-                .open(
-                    server,
-                    session,
-                    block.as_deref(),
-                    &float,
-                    action.open == Open::Split,
-                )
-                .map(|()| Switched::Done)
-                .map_err(error);
+            return remote.open(action).map(|()| Switched::Done).map_err(error);
         }
         match action.open {
             // A tmux popup opens over no other: the action takes this one's place.

@@ -15,7 +15,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
-use tde_adapters::action_facts::{Reachable, SampleFacts, ssh_config_path};
+use tde_adapters::action_facts::{LiveFacts, SampleFacts, ssh_config_path};
 use tde_adapters::mux::{self, Env};
 use tde_adapters::{Adapter as _, Fake, SystemRunner};
 use tde_core::custom_actions::binds::{Scope, Surface};
@@ -125,7 +125,10 @@ pub fn run(config_path: &Path, args: &RunArgs) -> Result<ExitCode> {
         }
     };
     if args.print {
-        crate::emit(&format!("{}{}\n", on_rex(&prepared), prepared.line))?;
+        if let Some(note) = on_rex(&prepared) {
+            eprintln!("{note}");
+        }
+        crate::emit(&format!("{}\n", prepared.line))?;
         return Ok(ExitCode::SUCCESS);
     }
     if args.here && !aim.fake {
@@ -158,45 +161,30 @@ fn list(config: &Config, aim: &Aim) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Where an action on a Rex server runs, as a comment line before what it runs
-/// there; empty for any other.
-fn on_rex(p: &Prepared) -> String {
-    match &p.via {
-        Some(Via::Rex {
-            server, session, ..
-        }) => format!(
-            "# rex -S {server}, session {session}, in {}:\n",
-            p.cwd.as_deref().unwrap_or("its directory")
-        ),
-        _ => String::new(),
-    }
+/// Where an action on a Rex server runs, for `--print` to say on standard error
+/// (its standard output is only the line). Each value is quoted; `None` for an
+/// action that runs no such way.
+fn on_rex(p: &Prepared) -> Option<String> {
+    let Some(Via::Rex {
+        server, session, ..
+    }) = &p.via
+    else {
+        return None;
+    };
+    Some(format!(
+        "tde run {}: runs through Rex on {server:?}, session {session:?}, in {:?}",
+        p.name,
+        p.cwd.as_deref().unwrap_or_default()
+    ))
 }
 
 fn open(p: &Prepared, aim: Aim) -> Result<ExitCode> {
     // A row on another Rex server opens there, whatever opens actions here: never
     // in this terminal.
     if !aim.fake
-        && let Some(Via::Rex {
-            server,
-            session,
-            block,
-        }) = &p.via
+        && let Some(opened) = tde_adapters::mux::rex::open_action(&SystemRunner, p)
     {
-        let f = tde_adapters::mux::Float {
-            title: p.title.clone(),
-            command: p.argv.clone(),
-            cwd: p.cwd.clone(),
-            cols: None,
-        };
-        tde_adapters::mux::rex::open_on_server(
-            &SystemRunner,
-            server,
-            session,
-            block.as_deref(),
-            &f,
-            p.open == tde_core::custom_actions::Open::Split,
-        )
-        .map_err(|e| anyhow::anyhow!("tde run {}: {e}", p.name))?;
+        opened.map_err(|e| anyhow::anyhow!("tde run {}: {e}", p.name))?;
         return Ok(ExitCode::SUCCESS);
     }
     match aim.opener {
@@ -276,7 +264,7 @@ fn local(config: &Config, target: &str) -> Result<Aim> {
         cx,
         shown,
         opener,
-        facts: Box::new(Reachable::new(
+        facts: Box::new(LiveFacts::new(
             tde_adapters::BoundedRunner::within(std::time::Duration::from_secs(5)),
             ssh_config_path(),
         )),
@@ -371,7 +359,7 @@ pub(crate) fn for_surface(config: &Config, fake: bool) -> Result<tde_tui::custom
     let facts: std::sync::Arc<dyn Facts + Send + Sync> = if fake {
         std::sync::Arc::new(SampleFacts)
     } else {
-        std::sync::Arc::new(Reachable::new(
+        std::sync::Arc::new(LiveFacts::new(
             tde_adapters::BoundedRunner::within(std::time::Duration::from_secs(2)),
             ssh_config_path(),
         ))
@@ -606,7 +594,9 @@ mod tests {
         a.cx.probe(a.facts.as_ref(), true);
         let p = log.prepare(&a.cx).expect("on host-c");
         assert_eq!(p.argv[..4], ["ssh", "-t", "--", "host-c"]);
-        assert!(p.argv[4].contains("/path/to/src/api"), "{}", p.argv[4]);
+        let dir = tde_core::custom_actions::remote_word("/path/to/src/api");
+        let dir = dir.rsplit(' ').next().expect("the encoded bytes");
+        assert!(p.argv[4].contains(dir), "{}", p.argv[4]);
         assert!(p.line.starts_with("ssh -t -- host-c 'sh -c "), "{}", p.line);
         assert_eq!(p.cwd, None);
         // `{repo}` needs git there: hidden.

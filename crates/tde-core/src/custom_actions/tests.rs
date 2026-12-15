@@ -609,8 +609,12 @@ fn a_remote_row_runs_over_ssh_in_its_directory() {
     let p = a.prepare(&cx).expect("over ssh");
     let script = "cd -- '/path/to/api' || exit 1\n\
                   TDE_FILE='app.log'; export TDE_FILE;\ntail -f 'app.log'";
-    let word = format!("sh -c {}", crate::observe::sh_quote(script));
+    let word = remote_word(script);
     assert_eq!(p.argv, ["ssh", "-t", "--", "my-host", word.as_str()]);
+    assert!(
+        word.starts_with("sh -c 'exec sh -c \"$(printf \"$1\")\" sh' sh \\\\143\\\\144"),
+        "{word}"
+    );
     assert_eq!(p.cwd, None, "the script changes directory on the host");
     assert_eq!(
         p.line,
@@ -621,11 +625,31 @@ fn a_remote_row_runs_over_ssh_in_its_directory() {
     cx.values
         .insert(Var::Worktree, "/path/to/worktrees/api".to_owned());
     let p = a.prepare(&cx).expect("over ssh");
-    assert!(
-        p.argv[4].contains("cd -- '\\''/path/to/worktrees/api'\\''"),
-        "{}",
-        p.argv[4]
+    assert_eq!(
+        p.argv[4],
+        remote_word(
+            "cd -- '/path/to/worktrees/api' || exit 1\n\
+             TDE_FILE='app.log'; export TDE_FILE;\ntail -f 'app.log'"
+        )
     );
+}
+
+#[test]
+fn a_remote_row_with_no_directory_or_an_empty_one_hides_the_action() {
+    let a = def("name: top\nrun: top\n");
+    for dir in [None, Some("")] {
+        let mut cx = remote_row(Some("my-host"), "/x", &EVERYWHERE);
+        cx.dir = dir.map(str::to_owned);
+        assert_eq!(
+            a.prepare(&cx),
+            Err(Hidden::Missing(Var::Worktree)),
+            "{dir:?}"
+        );
+        assert_eq!(a.check(&cx), Err(Hidden::Missing(Var::Worktree)), "{dir:?}");
+        // The snapshot's worktree is enough.
+        cx.values.insert(Var::Worktree, "/path/to/api".to_owned());
+        assert!(a.prepare(&cx).is_ok(), "{dir:?}");
+    }
 }
 
 #[test]
@@ -732,28 +756,68 @@ fn a_rex_row_on_a_rex_host_opens_through_rex_and_any_other_row_through_ssh() {
 
 #[test]
 fn rex_sessions_and_blocks_are_read_from_item_ids() {
+    let at = |host: &str, session: &str, block: Option<&str>| {
+        Some(RexAt {
+            host: host.to_owned(),
+            session: session.to_owned(),
+            block: block.map(str::to_owned),
+        })
+    };
     assert_eq!(
         RexAt::of_ids(Some("session:h:rex/session:1"), None),
-        Some(RexAt {
-            session: "session:1".to_owned(),
-            block: None
-        })
+        at("h", "session:1", None)
     );
     assert_eq!(
         RexAt::of_ids(
             Some("session:h:rex/session:1"),
             Some("pane:h:rex/session:1/block:2")
         ),
-        Some(RexAt {
-            session: "session:1".to_owned(),
-            block: Some("block:2".to_owned())
-        })
+        at("h", "session:1", Some("block:2"))
+    );
+    // A session id with a `/` in it: the session id says where it ends.
+    assert_eq!(
+        RexAt::of_ids(Some("session:h:rex/a/b"), Some("pane:h:rex/a/b/block:2")),
+        at("h", "a/b", Some("block:2"))
+    );
+    assert_eq!(
+        RexAt::of_ids(None, Some("pane:h:rex/a/b/block:2")),
+        at("h", "a/b", Some("block:2"))
+    );
+    // A pane of another host or session is not this session's block.
+    assert_eq!(
+        RexAt::of_ids(Some("session:h:rex/s1"), Some("pane:g:rex/s1/block:2")),
+        at("h", "s1", None)
+    );
+    assert_eq!(
+        RexAt::of_ids(Some("session:h:rex/s1"), Some("pane:h:rex/s2/block:2")),
+        at("h", "s1", None)
     );
     assert_eq!(
         RexAt::of_ids(Some("session:h:tmux/api"), Some("pane:h:%3")),
         None
     );
+    assert_eq!(
+        RexAt::of_ids(Some("pane:h:rex/s1"), None),
+        None,
+        "wrong kind"
+    );
     assert_eq!(RexAt::of_ids(None, None), None);
+}
+
+#[test]
+fn rex_ids_of_another_host_hide_the_action() {
+    let facts = Hosts {
+        rex: &["host-b"],
+        ssh: &["host-b"],
+    };
+    let mut cx = remote_row(Some("host-b"), "/path/to/api", &facts);
+    cx.rex = RexAt::of_ids(Some("session:host-z:rex/s1"), None);
+    cx.probe(&facts, true);
+    assert_eq!(cx.via, None);
+    let err = def("name: top\nrun: top\n")
+        .prepare(&cx)
+        .expect_err("hidden");
+    assert!(err.to_string().contains("host-z"), "{err}");
 }
 
 /// Whether `shell` is on PATH.
@@ -785,6 +849,9 @@ fn hostile_values_reach_the_far_side_of_ssh_as_themselves_in_every_login_shell()
         format!("\"; touch {p}; \""),
         format!("x; touch {p}"),
         format!("x\ntouch {p}"),
+        format!("a\ntouch {p}\n"),
+        format!("!!; touch {p}"),
+        "trailing\n\n".to_owned(),
         "back\\slash".to_owned(),
         "two\\\\".to_owned(),
         "\\\\'".to_owned(),
@@ -795,7 +862,7 @@ fn hostile_values_reach_the_far_side_of_ssh_as_themselves_in_every_login_shell()
         "$HOME %s {} #".to_owned(),
     ];
     let a = def("name: x\nrun: 'printf %s \"$TDE_FILE\" > \"$OUT\"'\n");
-    let shells: Vec<&str> = ["sh", "bash", "zsh", "fish"]
+    let shells: Vec<&str> = ["sh", "bash", "zsh", "fish", "csh", "tcsh"]
         .into_iter()
         .filter(|s| on_path(s))
         .collect();
@@ -804,8 +871,12 @@ fn hostile_values_reach_the_far_side_of_ssh_as_themselves_in_every_login_shell()
         let mut cx = remote_row(Some("my-host"), &dir_s, &EVERYWHERE);
         cx.values.insert(Var::File, h.clone());
         let prepared = a.prepare(&cx).expect("over ssh");
-        // ssh hands its one command word to the login shell on the host.
+        // ssh hands its one command word to the login shell on the host. Nothing
+        // in it any of them reads specially: no newline, no `!`, no quote but the
+        // decoder's own two.
         let word = &prepared.argv[4];
+        assert!(!word.contains(['\n', '!']), "{word}");
+        assert_eq!(word.matches('\'').count(), 2, "{word}");
         for shell in &shells {
             let _ = std::fs::remove_file(&out);
             let status = std::process::Command::new(shell)

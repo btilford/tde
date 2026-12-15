@@ -3,7 +3,7 @@
 //! the branch's change request as git-spice recorded it. Read only, by running git
 //! (and git-spice) through a [`Runner`].
 //!
-//! And the ways to a remote row's host ([`Reachable`]): the host labels Rex knows
+//! And the ways to a remote row's host ([`LiveFacts`]): the host labels Rex knows
 //! (`rex hosts`) and the `Host` names of the ssh config. Neither connects to a host.
 
 use std::collections::BTreeSet;
@@ -77,57 +77,165 @@ impl<R: Runner> Facts for GitFacts<R> {
     }
 }
 
-/// The host names an ssh config's `Host` lines name (`Host a b`, `Host=a`, any
-/// case): the hosts `ssh <name>` reaches as the config says. A pattern (`*`, `?`)
-/// and a negation (`!a`) name no one host and are left out; `Match` blocks and
-/// `Include`d files are not read.
-pub fn ssh_config_hosts(text: &str) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+/// One ssh config file's lines that tde reads: the names its `Host` lines give, and
+/// the paths its `Include` lines name, as written.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SshLines {
+    hosts: Vec<String>,
+    includes: Vec<String>,
+}
+
+/// The `Host` and `Include` lines of one ssh config file (any case, `Key value` or
+/// `Key=value`, `"` quotes and `#` comments dropped).
+fn ssh_lines(text: &str) -> SshLines {
+    let mut out = SshLines::default();
     for line in text.lines() {
         let line = line.trim();
         let Some(i) = line.find(|c: char| c.is_whitespace() || c == '=') else {
             continue;
         };
         let (keyword, rest) = line.split_at(i);
-        if !keyword.eq_ignore_ascii_case("host") {
+        let to = if keyword.eq_ignore_ascii_case("host") {
+            &mut out.hosts
+        } else if keyword.eq_ignore_ascii_case("include") {
+            &mut out.includes
+        } else {
             continue;
-        }
-        let rest = rest.trim_start().strip_prefix('=').unwrap_or(rest);
-        for name in rest.split_whitespace() {
-            if name.starts_with('#') {
+        };
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix('=').unwrap_or(rest);
+        for word in rest.split_whitespace() {
+            if word.starts_with('#') {
                 break;
             }
-            let name = name.trim_matches('"');
-            if !name.is_empty() && !name.contains(['*', '?', '!']) {
-                out.insert(name.to_owned());
+            let word = word.trim_matches('"');
+            if !word.is_empty() {
+                to.push(word.to_owned());
             }
         }
     }
     out
 }
 
-/// The ssh config tde reads `Host` names from: `~/.ssh/config`.
-pub fn ssh_config_path() -> Option<PathBuf> {
-    std::env::var_os("HOME")
+/// The host names an ssh config's `Host` lines name (`Host a b`, `Host=a`, any
+/// case): the hosts `ssh <name>` reaches as the config says. A pattern (`*`, `?`)
+/// and a negation (`!a`) name no one host and are left out; `Match` blocks are not
+/// read. Only `text` itself: [`ssh_config_hosts_at`] follows `Include`.
+pub fn ssh_config_hosts(text: &str) -> BTreeSet<String> {
+    ssh_lines(text)
+        .hosts
+        .into_iter()
+        .filter(|n| !n.contains(['*', '?', '!']))
+        .collect()
+}
+
+/// How deep `Include`s nest before tde stops following them: ssh's own limit.
+const SSH_INCLUDE_DEPTH: usize = 16;
+
+/// The `Host` names of the user ssh config at `config` ([`ssh_config_hosts`]) and
+/// of every file it `Include`s, as ssh reads them: a relative path is in the
+/// config's directory (`~/.ssh`), `~/` is `home`, and `*` and `?` match files
+/// (sorted). A file that cannot be read is skipped, and nesting stops at ssh's
+/// depth of 16.
+pub fn ssh_config_hosts_at(config: &Path, home: Option<&Path>) -> BTreeSet<String> {
+    fn read(
+        file: &Path,
+        dir: &Path,
+        home: Option<&Path>,
+        depth: usize,
+        out: &mut BTreeSet<String>,
+    ) {
+        if depth > SSH_INCLUDE_DEPTH {
+            return;
+        }
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return;
+        };
+        out.extend(ssh_config_hosts(&text));
+        for inc in ssh_lines(&text).includes {
+            let path = match (inc.strip_prefix("~/"), home) {
+                (Some(rest), Some(h)) => h.join(rest),
+                (Some(_), None) => continue,
+                (None, _) if Path::new(&inc).is_absolute() => PathBuf::from(&inc),
+                (None, _) => dir.join(&inc),
+            };
+            for f in glob_paths(&path) {
+                read(&f, dir, home, depth + 1, out);
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    let dir = config.parent().unwrap_or_else(|| Path::new("."));
+    read(config, dir, home, 0, &mut out);
+    out
+}
+
+/// The files `pattern` names: itself when no part has `*` or `?`, else every
+/// match, part by part, sorted ([`tde_core::custom_actions::glob_match`]).
+fn glob_paths(pattern: &Path) -> Vec<PathBuf> {
+    let mut found = vec![PathBuf::new()];
+    for part in pattern.components() {
+        let part = part.as_os_str();
+        let text = part.to_string_lossy();
+        if !text.contains(['*', '?']) {
+            for f in &mut found {
+                f.push(part);
+            }
+            continue;
+        }
+        let mut next = Vec::new();
+        for dir in &found {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            let mut names: Vec<_> = entries
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| tde_core::custom_actions::glob_match(&text, n))
+                .collect();
+            names.sort();
+            next.extend(names.into_iter().map(|n| dir.join(n)));
+        }
+        found = next;
+    }
+    found
+}
+
+/// The ssh config tde reads `Host` names from: `~/.ssh/config`, and the home
+/// directory its `~/` means.
+pub fn ssh_config_path() -> Option<(PathBuf, PathBuf)> {
+    let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".ssh").join("config"))
+        .map(PathBuf::from)?;
+    Some((home.join(".ssh").join("config"), home))
 }
 
-/// [`Facts`] from git ([`GitFacts`]) and the ways to a remote row's host: the
-/// labels `rex hosts` lists, and the `Host` names of the ssh config at
-/// `ssh_config`. Both are read once, the first time a remote row asks.
+/// The hosts a remote row can be reached on.
+#[derive(Debug, Default)]
+struct KnownHosts {
+    /// The labels `rex hosts` lists.
+    rex: BTreeSet<String>,
+    /// The ssh config's `Host` names.
+    ssh: BTreeSet<String>,
+}
+
+/// The [`Facts`] of the live surfaces: git ([`GitFacts`]) for a local row, and for
+/// a remote row the ways to its host, the labels `rex hosts` lists and the `Host`
+/// names of the ssh config ([`ssh_config_hosts_at`]). The hosts are read once,
+/// the first time a remote row asks.
 #[derive(Debug)]
-pub struct Reachable<R> {
+pub struct LiveFacts<R> {
     git: GitFacts<R>,
-    ssh_config: Option<PathBuf>,
-    hosts: OnceLock<(BTreeSet<String>, BTreeSet<String>)>,
+    /// The ssh config and the home directory its `~/` means.
+    ssh_config: Option<(PathBuf, PathBuf)>,
+    hosts: OnceLock<KnownHosts>,
 }
 
-impl<R: Runner> Reachable<R> {
-    /// Git and Rex through `runner`; the ssh config read from `ssh_config` (none:
-    /// no ssh host is known).
-    pub fn new(runner: R, ssh_config: Option<PathBuf>) -> Self {
+impl<R: Runner> LiveFacts<R> {
+    /// Git and Rex through `runner`; the ssh config read from `ssh_config`, a file
+    /// and the home directory (none: no ssh host is known).
+    pub fn new(runner: R, ssh_config: Option<(PathBuf, PathBuf)>) -> Self {
         Self {
             git: GitFacts(runner),
             ssh_config,
@@ -135,24 +243,22 @@ impl<R: Runner> Reachable<R> {
         }
     }
 
-    fn hosts(&self) -> &(BTreeSet<String>, BTreeSet<String>) {
-        self.hosts.get_or_init(|| {
-            let rex = crate::mux::rex::host_labels(&self.git.0)
+    fn hosts(&self) -> &KnownHosts {
+        self.hosts.get_or_init(|| KnownHosts {
+            rex: crate::mux::rex::host_labels(&self.git.0)
                 .unwrap_or_default()
                 .into_iter()
-                .collect();
-            let ssh = self
+                .collect(),
+            ssh: self
                 .ssh_config
-                .as_deref()
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .map(|t| ssh_config_hosts(&t))
-                .unwrap_or_default();
-            (rex, ssh)
+                .as_ref()
+                .map(|(config, home)| ssh_config_hosts_at(config, Some(home)))
+                .unwrap_or_default(),
         })
     }
 }
 
-impl<R: Runner> Facts for Reachable<R> {
+impl<R: Runner> Facts for LiveFacts<R> {
     fn checkout(&self, dir: &str) -> Option<Checkout> {
         self.git.checkout(dir)
     }
@@ -162,10 +268,10 @@ impl<R: Runner> Facts for Reachable<R> {
     }
 
     fn reach(&self, host: &str) -> Reach {
-        let (rex, ssh) = self.hosts();
+        let known = self.hosts();
         Reach {
-            rex: rex.contains(host),
-            ssh: ssh.contains(host),
+            rex: known.rex.contains(host),
+            ssh: known.ssh.contains(host),
         }
     }
 }
@@ -301,19 +407,26 @@ Include other.conf
         );
     }
 
-    #[test]
-    fn hosts_are_reached_through_rex_labels_and_a_scratch_ssh_config() {
+    /// A scratch directory under the workspace's `target/`.
+    fn scratch(name: &str) -> PathBuf {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/tmp"))
-            .join(format!("tde-ssh-config-{}", std::process::id()));
+            .join(format!("tde-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch");
-        let config = dir.join("config");
+        dir
+    }
+
+    #[test]
+    fn hosts_are_reached_through_rex_labels_and_a_scratch_ssh_config() {
+        let home = scratch("ssh-config");
+        std::fs::create_dir_all(home.join(".ssh")).expect("dir");
+        let config = home.join(".ssh/config");
         std::fs::write(&config, "Host my-host\n  HostName 192.0.2.10\nHost *\n").expect("written");
         let r = FixtureRunner::new().with(
             "rex hosts --json --autostart=false",
             CommandOutput::ok(r#"[{"label": "host-b"}]"#),
         );
-        let facts = Reachable::new(r, Some(config));
+        let facts = LiveFacts::new(r, Some((config, home.clone())));
         assert_eq!(
             facts.reach("my-host"),
             Reach {
@@ -334,8 +447,60 @@ Include other.conf
             "no plain names"
         );
         // No rex and no ssh config: nothing is reachable.
-        let none = Reachable::new(FixtureRunner::new(), Some(dir.join("missing")));
+        let none = LiveFacts::new(
+            FixtureRunner::new(),
+            Some((home.join("missing"), home.clone())),
+        );
         assert_eq!(none.reach("my-host"), Reach::default());
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn includes_are_followed_relative_to_the_ssh_directory_by_glob_and_from_home() {
+        let home = scratch("ssh-include");
+        let ssh = home.join(".ssh");
+        std::fs::create_dir_all(ssh.join("config.d")).expect("dir");
+        let write = |p: &Path, t: &str| std::fs::write(p, t).expect("written");
+        write(
+            &ssh.join("config"),
+            "Host top\nInclude config.d/*.conf\nInclude ~/.ssh/extra \"missing\"\n\
+             Match host x\n  Include nested\n",
+        );
+        write(&ssh.join("config.d/a.conf"), "Host from-glob-a\n");
+        write(&ssh.join("config.d/b.conf"), "Host=from-glob-b\n");
+        write(&ssh.join("config.d/skip.txt"), "Host not-matched\n");
+        write(&ssh.join("config.d/.hidden.conf"), "Host hidden\n");
+        write(&ssh.join("extra"), "Host from-home\n");
+        write(&ssh.join("nested"), "Host from-match\n");
+        let hosts = ssh_config_hosts_at(&ssh.join("config"), Some(&home));
+        assert_eq!(
+            hosts.into_iter().collect::<Vec<_>>(),
+            [
+                "from-glob-a",
+                "from-glob-b",
+                "from-home",
+                "from-match",
+                "top"
+            ]
+        );
+        // `~/` with no home is skipped, not read from here.
+        let hosts = ssh_config_hosts_at(&ssh.join("config"), None);
+        assert!(!hosts.contains("from-home"));
+        // A file that includes itself stops at ssh's depth.
+        write(&ssh.join("loop"), "Host looped\nInclude loop\n");
+        assert_eq!(
+            ssh_config_hosts_at(&ssh.join("loop"), Some(&home))
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["looped"]
+        );
+        // An absolute path.
+        let abs = ssh.join("extra");
+        write(
+            &ssh.join("abs"),
+            &format!("Include {}\n", abs.to_str().expect("utf-8")),
+        );
+        assert!(ssh_config_hosts_at(&ssh.join("abs"), Some(&home)).contains("from-home"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
