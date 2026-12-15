@@ -168,6 +168,11 @@ impl RowStyle {
     }
 }
 
+/// The letters the actions menu reads as its own whatever the items are: `q`
+/// closes it, `j` and `k` move. An action whose `key` is one of these is given a
+/// digit instead.
+pub const MENU_KEYS: [char; 3] = ['q', 'j', 'k'];
+
 /// The actions menu, in order, with each item's key inside the menu (decision 20).
 pub const MENU: [(char, Action, &str); 9] = [
     ('s', Action::Switch, "switch"),
@@ -413,10 +418,13 @@ impl std::fmt::Debug for Clock {
 /// The portal.
 #[derive(Debug)]
 pub struct Portal {
-    /// Your actions (`actions:`), and those the actions menu offers for the
-    /// cursor's row, read when the menu opens.
-    actions: crate::custom::Actions,
+    /// Your actions (`actions:`) and git's answers for them, read off this thread;
+    /// those the actions menu offers for the cursor's row, read when the menu opens
+    /// and again when git answers.
+    prober: crate::custom::Prober,
     offered: Vec<crate::custom::Offered>,
+    /// An action run before git had answered for its row: run once it has.
+    pending_run: Option<(String, tde_core::custom_actions::Context, String)>,
     entries: Entries,
     mode: Mode,
     input: InputMode,
@@ -588,8 +596,9 @@ impl Portal {
     /// bookmarks pane ([`Portal::with_bookmarks_pane`] turns it on).
     pub fn new(entries: Entries, now: i64) -> Self {
         let mut p = Self {
-            actions: crate::custom::Actions::default(),
+            prober: crate::custom::Prober::new(crate::custom::Actions::default()),
             offered: Vec::new(),
+            pending_run: None,
             marks: marks_of(&entries),
             entries,
             mode: Mode::All,
@@ -852,8 +861,10 @@ impl Portal {
         }
         self.now = now;
         self.history.set_now(now);
-        // The snapshot tick: live screens are read again, projects are kept.
+        // The snapshot tick: live screens are read again, projects are kept, and
+        // git is asked again about a row's checkout.
         self.previews.invalidate();
+        self.prober.forget();
         // The visual anchor is a list position: hold it to its row across the
         // re-rank. If that row aged out, leave visual mode and say so.
         let anchor = self
@@ -1013,12 +1024,17 @@ impl Portal {
     pub fn preview_tick(&mut self) {
         self.previews.tick();
         self.card.screens.tick();
+        self.probe_tick();
     }
 
     /// Whether a preview, a card's screen or an answer's fresh read is still out:
     /// the caller should redraw soon.
     pub fn preview_busy(&self) -> bool {
-        self.previews.busy() || self.card.screens.busy() || self.checking()
+        self.previews.busy()
+            || self.card.screens.busy()
+            || self.checking()
+            || self.prober.busy()
+            || self.pending_run.is_some()
     }
 
     /// Record that `req` opened its rows: a visit for each, at `at` (seconds since
@@ -1865,44 +1881,101 @@ impl Portal {
             .map(|(k, _, l)| (Some(k), l))
             .collect();
         if self.mode != Mode::History {
-            items.extend(self.offered.iter().map(|o| (o.key, o.name.clone())));
+            items.extend(self.offered.iter().map(|o| {
+                let label = if o.loading {
+                    format!("{} (reading git…)", o.name)
+                } else {
+                    o.name.clone()
+                };
+                (o.key, label)
+            }));
         }
         items
     }
 
-    /// Your actions that apply to the cursor's row, keyed past the menu's own.
-    fn offer(&self) -> Vec<crate::custom::Offered> {
-        if self.actions.is_empty() || self.mode == Mode::History {
+    /// Your actions that apply to the cursor's row, keyed past the menu's own. Never
+    /// waits on git: before it has answered for the row, the actions that need it
+    /// are marked loading ([`crate::custom::Actions::offered_loading`]).
+    fn offer(&mut self) -> Vec<crate::custom::Offered> {
+        if self.prober.actions().is_empty() || self.mode == Mode::History {
             return Vec::new();
         }
-        let Some(e) = self.cursor_entry() else {
+        let Some(raw) = self.cursor_entry().map(crate::custom::context_of) else {
             return Vec::new();
         };
-        let taken: Vec<char> = self.menu().iter().map(|(k, _, _)| *k).collect();
-        let cx = self.actions.probed(crate::custom::context_of(e));
-        self.actions.offered(&cx, &taken)
+        let mut taken: Vec<char> = self.menu().iter().map(|(k, _, _)| *k).collect();
+        taken.extend(MENU_KEYS);
+        match self.prober.get(&raw) {
+            Some(cx) => self.prober.actions().offered(&cx, &taken),
+            None => self.prober.actions().offered_loading(&raw, &taken),
+        }
     }
 
     /// Open your action `name` on the cursor's row, or say why it does not apply.
+    /// When it needs git and git has not answered for the row yet, it opens once it
+    /// has ([`Portal::ready_action`]).
     fn run_action(&mut self, name: &str) -> Outcome {
-        let def = match tde_core::custom_actions::find(&self.actions.defs, name) {
-            Ok(d) => d,
-            Err(e) => {
-                self.flash = Some(e.to_string());
-                return Outcome::Continue;
-            }
-        };
-        let Some(e) = self.cursor_entry() else {
+        if let Err(e) = tde_core::custom_actions::find(&self.prober.actions().defs, name) {
+            self.flash = Some(e.to_string());
+            return Outcome::Continue;
+        }
+        let Some((raw, row)) = self
+            .cursor_entry()
+            .map(|e| (crate::custom::context_of(e), e.name.clone()))
+        else {
             self.flash = Some(format!(":run {name}: no row to run it on"));
             return Outcome::Continue;
         };
-        let cx = self.actions.probed(crate::custom::context_of(e));
-        match def.prepare(&cx) {
-            Ok(p) => Outcome::Run(Request::Open(p)),
-            Err(why) => {
-                self.flash = Some(format!("{name}: not for {}: {why}", e.name));
+        match self.prober.get(&raw) {
+            Some(cx) => self
+                .prepared(name, &cx, &row)
+                .map_or(Outcome::Continue, |p| Outcome::Run(Request::Open(p))),
+            None => {
+                self.flash = Some(format!("{name}: reading git for {row}…"));
+                self.flash_quiet = false;
+                self.pending_run = Some((name.to_owned(), raw, row));
                 Outcome::Continue
             }
+        }
+    }
+
+    /// `name` prepared for `cx`, or `None` with the flash saying why not.
+    fn prepared(
+        &mut self,
+        name: &str,
+        cx: &tde_core::custom_actions::Context,
+        row: &str,
+    ) -> Option<tde_core::custom_actions::Prepared> {
+        let def = tde_core::custom_actions::find(&self.prober.actions().defs, name).ok()?;
+        match def.prepare(cx) {
+            Ok(p) => Some(p),
+            Err(why) => {
+                self.flash = Some(format!("{name}: not for {row}: {why}"));
+                self.flash_quiet = false;
+                None
+            }
+        }
+    }
+
+    /// The action run before git had answered for its row, now that it has: the
+    /// request to carry out, or `None` (still reading, or the flash says why it does
+    /// not apply). Called by the loop on every turn; never waits.
+    pub fn ready_action(&mut self) -> Option<Request> {
+        let (name, raw, row) = self.pending_run.take()?;
+        match self.prober.get(&raw) {
+            Some(cx) => self.prepared(&name, &cx, &row).map(Request::Open),
+            None => {
+                self.pending_run = Some((name, raw, row));
+                None
+            }
+        }
+    }
+
+    /// Take in git's answer for a row, and offer again when the menu is open on
+    /// it. Once per frame, with the previews.
+    fn probe_tick(&mut self) {
+        if self.prober.tick() && matches!(self.overlay, Some(Overlay::Actions { .. })) {
+            self.offered = self.offer();
         }
     }
 
@@ -2242,7 +2315,7 @@ impl Portal {
     /// apply to and `:run <name>` runs on the cursor's row.
     #[must_use]
     pub fn with_actions(mut self, actions: crate::custom::Actions) -> Self {
-        self.actions = actions;
+        self.prober = crate::custom::Prober::new(actions);
         self
     }
 
@@ -2271,7 +2344,8 @@ impl Portal {
     pub fn cmd_ctx(&self) -> cmdline::Ctx {
         let mut ctx = cmdline::Ctx::new(Surface::Portal, self.now);
         ctx.actions = self
-            .actions
+            .prober
+            .actions()
             .defs
             .iter()
             .map(|a| (a.name.clone(), a.run.as_str().to_owned()))

@@ -44,6 +44,9 @@ pub struct Offered {
     pub key: Option<char>,
     /// Its name.
     pub name: String,
+    /// Whether git has still to say if it applies: run now, it opens once git has
+    /// answered, or says why it does not apply.
+    pub loading: bool,
 }
 
 impl Actions {
@@ -59,13 +62,43 @@ impl Actions {
         cx
     }
 
+    /// Whether any action needs git's answer for a row ([`ActionDef::needs_facts`]).
+    pub fn needs_facts(&self) -> bool {
+        self.defs.iter().any(ActionDef::needs_facts)
+    }
+
     /// The actions that apply to `cx` (already [`Actions::probed`]), keyed for a
     /// menu whose own keys are `taken`.
     pub fn offered(&self, cx: &Context, taken: &[char]) -> Vec<Offered> {
+        self.keyed(
+            matching(&self.defs, cx).into_iter().map(|a| (a, false)),
+            taken,
+        )
+    }
+
+    /// [`Actions::offered`] before git has answered for `cx`: the actions that need
+    /// no git and apply, and every one that needs git, marked loading.
+    pub fn offered_loading(&self, cx: &Context, taken: &[char]) -> Vec<Offered> {
+        self.keyed(
+            self.defs.iter().filter_map(|a| {
+                if a.needs_facts() {
+                    Some((a, true))
+                } else {
+                    a.check(cx).is_ok().then_some((a, false))
+                }
+            }),
+            taken,
+        )
+    }
+
+    fn keyed<'a>(
+        &self,
+        actions: impl Iterator<Item = (&'a ActionDef, bool)>,
+        taken: &[char],
+    ) -> Vec<Offered> {
         let mut used: Vec<char> = taken.to_vec();
-        matching(&self.defs, cx)
-            .into_iter()
-            .map(|a| {
+        actions
+            .map(|(a, loading)| {
                 let own = a.key.as_ref().and_then(|k| match k.key() {
                     Key::Char(c) if !used.contains(&c) => Some(c),
                     _ => None,
@@ -75,9 +108,113 @@ impl Actions {
                 Offered {
                     key,
                     name: a.name.clone(),
+                    loading,
                 }
             })
             .collect()
+    }
+}
+
+/// What git says of a row's directory, read off the UI thread: one read at a time
+/// on a worker ([`crate::worker::Fetch`]), kept per directory while the surface is
+/// open, so a menu opens at once and a row read before is not read again.
+pub struct Prober {
+    actions: Actions,
+    fetch: crate::worker::Fetch<(String, Context), Context>,
+    /// The probed context of each directory read, by directory.
+    cache: std::collections::HashMap<String, Context>,
+    /// A row asked for while another was being read: read next.
+    want: Option<Context>,
+}
+
+impl std::fmt::Debug for Prober {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prober")
+            .field("cached", &self.cache.len())
+            .field("fetch", &self.fetch)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How long a read may take before the surface stops waiting on it (the git
+/// runner's own bound is shorter).
+const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl Prober {
+    /// A prober for `actions`.
+    pub fn new(actions: Actions) -> Self {
+        let a = actions.clone();
+        let fetch = crate::worker::Fetch::with_arg(
+            move |cx: Context| {
+                let dir = cx.dir.clone().unwrap_or_default();
+                (dir, a.probed(cx))
+            },
+            PROBE_DEADLINE,
+        );
+        Self {
+            actions,
+            fetch,
+            cache: std::collections::HashMap::new(),
+            want: None,
+        }
+    }
+
+    /// The actions it reads for.
+    pub const fn actions(&self) -> &Actions {
+        &self.actions
+    }
+
+    /// `cx` with what git knows of its directory, if that is known: at once for a
+    /// row git is never asked about (remote, no directory, no action that needs it)
+    /// and for a directory read before. Else `None`, and the read is started.
+    pub fn get(&mut self, cx: &Context) -> Option<Context> {
+        let Some(dir) = cx
+            .dir
+            .as_deref()
+            .filter(|_| cx.local && self.actions.needs_facts())
+        else {
+            return Some(cx.clone());
+        };
+        if let Some(probed) = self.cache.get(dir) {
+            let mut out = cx.clone();
+            out.checkout.clone_from(&probed.checkout);
+            for (var, value) in &probed.values {
+                out.values.entry(*var).or_insert_with(|| value.clone());
+            }
+            return Some(out);
+        }
+        if !self.fetch.start_with(cx.clone()) {
+            self.want = Some(cx.clone());
+        }
+        None
+    }
+
+    /// Take in a read that has come, and start the one waiting. Never waits.
+    /// Returns whether one came.
+    pub fn tick(&mut self) -> bool {
+        let Some((dir, probed)) = self.fetch.poll() else {
+            return false;
+        };
+        self.cache.insert(dir, probed);
+        if let Some(next) = self.want.take()
+            && !next
+                .dir
+                .as_ref()
+                .is_some_and(|d| self.cache.contains_key(d))
+        {
+            let _ = self.fetch.start_with(next);
+        }
+        true
+    }
+
+    /// Whether a read is out: the surface should look again soon.
+    pub const fn busy(&self) -> bool {
+        self.fetch.busy()
+    }
+
+    /// Forget every read: the checkouts may have moved on.
+    pub fn forget(&mut self) {
+        self.cache.clear();
     }
 }
 
@@ -150,15 +287,18 @@ mod tests {
             [
                 Offered {
                     key: Some('g'),
-                    name: "lg".to_owned()
+                    name: "lg".to_owned(),
+                    loading: false,
                 },
                 Offered {
                     key: Some('1'),
-                    name: "dash".to_owned()
+                    name: "dash".to_owned(),
+                    loading: false,
                 },
                 Offered {
                     key: Some('2'),
-                    name: "plain".to_owned()
+                    name: "plain".to_owned(),
+                    loading: false,
                 },
             ],
             "s is the menu's own; hidden has no {{mr}}"

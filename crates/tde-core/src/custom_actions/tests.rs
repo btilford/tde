@@ -36,6 +36,7 @@ fn checkout(top: &str, branch: &str, remote: &str) -> Checkout {
         main: "/path/to/api".to_owned(),
         branch: Some(branch.to_owned()),
         remote: Some(remote.to_owned()),
+        forge: None,
     }
 }
 
@@ -91,6 +92,10 @@ fn a_variable_in_quotes_backticks_or_a_heredoc_is_refused() {
         ("cat <<EOF\n{branch}\nEOF", "here-document"),
         ("echo {brnach}", "unknown variable {brnach}"),
         ("echo 'unclosed", "unclosed"),
+        ("echo hi # {file}", "shell comment"),
+        ("echo hi;#{file}", "shell comment"),
+        ("echo x # it's {file}", "shell comment"),
+        ("echo a\n  # open {file}\necho b", "shell comment"),
         ("   ", "empty"),
     ] {
         let err = RunTemplate::parse(t).expect_err(t);
@@ -101,16 +106,29 @@ fn a_variable_in_quotes_backticks_or_a_heredoc_is_refused() {
         "echo $(basename {worktree})",
         "x=1; echo {branch} && echo 'a' {file}",
         "echo \\\"{branch}",
+        "echo a#{file} $# ${#x}",
+        "echo a # it's {curly} words\nlazygit -p {worktree}",
+        "echo a \\\n  {file}",
+        // A `\` does not carry a comment on to the next line.
+        "echo a # x \\\necho {file}",
     ] {
         assert!(RunTemplate::parse(t).is_ok(), "{t}");
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn hostile_values_stay_one_word_for_sh() {
+    // Each payload, if it ran, would make a file in the scratch directory the shell
+    // runs in: the check that nothing ran looks there.
     let hostile = [
         "x; rm -rf ~",
-        "$(touch /tmp/pwned)",
+        "$(touch pwned)",
+        "x\ntouch pwned-newline",
+        "x # c\ntouch pwned-comment",
+        "x\n#\ntouch pwned-after",
+        "x <<EOF\ntouch pwned-heredoc\nEOF",
+        "'\ntouch pwned-quote\n'",
         "`id`",
         "it's",
         "a\"b",
@@ -121,7 +139,9 @@ fn hostile_values_stay_one_word_for_sh() {
         "#{pane_id}",
     ];
     let dir = scratch("hostile");
-    let t = RunTemplate::parse("printf '%s\\n' {branch}").expect("ok");
+    let t =
+        RunTemplate::parse("# a comment line first, then\nprintf '%s\\n' {branch} # and one after")
+            .expect("ok");
     for h in hostile {
         let line = t.expand(|_| Some(h.to_owned())).expect("set");
         let out = std::process::Command::new("sh")
@@ -159,6 +179,12 @@ fn a_missing_or_empty_variable_hides_the_action_and_never_runs_it_empty() {
     assert!(matching(std::slice::from_ref(&a), &cx).is_empty());
     let mut empty = cx.clone();
     empty.values.insert(Var::Mr, String::new());
+    assert_eq!(
+        a.check(&empty),
+        Err(Hidden::Missing(Var::Mr)),
+        "listing too"
+    );
+    assert!(matching(std::slice::from_ref(&a), &empty).is_empty());
     assert_eq!(a.prepare(&empty), Err(Hidden::Missing(Var::Mr)));
     let mut nul = cx.clone();
     nul.values.insert(Var::Mr, "3\x006".to_owned());
@@ -175,6 +201,15 @@ fn a_missing_or_empty_variable_hides_the_action_and_never_runs_it_empty() {
     assert_eq!(p.line, "tuicr '36'");
     assert_eq!(p.argv, ["sh", "-c", "tuicr '36'"]);
     assert_eq!(p.cwd.as_deref(), Some("/path/to/api"));
+    // A worktree given over the checkout's is where it runs, too.
+    let mut moved = with.clone();
+    moved
+        .values
+        .insert(Var::Worktree, "/path/to/other".to_owned());
+    assert_eq!(
+        a.prepare(&moved).expect("shown").cwd.as_deref(),
+        Some("/path/to/other")
+    );
 }
 
 #[test]
@@ -315,6 +350,30 @@ fn forges_are_told_from_origins_host() {
 }
 
 #[test]
+fn a_self_hosted_forge_is_told_from_git_spices_config() {
+    let config = "spice.forge.gitlab.url https://git.example.com\n\
+                  spice.forge.github.url https://code.example.org/\n";
+    for (remote, forge) in [
+        ("git@git.example.com:team/api.git", Some(Forge::Gitlab)),
+        ("https://git.example.com/team/api", Some(Forge::Gitlab)),
+        (
+            "ssh://git@code.example.org:2222/team/api",
+            Some(Forge::Github),
+        ),
+        ("https://other.example.com/team/api", None),
+    ] {
+        assert_eq!(Forge::of_spice_config(remote, config), forge, "{remote}");
+    }
+    // A checkout that knows its forge so matches `remote:`.
+    let mut c = checkout("/path/to/api", "main", "git@git.example.com:team/api.git");
+    let cx = pane_in(Some(c.clone()), None);
+    let a = def("name: a\nrun: x\nwhen:\n  remote: [gitlab]\n");
+    assert!(a.check(&cx).is_err(), "the host name does not say");
+    c.forge = Some(Forge::Gitlab);
+    assert!(a.check(&pane_in(Some(c), None)).is_ok());
+}
+
+#[test]
 fn keys_are_one_key_in_tdes_notation() {
     assert_eq!(ActionKey::parse("g").map(|k| k.key()), Ok(Key::Char('g')));
     assert_eq!(ActionKey::parse("C-g").map(|k| k.key()), Ok(Key::Ctrl('g')));
@@ -349,6 +408,16 @@ fn validate_refuses_twice_defined_names_auto_without_on_bad_globs_and_shared_key
     ];
     let err = validate(&keys).expect_err("shared key").1;
     assert!(err.contains("also \"a\"'s"), "{err}");
+    let rex = [
+        def("name: lazy-git\nrun: x\n"),
+        def("name: lazy_git\nrun: y\n"),
+    ];
+    let (at, err) = validate(&rex).expect_err("one Rex name");
+    assert_eq!(at, "actions[lazy_git]");
+    assert!(
+        err.contains("\"lazy-git\" and \"lazy_git\" differ only in - and _"),
+        "{err}"
+    );
 }
 
 #[test]

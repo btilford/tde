@@ -222,21 +222,7 @@ fn local(config: &Config, target: &str) -> Result<Aim> {
         std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
     let m = kind.map(|k| mux::local(k, SystemRunner, host.clone(), Profile::Personal, env));
     let own = m.as_ref().and_then(|m| m.own_pane());
-    let resolved = resolve(&items, &host, target, |_| own.clone());
-    let (cx, shown) = match resolved {
-        Ok(r) => r,
-        // No multiplexer pane to read: this directory, on this machine.
-        Err(_) if target == "@pane" || own.is_none() && target.starts_with('%') => (
-            Context {
-                host: Some(host.to_string()),
-                local: true,
-                dir: Some(cwd.clone()),
-                ..Context::default()
-            },
-            cwd.clone(),
-        ),
-        Err(e) => return Err(e),
-    };
+    let (cx, shown) = resolve_or_here(&items, &host, target, own, &cwd)?;
     let opener = match m {
         Some(m) => Opener::Mux(Box::new(
             crate::lineage::bridge(m, &items, cwd).with_current(current),
@@ -254,6 +240,31 @@ fn local(config: &Config, target: &str) -> Result<Aim> {
     })
 }
 
+/// [`resolve`] on this machine, where `own` is the pane tde runs in. With no pane
+/// (no multiplexer, or not in one of its panes), `@pane` and a pane id are this
+/// directory, `cwd`. Any other failure is an error: a pane that is there but cannot
+/// be read is never quietly swapped for this directory.
+fn resolve_or_here(
+    items: &[Item],
+    host: &tde_core::HostId,
+    target: &str,
+    own: Option<ItemId>,
+    cwd: &str,
+) -> Result<(Context, String)> {
+    if own.is_none() && (target == "@pane" || target.starts_with('%')) {
+        return Ok((
+            Context {
+                host: Some(host.to_string()),
+                local: true,
+                dir: Some(cwd.to_owned()),
+                ..Context::default()
+            },
+            cwd.to_owned(),
+        ));
+    }
+    resolve(items, host, target, |_| own.clone())
+}
+
 /// The context of `target` among `items`: `@pane` or a pane id (`%3`) through
 /// `pane`, which names the pane's item; anything else a session or agent row by
 /// name.
@@ -264,17 +275,18 @@ fn resolve(
     pane: impl Fn(Option<&str>) -> Option<ItemId>,
 ) -> Result<(Context, String)> {
     let entries = Entries::build(&Graph::build(items.to_vec())?);
+    // A pane's context: the agent running in it, if one is.
+    let of_pane = |item: &Item| {
+        let agent = entries
+            .rows
+            .iter()
+            .find(|e| e.pane.as_ref() == Some(&item.id) && e.kind == EntityKind::Agent);
+        pane_context(item, agent, &item.host == local)
+    };
     // An item id, as a surface names its row: `pane:<host>:tmux/%3`.
     if let Some(item) = items.iter().find(|i| i.id.as_str() == target) {
         if matches!(item.detail, Detail::Pane { .. }) {
-            let agent = entries
-                .rows
-                .iter()
-                .find(|e| e.pane.as_ref() == Some(&item.id) && e.kind == EntityKind::Agent);
-            return Ok((
-                pane_context(item, agent, &item.host == local),
-                item.name.clone(),
-            ));
+            return Ok((of_pane(item), item.name.clone()));
         }
         if let Some(row) = entries.rows.iter().find(|e| e.id == item.id) {
             return Ok((context_of(row), row.name.clone()));
@@ -290,12 +302,8 @@ fn resolve(
         if !matches!(item.detail, Detail::Pane { .. }) {
             bail!("{id} is not a pane");
         }
-        let agent = entries
-            .rows
-            .iter()
-            .find(|e| e.pane.as_ref() == Some(&item.id) && e.kind == EntityKind::Agent);
         let shown = raw.map_or_else(|| "the pane you are in".to_owned(), |p| format!("pane {p}"));
-        return Ok((pane_context(item, agent, &item.host == local), shown));
+        return Ok((of_pane(item), shown));
     }
     let name = target.strip_prefix('@').unwrap_or(target);
     let row = entries
@@ -368,15 +376,45 @@ pub(crate) fn launch(
     }
     let argv = crate::split::tde_argv(config_path, &args).map_err(|e| format!("{e:#}"))?;
     let mut cmd = std::process::Command::new(&argv[0]);
+    // What goes wrong after the check (the multiplexer refusing to open it) is
+    // written to the actions log in tde's state directory: the surface has moved on.
+    let log = tde_store::state_dir()
+        .ok()
+        .and_then(|dir| action_log(&dir, name, target))
+        .map(|(file, _)| file);
+    let stderr = log.map_or_else(std::process::Stdio::null, std::process::Stdio::from);
     cmd.args(&argv[1..])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(stderr);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     cmd.spawn()
         .map(|_| format!("opening {name}"))
         .map_err(|e| format!("tde run {name}: {e}"))
+}
+
+/// The name of the actions log, in tde's state directory.
+const ACTION_LOG: &str = "actions.log";
+
+/// The actions log in `state`, opened to append, with a line naming the run that
+/// follows: what a `tde run` launched from a surface writes its errors to. `None`
+/// when it cannot be opened (the run's errors are then lost, not its launch).
+fn action_log(
+    state: &Path,
+    name: &str,
+    target: &str,
+) -> Option<(std::fs::File, std::path::PathBuf)> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(state).ok()?;
+    let path = state.join(ACTION_LOG);
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&path).ok()?;
+    writeln!(file, "{} tde run {name} --target {target}", unix_now()).ok()?;
+    Some((file, path))
 }
 
 #[cfg(test)]
@@ -389,6 +427,42 @@ mod tests {
         assert_eq!(s.get(&Var::File).map(String::as_str), Some("src/a b.rs"));
         assert!(sets(&["nope=1".to_owned()]).is_err());
         assert!(sets(&["file".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn with_no_pane_the_target_is_this_directory_and_an_unreadable_pane_is_an_error() {
+        let items = Fake::sample().snapshot().expect("sample");
+        let host = tde_core::HostId::new("host-a");
+        let (cx, shown) =
+            resolve_or_here(&items, &host, "@pane", None, "/path/to/here").expect("no pane");
+        assert_eq!(cx.dir.as_deref(), Some("/path/to/here"));
+        assert_eq!(shown, "/path/to/here");
+        // In a pane the snapshot does not have: said, never run here instead.
+        let gone = Some(ItemId::new("pane:host-a:%99"));
+        let err = resolve_or_here(&items, &host, "@pane", gone, "/path/to/here")
+            .expect_err("a pane it cannot read");
+        assert!(err.to_string().contains("not in the snapshot"), "{err:#}");
+        // A name that is no row is an error with or without a pane.
+        assert!(resolve_or_here(&items, &host, "@nosuch", None, "/path/to/here").is_err());
+    }
+
+    #[test]
+    fn the_actions_log_is_appended_to_with_a_line_per_run() {
+        let dir =
+            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/tmp"))
+                .join(format!("tde-action-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (_, path) = action_log(&dir, "lazygit", "%3").expect("opened");
+        assert!(action_log(&dir, "review", "@pane").is_some());
+        let text = std::fs::read_to_string(&path).expect("written");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].ends_with(" tde run lazygit --target %3"), "{text}");
+        assert!(
+            lines[1].ends_with(" tde run review --target @pane"),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

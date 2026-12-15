@@ -191,7 +191,8 @@ impl Config {
     /// Parse config text. `path` is only used in error messages.
     pub fn parse(text: &str, path: &Path) -> Result<Self, ConfigError> {
         let config: Self = parse_strict(text, path)?;
-        config.validate(path)?;
+        let origins = crate::layers::origins_of(text, path);
+        config.validate_with(|k| origins.get(k), path)?;
         Ok(config)
     }
 
@@ -202,10 +203,11 @@ impl Config {
     }
 
     /// [`Config::validate`], naming the file that set the entry at fault. `origin`
-    /// maps an entry (`lenses[name]`) to its file; `path` stands in when it knows none.
+    /// maps an entry (`lenses[name]`) to where it was set; `path` stands in when it
+    /// knows none. An action's error names its line and column too.
     pub(crate) fn validate_with<'a>(
         &self,
-        origin: impl Fn(&str) -> Option<&'a Path>,
+        origin: impl Fn(&str) -> Option<&'a crate::layers::Origin>,
         path: &Path,
     ) -> Result<(), ConfigError> {
         crate::bookmarks::validate(&self.bookmarks).map_err(|message| ConfigError::Merge {
@@ -225,7 +227,12 @@ impl Config {
         Lenses::resolve(&self.lenses, &self.groups)
             .map(drop)
             .map_err(|e| ConfigError::Merge {
-                message: format!("{}: {e}", origin(&e.entry()).unwrap_or(path).display()),
+                message: format!(
+                    "{}: {e}",
+                    origin(&e.entry())
+                        .map_or(path, |o| o.file.as_path())
+                        .display()
+                ),
             })?;
         crate::layout::validate(&self.layouts).map_err(|message| ConfigError::Merge {
             message: format!("{}: {message}", path.display()),
@@ -244,8 +251,19 @@ impl Config {
                 message: format!("{}: {message}", path.display()),
             })?;
         crate::custom_actions::validate(&self.actions).map_err(|(entry, message)| {
-            ConfigError::Merge {
-                message: format!("{}: {message}", origin(&entry).unwrap_or(path).display()),
+            match origin(&entry) {
+                Some(o) if o.line > 0 => ConfigError::Parse {
+                    path: o.file.clone(),
+                    line: o.line,
+                    column: o.column,
+                    message,
+                },
+                o => ConfigError::Merge {
+                    message: format!(
+                        "{}: {message}",
+                        o.map_or(path, |o| o.file.as_path()).display()
+                    ),
+                },
             }
         })
     }
@@ -670,8 +688,15 @@ mod tests {
         assert_eq!(line, 2, "{message}");
         let (line, _, message) = parse_err("actions:\n  - name: a\n    rnu: x\n");
         assert_eq!(line, 3, "{message}");
-        let err = parse("actions:\n  - name: a\n    run: x\n  - name: a\n    run: y\n")
-            .expect_err("twice");
-        assert!(err.to_string().contains("defined twice"), "{err}");
+        // A check across actions names the line and column of the one at fault.
+        let (line, column, message) =
+            parse_err("actions:\n  - name: a\n    run: x\n  - name: a\n    run: y\n");
+        assert_eq!((line, column), (4, 5), "{message}");
+        assert!(message.contains("defined twice"), "{message}");
+        let (line, column, message) = parse_err(
+            "actions:\n  - name: lazy-git\n    run: x\n  - name: b\n    run: y\n  - name: lazy_git\n    run: z\n",
+        );
+        assert_eq!((line, column), (6, 5), "{message}");
+        assert!(message.contains("differ only in - and _"), "{message}");
     }
 }

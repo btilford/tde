@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use tde_core::custom_actions::{Checkout, Facts};
+use tde_core::custom_actions::{Checkout, Facts, Forge};
 
 use crate::Runner;
 use crate::projects::link::repo_of;
@@ -34,11 +34,34 @@ impl<R: Runner> Facts for GitFacts<R> {
             .ok()
             .map(|b| b.trim().to_owned())
             .filter(|b| !b.is_empty());
+        // A host whose name does not say its forge: git-spice may have been told
+        // (`spice.forge.gitlab.url`). One local `git config`, no network.
+        let forge = repo
+            .remote
+            .as_deref()
+            .filter(|r| Forge::of_remote(r).is_none())
+            .and_then(|r| {
+                let config = self
+                    .0
+                    .stdout(
+                        "git",
+                        &[
+                            "-C",
+                            &repo.worktree,
+                            "config",
+                            "--get-regexp",
+                            r"^spice\.forge\.",
+                        ],
+                    )
+                    .ok()?;
+                Forge::of_spice_config(r, &config)
+            });
         Some(Checkout {
             worktree: repo.worktree,
             main: repo.main,
             branch,
             remote: repo.remote,
+            forge,
         })
     }
 
@@ -78,6 +101,7 @@ impl Facts for SampleFacts {
             main: top,
             branch: Some(if name == "web" { "feat/login" } else { "main" }.to_owned()),
             remote: Some(format!("{forge}{name}.git")),
+            forge: None,
         })
     }
 
@@ -121,9 +145,30 @@ mod tests {
                 main: "/path/to/api".to_owned(),
                 branch: Some("feat/x".to_owned()),
                 remote: Some("https://github.com/team/api.git".to_owned()),
+                forge: None,
             }
         );
         assert!(c.is_linked());
         assert_eq!(GitFacts(FixtureRunner::new()).checkout("/nowhere"), None);
+    }
+
+    #[test]
+    fn a_self_hosted_origin_takes_its_forge_from_git_spices_config() {
+        let r = FixtureRunner::new()
+            .with(
+                "git -C /path/to/api --no-optional-locks rev-parse \
+                 --path-format=absolute --show-toplevel --git-common-dir",
+                CommandOutput::ok("/path/to/api\n/path/to/api/.git\n"),
+            )
+            .with_file(
+                "/path/to/api/.git/config",
+                "[remote \"origin\"]\n\turl = git@git.example.com:team/api.git\n",
+            )
+            .with(
+                "git -C /path/to/api config --get-regexp ^spice\\.forge\\.",
+                CommandOutput::ok("spice.forge.gitlab.url https://git.example.com\n"),
+            );
+        let c = GitFacts(r).checkout("/path/to/api").expect("a checkout");
+        assert_eq!(c.forge, Some(Forge::Gitlab));
     }
 }

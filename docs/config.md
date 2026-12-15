@@ -562,6 +562,11 @@ same float, `label = "tde · observe"`, running `{ "tde", "observe" }`.
 
 `p`, `'`, `:`, `o`, `x` and `?` are the sub-prefix's own: a two-key `keys.attention`,
 `keys.dash` or `keys.context_toggle` that starts with the sub-prefix may not use them.
+
+**Upgrading: `x` is new.** It is reserved for [actions](actions.md) whether or not
+you declare any. If your `keys.attention`, `keys.dash` or `keys.context_toggle` is
+`a x`, move it to another key: until you do, `tde keys export` (and so the
+binds it writes) fails with `keys.…: a x is the sub-prefix's actions key`.
 With a one-key `keys.nav_toggle` there is no sub-prefix and no which-key. The bare
 `prefix C-s`, `prefix '` and `prefix :` binds stay as they were.
 

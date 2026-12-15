@@ -447,7 +447,7 @@
       "type": "object"
     },
     "Forge": {
-      "description": "A forge, from the `origin` remote's host: `github` when it names GitHub,\n`gitlab` when it names GitLab.",
+      "description": "A forge, from the `origin` remote's host: `github` when it names GitHub,\n`gitlab` when it names GitLab, or the forge git-spice is told is at that host\n(`spice.forge.gitlab.url`, [`Checkout::forge`]) for a self-hosted one.",
       "oneOf": [
         {
           "const": "github",

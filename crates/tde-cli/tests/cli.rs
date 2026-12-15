@@ -10430,6 +10430,14 @@ fn tde_run_lists_each_action_and_whether_it_applies() {
         out.contains("notes    hidden · {file} has no value here"),
         "{out}"
     );
+    // An empty --set is no value: the list says so, as running it would.
+    let o = run_with(&config, &["--fake", "--target", "web", "--set", "mr="]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains("review   hidden · {mr} has no value here"),
+        "{out}"
+    );
 }
 
 #[test]

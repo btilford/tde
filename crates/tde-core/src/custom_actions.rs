@@ -14,8 +14,9 @@
 //! - Every value is single-quoted when it is put in ([`shell_quote`]), and the line
 //!   is run by `sh -c` as one argument, never by the user's shell (which may be
 //!   fish). A variable may therefore only stand where a quoted word means the value
-//!   and nothing else: bare, outside quotes, backticks and here-documents. A template
-//!   that puts one anywhere else is refused when the config loads, with its line and
+//!   and nothing else: bare, outside quotes, backticks, here-documents and `#`
+//!   comments (a newline in a value would end the comment and run what follows). A
+//!   template that puts one anywhere else is refused when the config loads, with its line and
 //!   column ([`RunTemplate::parse`]).
 //! - A variable with no value hides the action: it is never run with an empty one
 //!   ([`ActionDef::prepare`]).
@@ -134,6 +135,12 @@ impl RunTemplate {
         let mut lit = String::new();
         let mut quote = Quote::None;
         let mut heredoc = false;
+        // In a `#` comment, to the end of its line: the shell reads nothing there,
+        // and a newline in a value would end the comment and run what follows.
+        let mut comment = false;
+        // Whether the next character starts a word: only there does `#` start a
+        // comment (`a#b` is one word, `$#` a parameter).
+        let mut word_start = true;
         let mut i = 0;
         while i < chars.len() {
             let c = chars[i];
@@ -141,6 +148,7 @@ impl RunTemplate {
             // `{{` and `}}` are literal braces wherever they are.
             if (c == '{' || c == '}') && next == Some(c) {
                 lit.push(c);
+                word_start = false;
                 i += 2;
                 continue;
             }
@@ -150,47 +158,79 @@ impl RunTemplate {
             {
                 let name: String = chars[i + 1..i + 1 + len].iter().collect();
                 if !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase()) {
-                    let var = Var::from_name(&name).ok_or_else(|| {
-                        format!(
-                            "unknown variable {{{name}}}: the variables are {}",
-                            Var::ALL.map(|v| v.to_string()).join(" ")
-                        )
-                    })?;
-                    match quote {
-                        Quote::None if heredoc => {
+                    let known = Var::from_name(&name);
+                    match known {
+                        Some(var) if comment => {
                             return Err(format!(
-                                "{var} is after a here-document (`<<`), where the shell \
-                                 would expand what is in its value"
+                                "{var} is in a shell comment (after #): the shell would not \
+                                 read it, and a newline in its value would end the comment"
                             ));
                         }
-                        Quote::None => {}
-                        Quote::Single | Quote::Double => {
+                        // An unknown name in a comment is only words.
+                        None if comment => {}
+                        None => {
                             return Err(format!(
-                                "{var} is inside quotes: write it bare, tde quotes its value"
+                                "unknown variable {{{name}}}: the variables are {}",
+                                Var::ALL.map(|v| v.to_string()).join(" ")
                             ));
                         }
-                        Quote::Backtick => {
-                            return Err(format!(
-                                "{var} is inside backticks: use $( ) instead, tde quotes its value"
-                            ));
+                        Some(var) => {
+                            match quote {
+                                Quote::None if heredoc => {
+                                    return Err(format!(
+                                        "{var} is after a here-document (`<<`), where the \
+                                         shell would expand what is in its value"
+                                    ));
+                                }
+                                Quote::None => {}
+                                Quote::Single | Quote::Double => {
+                                    return Err(format!(
+                                        "{var} is inside quotes: write it bare, tde quotes its value"
+                                    ));
+                                }
+                                Quote::Backtick => {
+                                    return Err(format!(
+                                        "{var} is inside backticks: use $( ) instead, tde \
+                                         quotes its value"
+                                    ));
+                                }
+                            }
+                            if !lit.is_empty() {
+                                parts.push(Part::Lit(std::mem::take(&mut lit)));
+                            }
+                            parts.push(Part::Var(var));
+                            word_start = false;
+                            i += len + 2;
+                            continue;
                         }
                     }
-                    if !lit.is_empty() {
-                        parts.push(Part::Lit(std::mem::take(&mut lit)));
-                    }
-                    parts.push(Part::Var(var));
-                    i += len + 2;
-                    continue;
                 }
             }
             lit.push(c);
+            if comment {
+                // Quotes and backslashes mean nothing here; only a newline ends it.
+                if c == '\n' {
+                    comment = false;
+                    word_start = true;
+                }
+                i += 1;
+                continue;
+            }
             match (quote, c) {
                 (Quote::None | Quote::Double | Quote::Backtick, '\\') => {
                     if let Some(n) = next {
                         lit.push(n);
                         i += 1;
+                        // `\` then a newline joins the lines: the word goes on as
+                        // it was.
+                        if n != '\n' {
+                            word_start = false;
+                        }
                     }
+                    i += 1;
+                    continue;
                 }
+                (Quote::None, '#') if word_start => comment = true,
                 (Quote::None, '\'') => quote = Quote::Single,
                 (Quote::None, '"') => quote = Quote::Double,
                 (Quote::None, '`') => quote = Quote::Backtick,
@@ -200,6 +240,9 @@ impl RunTemplate {
                 }
                 _ => {}
             }
+            word_start = quote == Quote::None
+                && !comment
+                && (c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>'));
             i += 1;
         }
         if quote != Quote::None {
@@ -365,7 +408,8 @@ pub enum Inside {
 }
 
 /// A forge, from the `origin` remote's host: `github` when it names GitHub,
-/// `gitlab` when it names GitLab.
+/// `gitlab` when it names GitLab, or the forge git-spice is told is at that host
+/// (`spice.forge.gitlab.url`, [`Checkout::forge`]) for a self-hosted one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Forge {
@@ -387,6 +431,28 @@ impl Forge {
         } else {
             None
         }
+    }
+
+    /// The forge of `remote` among git-spice's forge URLs (`spice.forge.gitlab.url
+    /// https://git.example.com`, as `git config --get-regexp` lists them): the one
+    /// whose host is `remote`'s. `None` when none is.
+    pub fn of_spice_config(remote: &str, config: &str) -> Option<Self> {
+        let key = crate::model::remote_key(remote)?;
+        let host = key.split('/').next()?;
+        config.lines().find_map(|line| {
+            let (name, url) = line.trim().split_once(char::is_whitespace)?;
+            let forge = match name.strip_prefix("spice.forge.")?.strip_suffix(".url")? {
+                "github" => Self::Github,
+                "gitlab" => Self::Gitlab,
+                _ => return None,
+            };
+            let url = url.trim();
+            let authority = url.split_once("://").map_or(url, |(_, rest)| rest);
+            let authority = authority.split('/').next()?;
+            let theirs = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            let theirs = theirs.split_once(':').map_or(theirs, |(h, _)| h);
+            theirs.eq_ignore_ascii_case(host).then_some(forge)
+        })
     }
 }
 
@@ -580,7 +646,8 @@ pub struct Prepared {
     pub line: String,
     /// The program and its arguments: `sh -c <line>`. Never read by another shell.
     pub argv: Vec<String>,
-    /// Where it runs: the checkout's top directory, else the row's directory.
+    /// Where it runs: `{worktree}` (the checkout's top directory, or what `--set
+    /// worktree=…` gives), else the row's directory.
     pub cwd: Option<String>,
     /// Where it opens.
     pub open: Open,
@@ -606,11 +673,8 @@ impl ActionDef {
             title: format!("tde · {}", self.name),
             argv: vec!["sh".to_owned(), "-c".to_owned(), line.clone()],
             line,
-            cwd: cx
-                .checkout
-                .as_ref()
-                .map(|c| c.worktree.clone())
-                .or_else(|| cx.dir.clone()),
+            // `{worktree}`'s value, so `--set worktree=…` moves both together.
+            cwd: cx.value(Var::Worktree).or_else(|| cx.dir.clone()),
             open: self.open,
         })
     }
@@ -618,6 +682,23 @@ impl ActionDef {
     /// Whether it needs the change request read: its template or `when` names it.
     pub fn needs_change(&self) -> bool {
         self.run.vars().contains(&Var::Mr) || self.when.kind.contains(&Kind::Mr)
+    }
+
+    /// Whether it applies, or what it runs, depends on what git says of the
+    /// row's directory ([`Context::probe`]): a `when` on the checkout, or a variable
+    /// read from it. A surface can offer one that does not at once, before git
+    /// answers.
+    pub fn needs_facts(&self) -> bool {
+        let w = &self.when;
+        w.inside.is_some()
+            || !w.remote.is_empty()
+            || !w.files.is_empty()
+            || self.needs_change()
+            || self
+                .run
+                .vars()
+                .iter()
+                .any(|v| matches!(v, Var::Worktree | Var::Repo | Var::Branch))
     }
 }
 
@@ -656,8 +737,9 @@ pub fn find<'a>(actions: &'a [ActionDef], name: &str) -> Result<&'a ActionDef, U
         })
 }
 
-/// The checks on `actions:` a parse cannot make: names are unique, `auto` has
-/// events, `files` are relative globs, and no two actions share a key.
+/// The checks on `actions:` a parse cannot make: names are unique (also with `-`
+/// read as `_`, as Rex names them), `auto` has events, `files` are relative globs,
+/// and no two actions share a key.
 pub fn validate(actions: &[ActionDef]) -> Result<(), (String, String)> {
     let mut names = BTreeSet::new();
     let mut keys: BTreeMap<Key, &str> = BTreeMap::new();
@@ -665,6 +747,22 @@ pub fn validate(actions: &[ActionDef]) -> Result<(), (String, String)> {
         let at = format!("actions[{}]", a.name);
         if !names.insert(a.name.as_str()) {
             return Err((at, format!("action {:?} is defined twice", a.name)));
+        }
+        // Rex action names cannot hold `-`: `tde keys export rex` writes `_` for it,
+        // so two names that differ only there would bind one Rex action.
+        if let Some(other) = actions
+            .iter()
+            .take_while(|o| !std::ptr::eq(*o, a))
+            .find(|o| o.name != a.name && o.name.replace('-', "_") == a.name.replace('-', "_"))
+        {
+            return Err((
+                at,
+                format!(
+                    "actions {:?} and {:?} differ only in - and _, which name the same \
+                     Rex action; rename one",
+                    other.name, a.name
+                ),
+            ));
         }
         if a.auto && a.on.is_empty() {
             return Err((
@@ -778,6 +876,9 @@ pub struct Checkout {
     pub branch: Option<String>,
     /// `origin`'s URL.
     pub remote: Option<String>,
+    /// The forge `origin` is on when its host name does not say
+    /// ([`Forge::of_spice_config`]): a self-hosted GitLab.
+    pub forge: Option<Forge>,
 }
 
 impl Checkout {
@@ -850,10 +951,12 @@ impl Context {
         }
     }
 
-    /// The value of `var` here, `None` when it has none.
+    /// The value of `var` here, `None` when it has none. An empty value is none, set
+    /// or not: `--set mr=` hides an action that needs `{mr}`, here as in
+    /// [`ActionDef::prepare`].
     pub fn value(&self, var: Var) -> Option<String> {
         if let Some(v) = self.values.get(&var) {
-            return Some(v.clone());
+            return Some(v.clone()).filter(|v| !v.is_empty());
         }
         let checkout = self.checkout.as_ref();
         match var {
@@ -871,7 +974,8 @@ impl Context {
 
     /// The forge of the checkout's `origin`.
     pub fn forge(&self) -> Option<Forge> {
-        Forge::of_remote(self.checkout.as_ref()?.remote.as_deref()?)
+        let c = self.checkout.as_ref()?;
+        Forge::of_remote(c.remote.as_deref()?).or(c.forge)
     }
 
     /// Whether the row is of `kind`.

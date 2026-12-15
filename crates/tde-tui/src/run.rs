@@ -457,64 +457,71 @@ pub fn run_fed(
                 last_tick = Instant::now();
                 continue;
             }
-            // A preview being read arrives with no key, and a live screen is read
-            // again when it is due: wake for whichever comes first. A source still
-            // out is pumped every FEED_TICK, and a spinner turns on its frame.
-            let previewing = portal.preview_busy() || portal.preview_due().is_some();
-            let fed = feed
-                .loading()
-                .then(|| Redraw::wait(FEED_TICK, look.motion(), spinning));
-            let wait = [
-                wake_in(portal.preview_busy(), portal.preview_due(), tick_left),
-                fed,
-                logos.waiting().then_some(FEED_TICK),
-            ]
-            .into_iter()
-            .flatten()
-            .min();
-            let Some((ev, replayed)) = logos.active.next(|| match wait {
-                Some(wait) => event::poll(wait),
-                None => Ok(true),
-            })?
-            else {
-                // A preview may have come in: draw it.
-                redraw.mark_if(previewing);
-                continue;
-            };
-            redraw.mark();
-            logos
-                .active
-                .uploads
-                .on_event(&ev, Instant::now(), &mut io::stdout())?;
-            let outcome = match ev {
-                Event::Key(k) if !replayed && late_key(&mut logos.active.late, &k) => {
-                    Outcome::Continue
-                }
-                Event::Key(k) if k.kind == KeyEventKind::Press => portal.handle(decode(k)),
-                Event::Paste(text) => {
-                    portal.paste(&text);
-                    Outcome::Continue
-                }
-                Event::Mouse(m) if opts.mouse => match m.kind {
-                    MouseEventKind::Down(MouseButton::Left) => {
-                        let now = Instant::now();
-                        let double = last_click.is_some_and(|(x, y, at)| {
-                            x == m.column && y == m.row && now.duration_since(at) < DOUBLE_CLICK
-                        });
-                        last_click = (!double).then_some((m.column, m.row, now));
-                        portal.click(m.column, m.row, double)
-                    }
-                    MouseEventKind::ScrollDown => {
-                        portal.wheel(true);
+            // An action run before git had answered for its row opens now that it
+            // has, as if its key had just been pressed.
+            let outcome = if let Some(req) = portal.ready_action() {
+                redraw.mark();
+                Outcome::Run(req)
+            } else {
+                // A preview being read arrives with no key, and a live screen is read
+                // again when it is due: wake for whichever comes first. A source still
+                // out is pumped every FEED_TICK, and a spinner turns on its frame.
+                let previewing = portal.preview_busy() || portal.preview_due().is_some();
+                let fed = feed
+                    .loading()
+                    .then(|| Redraw::wait(FEED_TICK, look.motion(), spinning));
+                let wait = [
+                    wake_in(portal.preview_busy(), portal.preview_due(), tick_left),
+                    fed,
+                    logos.waiting().then_some(FEED_TICK),
+                ]
+                .into_iter()
+                .flatten()
+                .min();
+                let Some((ev, replayed)) = logos.active.next(|| match wait {
+                    Some(wait) => event::poll(wait),
+                    None => Ok(true),
+                })?
+                else {
+                    // A preview may have come in: draw it.
+                    redraw.mark_if(previewing);
+                    continue;
+                };
+                redraw.mark();
+                logos
+                    .active
+                    .uploads
+                    .on_event(&ev, Instant::now(), &mut io::stdout())?;
+                match ev {
+                    Event::Key(k) if !replayed && late_key(&mut logos.active.late, &k) => {
                         Outcome::Continue
                     }
-                    MouseEventKind::ScrollUp => {
-                        portal.wheel(false);
+                    Event::Key(k) if k.kind == KeyEventKind::Press => portal.handle(decode(k)),
+                    Event::Paste(text) => {
+                        portal.paste(&text);
                         Outcome::Continue
                     }
+                    Event::Mouse(m) if opts.mouse => match m.kind {
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            let now = Instant::now();
+                            let double = last_click.is_some_and(|(x, y, at)| {
+                                x == m.column && y == m.row && now.duration_since(at) < DOUBLE_CLICK
+                            });
+                            last_click = (!double).then_some((m.column, m.row, now));
+                            portal.click(m.column, m.row, double)
+                        }
+                        MouseEventKind::ScrollDown => {
+                            portal.wheel(true);
+                            Outcome::Continue
+                        }
+                        MouseEventKind::ScrollUp => {
+                            portal.wheel(false);
+                            Outcome::Continue
+                        }
+                        _ => Outcome::Continue,
+                    },
                     _ => Outcome::Continue,
-                },
-                _ => Outcome::Continue,
+                }
             };
             match outcome {
                 Outcome::Continue => {}

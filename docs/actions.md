@@ -21,11 +21,11 @@ actions:
 
 | Field | What it is |
 | --- | --- |
-| `name` | Letters, digits, `-` and `_`. What `:run` and `tde run` take. Unique across the config and its drop-ins. |
+| `name` | Letters, digits, `-` and `_`. What `:run` and `tde run` take. Unique across the config and its drop-ins, also with `-` read as `_` (Rex names its action `tde_run_<name>` with `_` for `-`, so `lazy-git` and `lazy_git` would collide). |
 | `run` | The command line, with variables in braces (below). |
 | `when` | Where it applies. Every part set must hold; with none set it applies everywhere. |
 | `open` | `popup` (the default) or `split`. |
-| `key` | One key after `prefix a x`. Two actions may not share one. |
+| `key` | One key after `prefix a x`. Two actions may not share one. In the portal's actions menu, a key the menu reads itself (`q`, `j`, `k`, or a built-in item's letter) gives the action a digit there instead. |
 | `on`, `auto` | The events it is suggested on (`agent.done`, `mr.opened`, `pipeline.failed`, `plan.changed`). Checked when the config loads; nothing acts on them yet. `auto` needs `on`. |
 
 A drop-in in `config.d/` that names an action already declared replaces that action
@@ -39,23 +39,44 @@ whole; a new name is added ([drop-ins](config.md#drop-ins-and-merge-rules)).
 | `{repo}` | `owner/name` from the checkout's `origin` |
 | `{branch}` | The branch checked out there |
 | `{mr}` | The number of the branch's change request, as git-spice knows it |
-| `{file}`, `{plan}` | Only what the surface or `--set` gives |
+| `{file}`, `{plan}` | Only what `--set` gives |
 | `{host}` | The row's host |
 
 **A variable with no value hides the action.** It is never run with an empty one:
 the actions menu leaves it out, and `:run` and `tde run` say which variable is
-missing. An empty value counts as missing.
+missing. An empty value counts as missing, `--set mr=` included.
+
+Where the values come from today:
+
+- `{mr}` comes only from git-spice's record of the branch (`git-spice log`), read on
+  this machine. tde asks no forge for it, so a branch git-spice does not track has
+  none: `--set mr=36` gives it one.
+- `{file}` and `{plan}` come only from `--set`. No surface picks a file or a plan
+  for them yet, so an action that needs one is hidden in the menus.
+- `--set worktree=…` is also the directory the action runs in.
 
 **Every value is quoted.** Each one goes in single-quoted, and the line runs as
 `sh -c '<line>'`, whatever your login shell is. A branch named `x; rm -rf ~` or a
 file named `$(reboot)` is one word to the command. For that to hold, a variable may
 only stand bare: one inside quotes, backticks or a here-document is refused when the
-config loads, with its line and column. `{{` and `}}` are literal braces; `${HOME}`
-is the shell's own.
+config loads, with its line and column. So is one in a `#` comment: the shell would
+not read it, and a newline in its value would end the comment and run what follows.
+`{{` and `}}` are literal braces; `${HOME}` is the shell's own.
+
+**Quoting holds for one shell only.** A command that reads its argument as shell
+again undoes it: `eval {file}`, `sh -c {file}`, `bash -c {branch}`, `ssh my-host
+{file}` (ssh joins its arguments into a line the far shell reads), `tmux
+run-shell {file}`, `xargs sh -c`. The value then runs as code there. Pass a value
+to such a command as data (`sh -c 'nvim "$1"' sh {file}`), or not at all.
+
+**Actions need a POSIX shell.** They run through `sh -c`. On macOS and Linux that is
+always there; Windows is not supported yet.
 
 The checkout, branch and change are read with git, for rows on this machine only.
 A row on another host gets `{host}` and what its row says, so an action that needs
-git hides there.
+git hides there. In the portal git is read off the screen's thread: the menu opens at
+once, an action that needs git shows `(reading git…)` until it has answered, and one
+run before then opens when it has.
 
 ## `when`
 
@@ -63,7 +84,7 @@ git hides there.
 | --- | --- |
 | `in: repo` | the directory is in a git checkout |
 | `in: worktree` | it is in a linked worktree (`git worktree add`), not the main clone |
-| `remote: [github, gitlab]` | `origin` is on one of these forges |
+| `remote: [github, gitlab]` | `origin` is on one of these forges: its host names it (`github.com`, `gitlab.example.com`), or git-spice is told the forge is there (`spice.forge.gitlab.url`, for a self-hosted GitLab) |
 | `files: [Cargo.toml, "*.go"]` | each name or glob (`*`, `?`, `/` between directories) is at the top of the checkout |
 | `kind: [session, agent, mr, ...]` | the row is one of these: `session`, `agent`, `mr`, `project`, `worktree`, `pane`, `conversation`, `work_item`, `host`. `mr` means the branch has a change request. |
 | `state: [done, blocked, error]` | the row is in one of these states |
@@ -95,7 +116,14 @@ tde run lazygit --here                    # in this terminal, whatever open says
 tde run --fake --target web               # the built-in sample data and a recording multiplexer
 ```
 
-It exits 1, and runs nothing, when the action is unknown or does not apply.
+It exits 1, and runs nothing, when the action is unknown or does not apply. Outside
+a multiplexer pane, `@pane` is this directory; inside one that tde cannot read, it
+says so rather than run here.
+
+From `:run` in the nav, the context sidebar or `tde cmd`, the action is checked
+first, then opened by a `tde run` left running. What goes wrong after the check, the
+multiplexer refusing to open it say, is appended to `actions.log` in tde's state
+directory (`$TDE_STATE_DIR`, else `~/.local/state/tde`).
 
 ## Where it opens
 
