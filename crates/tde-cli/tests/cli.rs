@@ -7690,9 +7690,10 @@ fn a_killed_agent_leaves_its_pane_once_a_program_holds_it_on_a_private_tmux() {
         1,
         "the pane's sh started before the agent spoke"
     );
-    // Clear of the start's rounding, then the pane is reused.
+    // Clear of the start's rounding, then a program is typed at the pane's live shell:
+    // a job of its own, the leader of the terminal's foreground group.
     std::thread::sleep(std::time::Duration::from_secs(4));
-    t.tmux(&["respawn-pane", "-k", "-t", "%0", "cat"]);
+    t.tmux(&["send-keys", "-t", "%0", "cat", "Enter"]);
     for _ in 0..100 {
         if t.tmux(&[
             "display-message",

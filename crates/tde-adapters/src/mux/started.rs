@@ -39,11 +39,13 @@ pub fn started<'a>(runner: &impl Runner, pids: &[&'a str]) -> HashMap<&'a str, i
     if ask.is_empty() {
         return out;
     }
-    let Ok(ps) = runner.stdout("ps", &["-o", "pid=,etime=", "-p", &ask.join(",")]) else {
+    // Read whatever `ps` printed, however it exited: one listed process that has
+    // exited since (a BSD `ps` then exits 1) must not cost the others their times.
+    let Ok(ps) = runner.run("ps", &["-o", "pid=,etime=", "-p", &ask.join(",")]) else {
         return out;
     };
     let now = unix_now();
-    for line in ps.lines() {
+    for line in ps.stdout.lines() {
         let mut f = line.split_whitespace();
         let (Some(pid), Some(etime)) = (f.next(), f.next()) else {
             continue;
@@ -127,6 +129,21 @@ mod tests {
         let ago = 86_400 + 2 * 3600 + 3 * 60 + 4;
         assert!((before - ago..=after - ago).contains(&eight), "{eight}");
         assert!(!got.contains_key("9"));
+    }
+
+    #[test]
+    fn a_gone_pid_costs_the_others_nothing() {
+        let r = FixtureRunner::new().with(
+            "ps -o pid=,etime= -p 7,8",
+            CommandOutput {
+                code: Some(1),
+                stdout: "    7       01:05\n".into(),
+                stderr: String::new(),
+            },
+        );
+        let got = started(&r, &["7", "8"]);
+        assert!(got.contains_key("7"), "{got:?}");
+        assert!(!got.contains_key("8"));
     }
 
     #[test]

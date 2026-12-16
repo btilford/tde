@@ -241,7 +241,7 @@
               ]
             },
             "foreground_started": {
-              "description": "When the program holding its terminal started (the leader of the\nforeground process group), seconds since the Unix epoch, where the\nmultiplexer can say. Something started after an agent's last event is not\nthat agent, which ran before it reported anything.",
+              "description": "When the program holding its terminal started, seconds since the Unix\nepoch, where the multiplexer can say: on tmux the leader of the terminal's\nforeground process group, on this machine's Rex server the foreground\nprocess Rex reports. Something started after an agent's last event is not\nthat agent, which ran before it reported anything.",
               "format": "int64",
               "type": [
                 "integer",

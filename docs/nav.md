@@ -91,8 +91,9 @@ row has the bar (`▌`) in the first column and is drawn bold.
 
   A pane started with a command of its own (`sh -c 'claude; zsh'`) can show its
   shell while the agent runs, and an agent run by a wrapper script is a job of its
-  own, so neither is judged idle, and both started before the agent did. An agent suspended with Ctrl-Z leaves its pane
-  idle, so it has no row until `fg`. Under a terminal wrapper that shows its
+  own, so neither is judged idle, and both started before the agent did. An agent
+  suspended with Ctrl-Z leaves its pane idle, so it has no row until `fg`. An agent
+  resumed in a pane whose old agent was killed has no row until it first reports. Under a terminal wrapper that shows its
   child's name to tmux, the wrapper always holds the terminal, so only the
   command decides, and an agent run by a wrapper script there reads as a shell.
   A pane made before `default-command` changed counts as started with a command
