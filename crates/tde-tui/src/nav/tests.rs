@@ -4681,3 +4681,53 @@ fn the_nav_s_default_keys_are_the_ones_tde_core_checks_binds_against() {
         .collect();
     assert_eq!(chords, core);
 }
+
+fn review_on_docs() -> Suggestion {
+    Suggestion {
+        action: "review".to_owned(),
+        event: tde_core::custom_actions::Event::AgentDone,
+        at: FAKE_NOW - 60,
+        key: "tmux:%3".to_owned(),
+        target: ItemId::new(DOCS_AGENT),
+        shown: "api-docs-sync".to_owned(),
+        auto: false,
+    }
+}
+
+#[test]
+fn bang_runs_the_suggested_action_on_its_own_row_and_the_cursor_stays() {
+    let mut n = nav();
+    assert!(matches!(n.key(Key::Char('!')), NavOutcome::Continue));
+    assert_eq!(n.status(), Some("nothing suggested"));
+    let mut d = data();
+    d.suggestions = vec![review_on_docs()];
+    n.set_data(d);
+    on_agent(&mut n, WEB, WEB_AGENT);
+    let before = n.cursor.clone();
+    let NavOutcome::Run(req) = n.key(Key::Char('!')) else {
+        panic!("runs the suggestion");
+    };
+    let NavRequest::Suggested(s) = &req else {
+        panic!("{req:?}");
+    };
+    assert_eq!(
+        s.target.as_str(),
+        DOCS_AGENT,
+        "its own row, not the cursor's"
+    );
+    assert_eq!(n.cursor, before, "no focus change");
+    n.finish(&req, Ok(()));
+    assert_eq!(n.status(), Some("opening review on api-docs-sync"));
+    assert!(n.suggestion().is_none(), "acted on: gone at once");
+}
+
+#[test]
+fn the_footer_offers_the_suggestion_first() {
+    let mut n = nav();
+    let mut d = data();
+    d.suggestions = vec![review_on_docs()];
+    n.set_data(d);
+    let line = mode_line(&n, 60);
+    let text: String = line.right.iter().map(|s| s.text.as_str()).collect();
+    assert!(text.starts_with("! review api-docs-sync"), "{text:?}");
+}

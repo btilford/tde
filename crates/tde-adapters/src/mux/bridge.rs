@@ -782,6 +782,7 @@ impl MuxActions for MuxBridge {
             command: action.argv.clone(),
             cwd: action.cwd.clone(),
             cols: None,
+            focus: action.focus,
         };
         // A row on another Rex server opens there, through its API: never here.
         if let Some(Via::Rex { server, .. }) = &action.via {
@@ -795,10 +796,10 @@ impl MuxActions for MuxBridge {
         }
         match action.open {
             // A tmux popup opens over no other: the action takes this one's place.
-            Open::Popup if self.mux.in_popup() => Ok(Switched::Attach(Attach::in_dir(
-                &action.argv,
-                action.cwd.as_deref(),
-            ))),
+            // An action that must not take focus never takes this terminal either.
+            Open::Popup if self.mux.in_popup() && action.focus => Ok(Switched::Attach(
+                Attach::in_dir(&action.argv, action.cwd.as_deref()),
+            )),
             Open::Popup => self.mux.float(&float).map(|()| Switched::Done),
             Open::Split => self.mux.split(&float).map(|()| Switched::Done),
         }
@@ -2497,12 +2498,14 @@ mod tests {
                 session: "session:01".to_owned(),
                 block: Some("block:02".to_owned()),
             }),
+            ..Prepared::default()
         };
         let f = super::super::Float {
             title: "tde · top".to_owned(),
             command: p.argv.clone(),
             cwd: p.cwd.clone(),
             cols: None,
+            ..super::super::Float::default()
         };
         let split = super::super::place::rex_split(&f, "session:01", "block:02");
         // The local multiplexer is asked nothing: its runner has no fixtures.
@@ -2527,6 +2530,44 @@ mod tests {
     }
 
     #[test]
+    fn an_action_opened_without_focus_goes_to_the_background() {
+        use tde_core::custom_actions::{Open, Prepared};
+        let mut p = Prepared {
+            name: "ci".to_owned(),
+            title: "tde · ci".to_owned(),
+            line: "gh run view".to_owned(),
+            argv: ["sh", "-c", "gh run view"].map(str::to_owned).into(),
+            cwd: Some("/path/to/a".to_owned()),
+            open: Open::Split,
+            via: None,
+            focus: false,
+        };
+        let env = Env {
+            tmux_pane: Some("%9".to_owned()),
+            ..Env::default()
+        };
+        let r = FixtureRunner::new()
+            .with(
+                "tmux split-window -h -d -t %9 -c /path/to/a sh -c gh run view",
+                ok(),
+            )
+            .with(
+                "tmux display-message -p -t %9 #{client_width}",
+                CommandOutput::ok("120\n"),
+            )
+            .with(
+                "tmux new-window -d -a -t %9 -n tde · ci -c /path/to/a sh -c gh run view",
+                ok(),
+            );
+        let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, env);
+        // Even from a tmux popup: a popup that must not take focus is a window.
+        let mut b = MuxBridge::new(Box::new(Popup(true, tmux)), &[], "/path/to/here");
+        assert_eq!(b.open(&p).expect("split"), Switched::Done);
+        p.open = Open::Popup;
+        assert_eq!(b.open(&p).expect("window"), Switched::Done);
+    }
+
+    #[test]
     fn an_action_opens_as_a_popup_or_a_split_and_in_a_tmux_popup_takes_its_place() {
         use tde_core::custom_actions::{Open, Prepared};
         let mut p = Prepared {
@@ -2539,6 +2580,7 @@ mod tests {
             cwd: Some("/path/to/a".to_owned()),
             open: Open::Popup,
             via: None,
+            ..Prepared::default()
         };
         let env = Env {
             tmux_pane: Some("%9".to_owned()),

@@ -2383,6 +2383,9 @@ pub enum SubKind {
     /// Your actions (`actions:`), then the action's `key` (`tde run <name>`), when
     /// one has a key.
     Actions,
+    /// The suggested action (`on:`): `tde run --suggested`, what the status bar
+    /// shows beside `!`. The built-in `tde:suggested`.
+    Suggested,
     /// Every key, searchable (`tde keys --menu` in a popup or float).
     Keys,
 }
@@ -2403,7 +2406,7 @@ pub struct SubKey {
 /// 46, P13), in which-key's order: the first [`SUB_KEYS_LEAD`] come before the
 /// configured keys, the rest after. A configured two-key bind that shares the
 /// sub-prefix may not use them ([`Exports::check_sub_keys`]).
-pub const SUB_KEYS: [SubKey; 6] = [
+pub const SUB_KEYS: [SubKey; 7] = [
     SubKey {
         key: 'p',
         label: "portal",
@@ -2428,6 +2431,11 @@ pub const SUB_KEYS: [SubKey; 6] = [
         key: 'x',
         label: "actions",
         kind: SubKind::Actions,
+    },
+    SubKey {
+        key: '!',
+        label: "suggested action",
+        kind: SubKind::Suggested,
     },
     SubKey {
         key: '?',
@@ -2472,7 +2480,7 @@ impl Exports {
             SubKind::Mark => !self.jump.is_empty(),
             SubKind::Command => !self.command.is_empty(),
             SubKind::Actions => !self.actions.is_empty(),
-            SubKind::Observe | SubKind::Keys => true,
+            SubKind::Observe | SubKind::Keys | SubKind::Suggested => true,
         }
     }
 
@@ -2614,6 +2622,11 @@ fn tmux_sub_action(kind: SubKind) -> Option<String> {
             "'tde observe'",
         )),
         SubKind::Actions => Some(format!("switch-client -T {ACTIONS_TABLE}")),
+        // Left running (`-b`): the action opens beside the pane the key was
+        // pressed in, on the suggestion's own row.
+        SubKind::Suggested => {
+            Some("run-shell -b \"tde run --suggested --beside '#{pane_id}'\"".to_owned())
+        }
         SubKind::Keys => Some(key_menu_action()),
     }
 }
@@ -2758,6 +2771,13 @@ pub fn export_rex_sub(prefix: &[Key], exports: &Exports) -> String {
                 );
                 out.push_str(REX_OBSERVE_ACTION);
             }
+            SubKind::Suggested => {
+                let _ = writeln!(
+                    out,
+                    "rex.bind(\"{seq}\", \"tde_suggested\") -- tde run --suggested"
+                );
+                out.push_str(REX_SUGGESTED_ACTION);
+            }
             SubKind::Actions => {
                 for (name, key) in &exports.actions {
                     let _ = writeln!(
@@ -2790,6 +2810,28 @@ pub const REX_RUN_ACTION: &str = "\
 --         flavor = \"com.superlogical.terminal.shell\",
 --         label = \"tde · lazygit\",
 --         options = { command = { \"tde\", \"run\", \"lazygit\", \"--here\" } },
+--       } },
+--     })
+--   end,
+-- })
+";
+
+/// The `tde_suggested` action `prefix a !` names in Rex, as a comment after its
+/// bind, like [`REX_KEYS_ACTION`]: the suggested action run in a floating layer,
+/// `--here`, the way [`REX_RUN_ACTION`] runs one of yours.
+pub const REX_SUGGESTED_ACTION: &str = "\
+-- tde_suggested is yours to define in keys.lua, exactly this:
+-- rex.action({
+--   name = \"tde_suggested\",
+--   title = \"tde: run the suggested action\",
+--   run = function(ctx)
+--     rex.session.new_layer({
+--       bounds = { 0.1, 0.15, 0.8, 0.7 },
+--       focus = true,
+--       layout = { block = {
+--         flavor = \"com.superlogical.terminal.shell\",
+--         label = \"tde · suggested\",
+--         options = { command = { \"tde\", \"run\", \"--suggested\", \"--here\" } },
 --       } },
 --     })
 --   end,
@@ -3245,7 +3287,7 @@ mod prefix_tests {
         let own = defaults().own("rex", &keys("C-b"));
         let found = prefix_collisions(&ex, &own, &b);
         // `ctrl+b>a` is under `a n`, `a a`, `a d`, `a c` and the sub-prefix's own
-        // `a p`, `a '`, `a :`, `a o` and `a ?`; `a x` is under none.
+        // `a p`, `a '`, `a :`, `a o`, `a !` and `a ?`; `a x` is under none.
         let by: Vec<&str> = found.iter().map(|c| c.by.as_str()).collect();
         assert_eq!(
             by,
@@ -3254,6 +3296,7 @@ mod prefix_tests {
                 "keys.attention",
                 "keys.dash",
                 "keys.context_toggle",
+                "tde sub-prefix",
                 "tde sub-prefix",
                 "tde sub-prefix",
                 "tde sub-prefix",
@@ -3639,18 +3682,32 @@ mod jump_tests {
                 "a next needs you",
                 "b back to the nav",
                 "o observe",
+                "! suggested action",
                 "? all keys",
             ]
         );
         // The header comment is generated from the labels, not retyped.
         assert!(
             export_tmux_sub(&e).starts_with(
-                "# tde sub-prefix: prefix a then p portal, ' jump to mark, : command line, o observe, ? all keys.\n"
+                "# tde sub-prefix: prefix a then p portal, ' jump to mark, : command line, o observe, ! suggested action, ? all keys.\n"
             ),
             "{}",
             export_tmux_sub(&e)
         );
         let t = export_tmux_sub(&e);
+        // `!` runs the suggested action on its own row, beside the pane it was
+        // pressed in.
+        assert!(
+            t.contains(
+                "bind-key -T tde-nav ! run-shell -b \"tde run --suggested --beside '#{pane_id}'\"\n"
+            ),
+            "{t}"
+        );
+        let r = export_rex_sub(&parse_keys("C-b").expect("prefix"), &e);
+        assert!(
+            r.contains("rex.bind(\"ctrl+b>a>!\", \"tde_suggested\")"),
+            "{r}"
+        );
         assert!(t.contains("bind-key -T tde-nav p run-shell -C"), "{t}");
         assert!(t.contains("'tde portal --client #{client_name}'"), "{t}");
         assert!(
@@ -3998,8 +4055,8 @@ mod jump_tests {
         };
         // tmux: the nav's `a` holds the table; Rex binds each whole sequence.
         assert_eq!(by("tmux"), ["keys.nav_toggle"]);
-        // Rex: with no launch, jump or command key, the sub-prefix adds only `a o`
-        // and `a ?`.
+        // Rex: with no launch, jump or command key, the sub-prefix adds only `a o`,
+        // `a !` and `a ?`.
         assert_eq!(
             by("rex"),
             [
@@ -4007,6 +4064,7 @@ mod jump_tests {
                 "keys.attention",
                 "keys.dash",
                 "keys.context_toggle",
+                "tde sub-prefix",
                 "tde sub-prefix",
                 "tde sub-prefix"
             ]

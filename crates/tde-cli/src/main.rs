@@ -16,6 +16,7 @@ mod dash;
 mod date;
 mod feed;
 mod hook;
+mod hook_tde;
 mod install_check;
 mod keys_menu;
 mod layout;
@@ -38,6 +39,7 @@ mod shell;
 mod split;
 mod stagger;
 mod status;
+mod suggest;
 mod ticket;
 mod worktree;
 mod worktree_new;
@@ -767,6 +769,7 @@ fn portal_float(config: &Config, config_path: &Path, args: &PortalArgs) -> Resul
         command,
         cwd,
         cols,
+        ..mux::Float::default()
     })?;
     Ok(ExitCode::SUCCESS)
 }

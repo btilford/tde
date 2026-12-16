@@ -99,6 +99,7 @@ pub const NAV: &[(&str, &str)] = &[
     ("r", "nav:reply"),
     ("x", "nav:close"),
     ("X", "nav:close-now"),
+    ("!", "nav:suggested"),
     ("?", "nav:help"),
     ("q", "nav:quit"),
     ("C-c", "nav:quit"),

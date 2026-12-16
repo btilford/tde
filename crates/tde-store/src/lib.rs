@@ -20,6 +20,7 @@
 //! - [`observe`]: `tde observe`'s last list of a host's sources, names only.
 //! - [`worktree`]: worktree records in the SQLite database `tde.db`.
 //! - [`lineage`]: spawn lineage, in the same database.
+//! - [`suggested`]: suggested actions acted on or dismissed, and `auto` claims.
 
 pub mod event;
 pub mod frecency;
@@ -30,6 +31,7 @@ mod private;
 pub mod rex;
 pub mod signal;
 pub mod status;
+pub mod suggested;
 pub mod todos;
 pub mod worktree;
 

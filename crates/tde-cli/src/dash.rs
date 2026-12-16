@@ -98,6 +98,7 @@ impl NavSource for EmptySource {
     fn blocked_on(&self, agent: &tde_core::ItemId) -> tde_tui::card::Read {
         FakeSource {
             filter: self.filter,
+            actions: Vec::new(),
             stagger: Stagger::default(),
         }
         .blocked_on(agent)
@@ -151,7 +152,11 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
         let source: Arc<dyn NavSource> = if args.empty {
             Arc::new(EmptySource { filter, stagger })
         } else {
-            Arc::new(FakeSource { filter, stagger })
+            Arc::new(FakeSource {
+                filter,
+                actions: Vec::new(),
+                stagger,
+            })
         };
         let quota: QuotaRead = Arc::new(move || {
             stagger.wait(1);

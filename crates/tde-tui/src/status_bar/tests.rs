@@ -27,6 +27,7 @@ fn full() -> Bar {
             resets_in: Some(4 * 3600 + 12 * 60),
         }),
         need_you: 2,
+        suggestion: None,
     }
 }
 
@@ -450,4 +451,37 @@ fn git_spices_change_fills_a_missing_mr_only() {
         none.code.and_then(|c| c.change),
         Some(("PR".into(), "#12".into()))
     );
+}
+
+#[test]
+fn a_suggestion_sits_beside_the_count_and_shortens_before_it_goes() {
+    use tde_core::custom_actions::{Event, suggest::Suggestion};
+    let bar = Bar {
+        suggestion: Some(Suggestion {
+            action: "review".into(),
+            event: Event::AgentDone,
+            at: 0,
+            key: "tmux:%1".into(),
+            target: tde_core::ItemId::new("pane:host-a:tmux/%1"),
+            shown: "api\u{1b}".into(),
+            auto: false,
+        }),
+        need_you: 1,
+        ..Bar::default()
+    };
+    let wide = squeezed(&bar, 80);
+    assert!(
+        wide.contains("! review · agent.done · api │ ? 1 need you"),
+        "{wide:?}"
+    );
+    assert!(!wide.contains('\u{1b}'), "the row's name is cleaned");
+    let narrow = squeezed(&bar, 6);
+    assert!(!narrow.contains("review"), "{narrow:?}");
+    let mut long = bar.clone();
+    if let Some(s) = &mut long.suggestion {
+        s.action = "review-the-whole-change-request".into();
+    }
+    let wide = squeezed(&long, 80);
+    assert!(wide.contains("! review-the-whol… · agent.done"), "{wide:?}");
+    assert!(wide.ends_with("? 1 need you"), "{wide:?}");
 }

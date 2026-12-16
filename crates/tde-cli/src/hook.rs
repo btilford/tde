@@ -23,7 +23,8 @@ use crate::unix_now;
 
 #[derive(Debug, Args)]
 pub struct HookArgs {
-    /// The agent: claude, opencode, pi, hermes, shell, or rex.
+    /// The agent: claude, opencode, pi, hermes, shell, or rex. `tde` for an
+    /// event an action can be on: `tde hook tde mr.opened`.
     agent: String,
     /// The agent's event name, for example Stop or on_stream_start. `viewed` marks
     /// the agent's result as seen.
@@ -33,6 +34,9 @@ pub struct HookArgs {
 /// `config` is the global `--config` / `TDE_CONFIG`, read only to decide whether a
 /// snapshot is wanted.
 pub fn run(args: &HookArgs, config: Option<&Path>) -> ExitCode {
+    if args.agent == crate::hook_tde::AGENT {
+        return crate::hook_tde::run(&args.event);
+    }
     if let Err(e) = record(args, config) {
         eprintln!("tde hook {} {}: {e:#}", args.agent, args.event);
     }

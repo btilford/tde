@@ -386,22 +386,63 @@ impl Open {
     }
 }
 
-/// An event an action is suggested on (`on:`). Read and checked now; the
-/// suggestion it drives comes with the hook event log's surfaces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-pub enum Event {
+/// [`Event`] and its names from one list: each variant's serde name is the one
+/// [`Event::name`] gives, so the config, the log and the messages never disagree.
+macro_rules! events {
+    ($($(#[doc = $doc:literal])* $variant:ident = $name:literal,)*) => {
+        /// An event an action is suggested on (`on:`), as the hook event log records it
+        /// (decision 25): `agent.done` is an agent's finished turn, the others come from
+        /// `tde hook tde <event>`.
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+            JsonSchema,
+        )]
+        pub enum Event {
+            $($(#[doc = $doc])* #[serde(rename = $name)] $variant,)*
+        }
+
+        impl Event {
+            /// Every event, in the order the docs list them.
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)*];
+
+            /// The name the config and the log write: `agent.done`.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+        }
+    };
+}
+
+events! {
     /// An agent finished.
-    #[serde(rename = "agent.done")]
-    AgentDone,
+    AgentDone = "agent.done",
     /// A change request was opened.
-    #[serde(rename = "mr.opened")]
-    MrOpened,
+    MrOpened = "mr.opened",
     /// A pipeline failed.
-    #[serde(rename = "pipeline.failed")]
-    PipelineFailed,
+    PipelineFailed = "pipeline.failed",
     /// A plan changed.
-    #[serde(rename = "plan.changed")]
-    PlanChanged,
+    PlanChanged = "plan.changed",
+}
+
+impl Event {
+    /// The event named `name`, `None` for any other word.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|e| e.name() == name)
+    }
+
+    /// Whether `tde hook tde` writes it: every event but an agent's finished turn,
+    /// which its own hooks report.
+    pub const fn is_notice(self) -> bool {
+        !matches!(self, Self::AgentDone)
+    }
+}
+
+impl fmt::Display for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 /// `when.in`: where the row's directory must be.
@@ -593,10 +634,13 @@ pub struct ActionDef {
     #[schemars(with = "Option<String>")]
     pub key: Option<ActionKey>,
     /// Events it is suggested on: `agent.done`, `mr.opened`, `pipeline.failed`,
-    /// `plan.changed`. Read and checked; the suggestions come in a later release.
+    /// `plan.changed`. The nav and the status bar offer it on one key (`!`, and
+    /// `prefix a !`) when one happens in a pane it applies to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on: Vec<Event>,
-    /// Open on its `on` events without asking. Needs `on`.
+    /// Open on its `on` events without asking, once, beside the event's pane and
+    /// without taking focus; at most once per row every five minutes. In zellij,
+    /// which cannot open a pane without focus, it is only suggested. Needs `on`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
     /// The menus it is in, after what `menus:` lists: `[portal, nav, context]`.
@@ -684,6 +728,27 @@ pub struct Prepared {
     pub open: Open,
     /// How it reaches the row's host; `None` on this machine.
     pub via: Option<Via>,
+    /// Whether it takes focus when it opens. `false` for an `auto` action opened on
+    /// its event: a tmux split or window opened with `-d`, a Rex block with focus
+    /// off. A tmux popup always takes the client, so a popup opens as a window.
+    pub focus: bool,
+}
+
+impl Default for Prepared {
+    /// Nothing to run yet, opening as a popup that takes focus: what a literal
+    /// fills in with `..Prepared::default()`.
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            title: String::new(),
+            line: String::new(),
+            argv: Vec::new(),
+            cwd: None,
+            open: Open::default(),
+            via: None,
+            focus: true,
+        }
+    }
 }
 
 /// How a remote row's action reaches its host.
@@ -820,6 +885,7 @@ impl ActionDef {
             cwd,
             open: self.open,
             via: None,
+            ..Prepared::default()
         };
         if cx.local {
             return Ok(p);
@@ -917,6 +983,12 @@ fn unreachable(cx: &Context) -> Hidden {
         "{} is neither a Rex host nor a Host in the ssh config",
         cx.host.as_deref().unwrap_or("its host")
     ))
+}
+
+/// Whether any action is `on` an event: without one there is nothing to suggest,
+/// and no surface reads the log or git for suggestions.
+pub fn suggests(actions: &[ActionDef]) -> bool {
+    actions.iter().any(|a| !a.on.is_empty())
 }
 
 /// The actions offered for `cx`, in config order.
@@ -1271,6 +1343,7 @@ impl Context {
 
 pub mod binds;
 pub mod presets;
+pub mod suggest;
 
 #[cfg(test)]
 mod tests;

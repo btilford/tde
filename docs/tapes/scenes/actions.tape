@@ -27,3 +27,11 @@ Shot portal-actions-menu-sections
 # (`tde keys --which-key --actions`).
 @scene actions-which-key sizes=120,50 cmd=keys args=--which-key --actions --config docs/tapes/actions.yaml
 Shot keys-which-key-actions
+
+# A suggested action (`on: [agent.done]`): the nav's footer offers it first on `!`,
+# and the status bar shows it beside the count (`prefix a !` runs it there).
+@scene actions-suggested-nav sizes=80 cmd=nav args=--config docs/tapes/actions-suggest.yaml
+Shot nav-suggested
+
+@scene actions-suggested-status sizes=180 cmd=status args=--line --config docs/tapes/actions-suggest.yaml
+Shot status-suggested

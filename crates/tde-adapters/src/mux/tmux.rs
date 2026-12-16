@@ -2171,6 +2171,7 @@ mod tests {
                 .into(),
             cwd: Some("/path/to/a#b".to_owned()),
             cols: None,
+            ..Float::default()
         };
         let r = FixtureRunner::new().with(
             "tmux split-window -h -t %9 -c /path/to/a##b sh -c tuicr 'x; rm -rf ~'",
@@ -2193,6 +2194,7 @@ mod tests {
             command: ["tde", "portal"].map(str::to_owned).into(),
             cwd: None,
             cols: Some(120),
+            ..Float::default()
         };
         let r = FixtureRunner::new().with(
             "tmux display-popup -E -t %9 -w 80% -h 70% -T tde · portal tde portal",
@@ -2212,6 +2214,7 @@ mod tests {
             command: ["tde", "portal"].map(str::to_owned).into(),
             cwd: None,
             cols: Some(120),
+            ..Float::default()
         };
         let r = FixtureRunner::new().with(
             "tmux display-popup -E -w 80% -h 70% -T tde · portal tde portal",
@@ -2228,6 +2231,7 @@ mod tests {
             command: ["tde", "portal"].map(str::to_owned).into(),
             cwd: None,
             cols: None,
+            ..Float::default()
         };
         let r = FixtureRunner::new()
             .with(

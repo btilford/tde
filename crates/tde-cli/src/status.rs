@@ -204,6 +204,7 @@ fn fake_bar(config: &Config, filter: ProfileFilter) -> Result<Bar> {
         label: "health".to_owned(),
     });
     bar.quota = Some(FAKE_QUOTA);
+    bar.suggestion = crate::suggest::sample(&config.actions).into_iter().next();
     // The count is the fake nav's own, over its own sample, so the two agree.
     let data = crate::nav::fake_data(filter).map_err(anyhow::Error::msg)?;
     bar.need_you = need_you(config, data, FAKE_NOW)?;
@@ -214,7 +215,9 @@ fn fake_bar(config: &Config, filter: ProfileFilter) -> Result<Bar> {
 /// nav's count. The first problem met comes back for stderr; the line still prints.
 ///
 /// With `follow` (`--follow`), the bar's own pane never counts as focused: focus on
-/// it keeps the pane focused before, which `follow` holds between reads.
+/// it keeps the pane focused before, which `follow` holds between reads. Only a
+/// followed bar opens `auto` actions: a one-off `--line` or `--json` read, a
+/// script's, never opens anything.
 pub(crate) fn live_bar(
     config: &Config,
     config_path: &Path,
@@ -246,11 +249,12 @@ pub(crate) fn live_bar(
         }
         None => None,
     };
+    let following = follow.is_some();
     let focus = match follow {
         Some(last) => followed(focus, bridge.as_ref().and_then(MuxBridge::own_pane), last),
         None => focus,
     };
-    let data = crate::nav::live_data(
+    let mut data = crate::nav::live_data(
         config,
         filter,
         host.as_ref(),
@@ -260,6 +264,10 @@ pub(crate) fn live_bar(
         None,
     )
     .map_err(anyhow::Error::msg)?;
+    if following {
+        crate::suggest::open_auto(config_path, &mut data.suggestions, unix_now());
+    }
+    let suggestion = data.suggestions.first().cloned();
     let problem = data.problem.clone();
     let source: Box<dyn WorkItemSource> = if config.tickets.sources.is_empty() {
         Box::new(NoWork)
@@ -280,6 +288,7 @@ pub(crate) fn live_bar(
         }
     }
     bar.need_you = need_you(config, data, unix_now())?;
+    bar.suggestion = suggestion;
     Ok((bar, problem))
 }
 
@@ -433,6 +442,13 @@ fn to_json(bar: &Bar) -> Value {
         "health": bar.health.as_ref().map(|h| json!({"ok": h.ok, "label": h.label})),
         "quota": bar.quota.map(|q| json!({"percent": q.percent, "resets_in": q.resets_in})),
         "need_you": bar.need_you,
+        "suggestion": bar.suggestion.as_ref().map(|s| json!({
+            "action": s.action,
+            "event": s.event.name(),
+            "target": s.target.as_str(),
+            "shown": s.shown,
+            "at": s.at,
+        })),
     })
 }
 

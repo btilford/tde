@@ -178,6 +178,9 @@ impl Status {
             // A todo list says the agent is alive, nothing about its phase.
             // A heartbeat: the agent is alive (`last` moved), its phase is not changed.
             Signal::Todos { .. } | Signal::Task { .. } | Signal::Tool => {}
+            // A notice is for suggestions, never an agent's ([`Statuses::fold`]
+            // skips it before it gets here).
+            Signal::Notice { .. } => {}
         }
     }
 
@@ -247,6 +250,11 @@ impl Statuses {
         events.sort_by_key(|e| e.at);
         let mut by_key: BTreeMap<String, Status> = BTreeMap::new();
         for e in events {
+            // A notice (`tde hook tde mr.opened`) is no agent's: it neither starts
+            // a status nor names one, whoever's pane it was written in.
+            if matches!(e.signal, Signal::Notice { .. }) {
+                continue;
+            }
             // "Viewed" marks an agent that exists; it never starts one, and the tool
             // that sent it (a tmux focus hook, the portal) is not the agent.
             if e.signal == Signal::Viewed {
