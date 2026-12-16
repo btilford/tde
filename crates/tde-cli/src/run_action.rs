@@ -41,7 +41,11 @@ pub struct RunArgs {
     #[arg(long, conflicts_with = "target")]
     suggested: bool,
     /// With `--suggested`: drop the suggestion without running it.
-    #[arg(long, requires = "suggested", conflicts_with_all = ["print", "here"])]
+    #[arg(
+        long,
+        requires = "suggested",
+        conflicts_with_all = ["print", "here", "beside", "no_focus"]
+    )]
     dismiss: bool,
     /// Open it without taking focus: a split or window in the background. What an
     /// `auto: true` action opens with.
@@ -351,8 +355,9 @@ fn local(config: &Config, target: &str, beside: Option<&str>) -> Result<Aim> {
 
 /// Point `env` at `pane`, so a split or layer opens beside it: a tmux pane id
 /// (`%3`), or a pane's item id on this host `host` (`pane:<host>:tmux/%3`,
-/// `pane:<host>:rex/<session>/<block>`). A pane of another host, or any other
-/// form, leaves `env` as it is: the action opens beside tde's own pane.
+/// `pane:<host>:rex/<session>/<block>`). A pane of another host, a Rex block of a
+/// session tde is not in, or any other form, leaves `env` as it is: the action
+/// opens beside tde's own pane.
 fn place_beside(env: &mut Env, host: &HostId, pane: &str) {
     if pane.starts_with('%') {
         env.tmux_pane = Some(pane.to_owned());
@@ -367,8 +372,8 @@ fn place_beside(env: &mut Env, host: &HostId, pane: &str) {
     } else if let Some((session, block)) = key.strip_prefix("rex/").and_then(|k| k.split_once('/'))
     {
         // Only a block of the Rex session tde is in: another session's is not
-        // where this one draws.
-        if env.rex_session.as_deref().is_none_or(|s| s == session) {
+        // where this one draws, and outside Rex there is none to draw in.
+        if env.rex_session.as_deref() == Some(session) {
             env.rex_session = Some(session.to_owned());
             env.rex_block = Some(block.to_owned());
         }
@@ -653,6 +658,8 @@ mod tests {
             Some("%1"),
             "another host's pane: unchanged"
         );
+        let (_, session, block) = beside(None, "pane:host-a:rex/s1/b2");
+        assert_eq!((session, block), (None, None), "tde in no Rex session");
         let (_, session, block) = beside(Some("s9"), "pane:host-a:rex/s1/b2");
         assert_eq!(
             (session.as_deref(), block),

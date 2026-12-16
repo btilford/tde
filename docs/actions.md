@@ -372,7 +372,7 @@ actions:
 | `!` | the nav (`nav:suggested`, rebind under `keys.nav`) | the newest suggestion, on its own row |
 | `prefix a !` | any pane, after the [sub-prefix](config.md#the-sub-prefix-prefix-a) | the same: `tde run --suggested` (the built-in `tde:suggested`) |
 
-The events come from the hook event log (decision 25):
+The events come from the hook event log:
 
 | Event | Written by |
 | --- | --- |
@@ -396,13 +396,15 @@ Which ones show:
   pane are both offered. A second `pipeline.failed` replaces the first, as a new
   suggestion, offered even if the first was dismissed. The same event within 10
   seconds is one occurrence reported twice (a hook and Rex reporting one turn).
-- **They go when the pane moves on:** the agent starts a turn, blocks, or its
-  session starts or ends. Else each stands for 30 minutes.
+- **They go when the pane moves on.** An `agent.done` goes when the agent starts a
+  turn or blocks; every event of the pane goes when its session starts or ends. A
+  notice (`mr.opened`, `pipeline.failed`, `plan.changed`) outlives the agent's next
+  turn. Else each stands for 30 minutes, or until dismissed.
 - **Only where it would run.** An action whose `when` does not hold on that row, or
   that names a variable with no value there, is not suggested: never run empty.
 - **Once acted on or dismissed, it is gone everywhere.** `!` and `prefix a !` record
-  it once it opened (one that fails to open is offered again), `tde run --suggested
-  --dismiss` at once: a file per suggestion under `actions/seen/` in tde's state
+  it once the multiplexer opened it (one it refuses is offered again), `tde run
+  --suggested --dismiss` at once: a file per suggestion under `actions/seen/` in tde's state
   directory, which the nav and the status bar both read.
 
 Outside a pane, an event goes to a pane of yours whose directory is the event's or
@@ -429,9 +431,15 @@ event's pane:
   with focus off. A Rex layer is drawn over the view, but your keys stay in the
   pane you were typing in. zellij cannot open a pane without focus, so there an
   `auto` action is only suggested.
+- **Only on an event a hook reported:** an agent's hooks (`tde setup`) or `tde hook
+  tde`. An `agent.done` read from Rex's program status comes from the terminal's
+  output, which anything printed there can forge, so it is only suggested. An agent
+  in Rex with tde's hooks reports the same turn from its hook too, and that opens it.
 - **A failed open** is written to `actions.log` in the state directory. One that
   fails before the action is started (its check, or starting `tde run`) is
-  suggested instead; a multiplexer refusing it after that is only logged.
+  suggested instead. Once `tde run` has started, the suggestion is recorded as
+  acted on: a multiplexer refusing it after that is only logged, and it is not
+  offered again.
 
 Any process running as you, an agent included, can write these events with `tde hook
 tde`, and so open an `auto` action. Give `auto` to actions that are safe to open

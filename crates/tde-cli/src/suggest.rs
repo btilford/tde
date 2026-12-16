@@ -144,6 +144,7 @@ pub(crate) fn sample(actions: &[ActionDef]) -> Vec<Suggestion> {
             at: now - SAMPLE_AGO,
             what: Happening::Event(Event::AgentDone),
             cwd: None,
+            trusted: true,
         })
         .collect();
     let host = HostId::new("host-a");
@@ -344,6 +345,7 @@ mod tests {
             at: 0,
             what: Happening::Moved,
             cwd: cwd.map(str::to_owned),
+            trusted: true,
         }
     }
 

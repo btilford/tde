@@ -10922,6 +10922,19 @@ fn run_suggested_opens_the_newest_suggestion_or_drops_it() {
         "{}",
         stdout(&o)
     );
+    // Dismissing opens nothing: where or how it would open is refused.
+    for flag in [
+        &["--beside", "%3"][..],
+        &["--no-focus"],
+        &["--here"],
+        &["--print"],
+    ] {
+        let mut args = vec!["--config", p, "run", "--suggested", "--dismiss", "--fake"];
+        args.extend_from_slice(flag);
+        let o = tde(&args);
+        assert_eq!(o.status.code(), Some(2), "{flag:?}: {}", stderr(&o));
+        assert!(stderr(&o).contains("cannot be used with"), "{}", stderr(&o));
+    }
     let o = tde(&["run", "--suggested", "--fake"]);
     assert!(!o.status.success());
     assert!(

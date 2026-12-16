@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use tde_core::custom_actions::Event as ActionEvent;
 use tde_core::custom_actions::suggest::{self, Happened, Happening, Suggestion, SuggestionId};
 
-use crate::{Event, Signal, StoreError};
+use crate::{Event, Signal, Source, StoreError};
 
 /// The directory under the state directory.
 pub const DIR: &str = "actions";
@@ -99,9 +99,12 @@ impl fmt::Display for LogKey {
 }
 
 /// The log as suggestions read it: a finished turn is `agent.done`, a notice its
-/// event, and a turn starting, a block, or a session starting or ending moves the
-/// pane on. Anything else says nothing here. A notice with no pane is keyed by its
-/// directory ([`LogKey::Dir`]), so it finds the row by that.
+/// event; a turn starting or a block retires the pane's `agent.done`
+/// ([`Happening::Turned`]), and a session starting or ending all its events
+/// ([`Happening::Moved`]). Anything else says nothing here. A notice with no pane is
+/// keyed by its directory ([`LogKey::Dir`]), so it finds the row by that. A line a
+/// hook wrote is trusted; one from `rex events` ([`Source::Rex`]), read from a
+/// terminal's output, is not, and never opens an `auto` action.
 pub fn happened(events: &[Event]) -> Vec<Happened> {
     events
         .iter()
@@ -109,10 +112,8 @@ pub fn happened(events: &[Event]) -> Vec<Happened> {
             let what = match &e.signal {
                 Signal::Done => Happening::Event(ActionEvent::AgentDone),
                 Signal::Notice { event } => Happening::Event(ActionEvent::from_name(event)?),
-                Signal::Working
-                | Signal::Blocked { .. }
-                | Signal::SessionStart
-                | Signal::SessionEnd => Happening::Moved,
+                Signal::Working | Signal::Blocked { .. } => Happening::Turned,
+                Signal::SessionStart | Signal::SessionEnd => Happening::Moved,
                 _ => return None,
             };
             let key = match (&e.signal, e.pane.key(), &e.cwd) {
@@ -124,6 +125,7 @@ pub fn happened(events: &[Event]) -> Vec<Happened> {
                 at: e.at,
                 what,
                 cwd: e.cwd.clone(),
+                trusted: e.source == Source::Hook,
             })
         })
         .collect()
@@ -394,8 +396,25 @@ mod tests {
                 ("tmux:%1", &Happening::Event(ActionEvent::AgentDone)),
                 ("tmux:%1", &Happening::Event(ActionEvent::MrOpened)),
                 ("dir:/path/to/api", &Happening::Event(ActionEvent::MrOpened)),
-                ("tmux:%1", &Happening::Moved),
+                ("tmux:%1", &Happening::Turned),
             ]
+        );
+        assert!(got.iter().all(|h| h.trusted), "a hook wrote each");
+        let moved = happened(&[ev(Signal::SessionEnd, Some("%1"), None)]);
+        assert_eq!(moved[0].what, Happening::Moved);
+    }
+
+    #[test]
+    fn a_line_from_rex_events_is_not_trusted() {
+        let rex = Event {
+            source: Source::Rex,
+            ..ev(Signal::Done, Some("%1"), None)
+        };
+        let got = happened(&[rex]);
+        assert_eq!(got[0].what, Happening::Event(ActionEvent::AgentDone));
+        assert!(
+            !got[0].trusted,
+            "terminal output never opens an auto action"
         );
     }
 

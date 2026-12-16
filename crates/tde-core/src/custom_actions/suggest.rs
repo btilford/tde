@@ -5,11 +5,15 @@
 //! turn is `agent.done`, and `tde hook tde <event>` writes the others. Per pane
 //! (a log key, [`Happened::key`]) and event, only the newest occurrence counts: a
 //! `mr.opened` stands beside a later `agent.done` in the same pane, and a second
-//! `pipeline.failed` replaces the first, as a new suggestion. All of a pane's events
-//! are retired when it moves on (the agent works again, blocks, or its session
-//! starts or ends) or after [`TTL`]. The same event again within [`SAME_WITHIN`] is
+//! `pipeline.failed` replaces the first, as a new suggestion. A pane's `agent.done` is
+//! retired when its agent works again or blocks; all of its events when its
+//! session starts or ends; any event after [`TTL`]. The same event again within [`SAME_WITHIN`] is
 //! one occurrence reported twice (a hook and Rex reporting one turn), and keeps the
 //! first one's time.
+//!
+//! Only an event a hook reported ([`Happened::trusted`]) opens an `auto` action. One
+//! read from a terminal's output (Rex's program status) can be forged by whatever
+//! prints there, so it is only suggested.
 //!
 //! An action is suggested only where it would run: its `when` holds and every
 //! variable it names has a value ([`ActionDef::check`]). One acted on or dismissed
@@ -42,9 +46,11 @@ pub const SAME_WITHIN: i64 = 10;
 pub enum Happening {
     /// One of the events an action can be `on`.
     Event(Event),
-    /// The pane moved on: a turn started, a block, a session started or ended. It
-    /// retires the pane's events.
+    /// The pane's session started or ended. It retires all the pane's events.
     Moved,
+    /// The pane's agent started a turn or blocked. It retires the pane's
+    /// `agent.done` only: a notice (`pipeline.failed`, `mr.opened`) stands.
+    Turned,
 }
 
 /// One log line, as suggestions read it.
@@ -59,6 +65,9 @@ pub struct Happened {
     pub what: Happening,
     /// The directory it was reported in, when it was.
     pub cwd: Option<String>,
+    /// A hook reported it (an agent's hooks, `tde hook tde`), not a terminal's
+    /// output: only such an event opens an `auto` action.
+    pub trusted: bool,
 }
 
 /// The row a happening is on, as a surface finds it.
@@ -112,7 +121,8 @@ pub struct Suggestion {
     pub target: ItemId,
     /// The row's name.
     pub shown: String,
-    /// The action opens on its own (`auto: true`).
+    /// The action opens on its own: it is `auto: true` and a hook reported the
+    /// event ([`Happened::trusted`]).
     pub auto: bool,
 }
 
@@ -144,6 +154,9 @@ pub fn live(happened: &[Happened], now: i64) -> Vec<&Happened> {
     for h in sorted {
         match h.what {
             Happening::Moved => by_key.retain(|(k, _), _| *k != h.key),
+            Happening::Turned => {
+                by_key.retain(|(k, e), _| *k != h.key || *e != Event::AgentDone);
+            }
             Happening::Event(e) => {
                 let slot = (h.key.as_str(), e);
                 let twice = by_key
@@ -190,6 +203,7 @@ pub fn suggest(
         let Some(row) = resolve(h) else {
             continue;
         };
+        let trusted = trusted(happened, h);
         for a in on {
             if a.check(&row.cx).is_err() {
                 continue;
@@ -201,7 +215,7 @@ pub fn suggest(
                 key: h.key.clone(),
                 target: row.target.clone(),
                 shown: row.shown.clone(),
-                auto: a.auto,
+                auto: a.auto && trusted,
             };
             if !seen.contains(&s.id()) {
                 out.push(s);
@@ -209,6 +223,18 @@ pub fn suggest(
         }
     }
     out
+}
+
+/// Whether a hook reported `h`: it, or the same event in the same pane within
+/// [`SAME_WITHIN`] after it, which [`live`] folds into it.
+fn trusted(happened: &[Happened], h: &Happened) -> bool {
+    h.trusted
+        || happened.iter().any(|o| {
+            o.trusted
+                && o.key == h.key
+                && o.what == h.what
+                && (0..=SAME_WITHIN).contains(&(o.at - h.at))
+        })
 }
 
 /// Whether an `auto` suggestion is still new enough at `now` to open on its own
@@ -233,6 +259,7 @@ mod tests {
             at,
             what,
             cwd: None,
+            trusted: true,
         }
     }
 
@@ -415,6 +442,76 @@ mod tests {
         let s = &suggest(&h, &a, &BTreeSet::new(), 100 + AUTO_WITHIN, rows)[0];
         assert!(opens_now(s, 100 + AUTO_WITHIN));
         assert!(!opens_now(s, 101 + AUTO_WITHIN));
+    }
+
+    #[test]
+    fn an_event_read_from_terminal_output_is_suggested_but_never_opens_auto() {
+        let a = actions(REVIEW);
+        let forged = Happened {
+            trusted: false,
+            ..ev("rex:b1", 100, Happening::Event(Event::PipelineFailed))
+        };
+        let got = suggest(
+            std::slice::from_ref(&forged),
+            &a,
+            &BTreeSet::new(),
+            100,
+            rows,
+        );
+        assert_eq!(got.len(), 1, "still suggested");
+        assert!(!got[0].auto);
+        assert!(!opens_now(&got[0], 100));
+        let hook = ev("rex:b1", 100, Happening::Event(Event::PipelineFailed));
+        let got = suggest(&[hook], &a, &BTreeSet::new(), 100, rows);
+        assert!(got[0].auto, "a hook's event opens it");
+        assert!(opens_now(&got[0], 100));
+        // Rex first, the hook a moment later: one occurrence, which a hook reported.
+        let both = [
+            forged.clone(),
+            ev("rex:b1", 105, Happening::Event(Event::PipelineFailed)),
+        ];
+        let got = suggest(&both, &a, &BTreeSet::new(), 110, rows);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].at, 100);
+        assert!(got[0].auto);
+        // A hook's event long after is not this occurrence's.
+        let later = [
+            forged,
+            ev("tmux:%1", 105, Happening::Event(Event::PipelineFailed)),
+        ];
+        let got = suggest(&later, &a, &BTreeSet::new(), 110, rows);
+        let rex = got.iter().find(|s| s.key == "rex:b1").expect("rex");
+        assert!(!rex.auto, "another pane's hook vouches for nothing here");
+    }
+
+    #[test]
+    fn a_turn_retires_agent_done_and_leaves_the_notices() {
+        let a = actions(
+            "
+- name: review
+  run: tuicr
+  on: [agent.done]
+- name: ci
+  run: gh run view
+  on: [pipeline.failed]
+- name: mr
+  run: glab mr view
+  on: [mr.opened]
+",
+        );
+        let h = [
+            ev("tmux:%1", 100, Happening::Event(Event::PipelineFailed)),
+            ev("tmux:%1", 110, Happening::Event(Event::MrOpened)),
+            done("tmux:%1", 120),
+            ev("tmux:%1", 130, Happening::Turned),
+        ];
+        let got = suggest(&h, &a, &BTreeSet::new(), 200, rows);
+        let names: Vec<&str> = got.iter().map(|s| s.action.as_str()).collect();
+        assert_eq!(
+            names,
+            ["mr", "ci"],
+            "the agent working again retires only its done"
+        );
     }
 
     #[test]
