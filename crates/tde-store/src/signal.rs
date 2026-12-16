@@ -252,6 +252,10 @@ pub fn agent_name(name: &str) -> String {
     }
 }
 
+/// The agent name of `tde shell init`'s hooks (`tde hook shell <event>`): a status
+/// of the commands a shell ran.
+pub const SHELL_AGENT: &str = "shell";
+
 /// Decode `tde hook <agent> <event>` with `payload` on stdin. `None` for an event tde
 /// ignores. The agent and event names are matched exactly as the integrations send
 /// them; `viewed` works for every agent.
@@ -264,7 +268,7 @@ pub fn from_hook(agent: &str, event: &str, payload: &Value) -> Option<Hooked> {
             "hermes" => hermes(event, payload),
             "opencode" => opencode(event, payload),
             "pi" => pi(event),
-            "shell" => shell(event, payload),
+            SHELL_AGENT => shell(event, payload),
             _ => None,
         }
     }?;

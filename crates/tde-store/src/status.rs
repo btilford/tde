@@ -186,8 +186,11 @@ impl Status {
 
     /// The state to show at `now`. A working agent that has said nothing (no output,
     /// no tool event: every event moves [`Status::last`]) for `stalled_after` seconds
-    /// is stalled. Idle agents silent for `quiet_after` seconds, and ended sessions,
-    /// are quiet. Blocked, done and error stay: they need the user whatever the time.
+    /// is stalled. A command the shell hooks reported never is: they say when it
+    /// starts and ends and nothing between, so a TUI or `ssh` left open is as silent
+    /// as a hung one. Idle agents silent for `quiet_after` seconds, and ended
+    /// sessions, are quiet. Blocked, done and error stay: they need the user whatever
+    /// the time.
     pub fn state(&self, now: i64, t: Timeouts) -> State {
         let silent = now - self.last;
         match &self.phase {
@@ -195,7 +198,11 @@ impl Status {
             Phase::Done => State::Done,
             Phase::Error { .. } => State::Error,
             Phase::Ended => State::Quiet,
-            Phase::Working if silent >= t.stalled_after => State::Stalled,
+            Phase::Working
+                if silent >= t.stalled_after && self.agent != crate::signal::SHELL_AGENT =>
+            {
+                State::Stalled
+            }
             Phase::Working => State::Working,
             Phase::Idle if silent > t.quiet_after => State::Quiet,
             Phase::Idle => State::Idle,
@@ -741,5 +748,52 @@ mod tests {
         // The next command replaces it, a line with no program too.
         let st = Statuses::fold(&[shell(0, Some("mise")), shell(9, None)]);
         assert_eq!(st.get("tmux:%1").expect("status").program, None);
+    }
+
+    /// The shell hooks say when a command starts and ends, nothing between: a TUI
+    /// (`aerc`) or an `ssh` left open is working, never stalled. An agent's silence
+    /// still stalls, and once the shell's next command takes the pane, its own.
+    #[test]
+    fn a_shell_command_never_stalls() {
+        let shell = |at, program: &str| Event {
+            agent: "shell".into(),
+            session: None,
+            ..ev(
+                at,
+                Signal::ShellCommand {
+                    shell: "fish".into(),
+                    program: Some(program.to_owned()),
+                },
+            )
+        };
+        let t = Timeouts::default();
+        let late = 10 + t.stalled_after * 3;
+        let st = Statuses::fold(&[shell(10, "aerc")]);
+        assert_eq!(
+            st.get("tmux:%1").expect("status").state(late, t),
+            State::Working
+        );
+        // An old hook's bare start, too.
+        let bare = Event {
+            agent: "shell".into(),
+            session: None,
+            ..ev(10, Signal::Working)
+        };
+        let st = Statuses::fold(&[bare]);
+        assert_eq!(
+            st.get("tmux:%1").expect("status").state(late, t),
+            State::Working
+        );
+        let st = Statuses::fold(&[ev(10, Signal::Working)]);
+        assert_eq!(
+            st.get("tmux:%1").expect("status").state(late, t),
+            State::Stalled
+        );
+        // An agent typed into the shell, then gone silent: the agent's.
+        let st = Statuses::fold(&[shell(5, "claude"), ev(10, Signal::Working)]);
+        assert_eq!(
+            st.get("tmux:%1").expect("status").state(late, t),
+            State::Stalled
+        );
     }
 }
