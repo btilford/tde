@@ -115,6 +115,9 @@ pub struct Config {
     /// actions.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub menus: crate::custom_actions::binds::Menus,
+    /// The daemon: `daemon.reread`, the seconds between its safety re-reads of a
+    /// multiplexer it follows by events.
+    pub daemon: crate::DaemonConfig,
 }
 
 /// Display settings that more than one surface reads.

@@ -87,6 +87,8 @@ pub struct Polled {
     pub at: i64,
     /// What it gave.
     pub answer: Answer,
+    /// When it started: a read that started after a change saw it.
+    started: Instant,
     /// When it finished, for its time to live.
     done: Instant,
     /// Whether this call read it, or took an answer read before.
@@ -137,6 +139,29 @@ impl MuxPoller {
         if let Some(last) = self.current() {
             return last;
         }
+        self.read_now(read)
+    }
+
+    /// The last answer if its read started at or after `since` (a change an event
+    /// source reported then), whatever its time to live; else `read` it now. One
+    /// caller reads at a time, as with [`MuxPoller::get`].
+    pub fn get_after(
+        &self,
+        since: Instant,
+        read: impl FnOnce() -> Result<Tree, AdapterError>,
+    ) -> Polled {
+        let _reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(last) = self.lock().last.as_ref().filter(|l| l.started >= since) {
+            return Polled {
+                fresh: false,
+                ..last.clone()
+            };
+        }
+        self.read_now(read)
+    }
+
+    /// Read now; the caller holds `reading`.
+    fn read_now(&self, read: impl FnOnce() -> Result<Tree, AdapterError>) -> Polled {
         let started = Instant::now();
         let answer = read().map(Arc::new).map_err(Arc::new);
         let took = started.elapsed();
@@ -151,6 +176,7 @@ impl MuxPoller {
         let polled = Polled {
             at: unix_now(),
             answer,
+            started,
             done: Instant::now(),
             fresh: true,
         };
@@ -275,6 +301,21 @@ mod tests {
             assert!(poller.age().is_some());
             assert!(started.elapsed() < Duration::from_millis(200));
         });
+    }
+
+    #[test]
+    fn a_change_is_read_past_the_time_to_live_once() {
+        let poller = MuxPoller::new(Duration::from_secs(60));
+        let reads = AtomicUsize::new(0);
+        let read = || {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(Tree::default())
+        };
+        poller.get(read);
+        let changed = Instant::now();
+        assert!(poller.get_after(changed, read).fresh, "read past the TTL");
+        assert!(!poller.get_after(changed, read).fresh, "that read saw it");
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 
     #[test]

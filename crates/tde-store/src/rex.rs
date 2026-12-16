@@ -63,6 +63,59 @@ fn program_status(record: &Value) -> Option<(Signal, Option<String>)> {
     Some((signal, app))
 }
 
+/// The lock of the one writer of the agents' Rex events, in the state directory:
+/// the daemon, from its own Rex stream, or a `tde hook rex events` pipe.
+pub const EVENTS_LOCK: &str = "rex-events.lock";
+
+/// One of the writers of the agents' Rex events ([`EVENTS_LOCK`]). Each writer
+/// keeps reading its stream; only the one that holds the lock writes. A writer
+/// takes the lock at the first line it sees free and holds it until it is dropped
+/// or [`OneWriter::release`]d, so the other takes over at its next line. At a
+/// handover a writer that is behind may write an event the other already wrote:
+/// the same record again, which a reader folds to the same status.
+#[derive(Debug)]
+pub struct OneWriter {
+    lock: std::path::PathBuf,
+    held: Option<std::fs::File>,
+}
+
+impl OneWriter {
+    /// The writer of the state directory `state`, holding nothing yet.
+    pub fn new(state: &std::path::Path) -> Self {
+        Self {
+            lock: state.join(EVENTS_LOCK),
+            held: None,
+        }
+    }
+
+    /// Whether this writer may write now: it holds the lock, or just took it.
+    pub fn may_write(&mut self) -> bool {
+        if self.held.is_none() {
+            self.held = tde_core::lock::take_at(&self.lock, std::time::Duration::ZERO).ok();
+        }
+        self.held.is_some()
+    }
+
+    /// Let the other writer take over.
+    pub fn release(&mut self) {
+        self.held = None;
+    }
+
+    /// Append the event in the `rex events --json` line `line` to `log`, seen at
+    /// `at`, when it is one tde keeps and this writer may write.
+    pub fn record(
+        &mut self,
+        log: &crate::event::EventLog,
+        line: &str,
+        at: i64,
+    ) -> Result<(), crate::StoreError> {
+        match parse_line(line, at) {
+            Some(e) if self.may_write() => log.append(&e),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// The event in one `rex events --json` line, or `None` for one tde ignores.
 pub fn parse_line(line: &str, at: i64) -> Option<Event> {
     let v: Value = serde_json::from_str(line).ok()?;
@@ -138,6 +191,22 @@ mod tests {
 
     /// Captured from a private Rex server; see the module docs.
     const CAPTURE: &str = include_str!("../tests/fixtures/rex-events.jsonl");
+
+    #[test]
+    fn one_writer_at_a_time_and_the_other_takes_over() {
+        let dir = std::env::temp_dir().join(format!("tde-one-writer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut daemon = OneWriter::new(&dir);
+        let mut hook = OneWriter::new(&dir);
+        assert!(daemon.may_write());
+        assert!(!hook.may_write());
+        daemon.release();
+        assert!(hook.may_write());
+        assert!(!daemon.may_write());
+        drop(hook);
+        assert!(daemon.may_write());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn parsed() -> Vec<Event> {
         CAPTURE.lines().filter_map(|l| parse_line(l, 0)).collect()

@@ -310,8 +310,28 @@
             "null"
           ]
         },
+        "down": {
+          "description": "Why its event source is down: it is polled every `every_ms` meanwhile.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "events": {
+          "description": "Its event source, while it is up (`tmux control mode`, `rex control api`,\n`rex events`): the server is read on its events, and every `every_ms`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "every_ms": {
-          "description": "Milliseconds an answer stands now, its back-off included.",
+          "description": "Milliseconds an answer stands now, its back-off included. While its event\nsource is up: the safety re-read.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missed": {
+          "description": "How many safety re-reads found a change no event announced.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

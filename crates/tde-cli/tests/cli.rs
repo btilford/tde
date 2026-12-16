@@ -40,6 +40,8 @@ fn spawn(program: impl AsRef<std::ffi::OsStr>) -> Command {
         dir
     });
     cmd.env("XDG_RUNTIME_DIR", run);
+    // A surface starts a daemon when none answers: never in a test.
+    cmd.env("TDE_DAEMON_AUTOSTART", "0");
     // A tmux server passes the environment of the client that started it to every
     // pane, and some panes run tde (a nav, a status line): never on the user's
     // home, config or state (`tde.db`, the event log). Commands that start tde
@@ -1336,7 +1338,16 @@ fn keys_export_prints_bind_lines_for_each_mux() {
     let dir = scratch("keys-export");
     let p = dir.join("config.yaml");
     let tmux = stdout(&tde_with(&p, &["keys", "export", "tmux"]));
-    assert!(tmux.contains("bind-key C-s if-shell -F"), "{tmux}");
+    assert!(tmux.contains("bind-key C-s run-shell -C"), "{tmux}");
+    assert!(
+        tmux.contains("'tde portal --client #{client_name}'"),
+        "{tmux}"
+    );
+    // tmux's session picker without tde's control session.
+    assert!(
+        tmux.contains("bind-key s choose-tree -Zs -f '#{?@tde-control,0,1}'"),
+        "{tmux}"
+    );
     let rex = stdout(&tde_with(&p, &["keys", "export", "rex"]));
     assert!(
         rex.contains("rex.bind(\"ctrl+b>ctrl+s\", \"tde_portal\")"),
@@ -3537,11 +3548,15 @@ fn exported_popup_conditions_pick_the_size_in_real_tmux() {
         &dir.join("config.yaml"),
         &["keys", "export", "tmux"],
     ));
+    // A surface's popup runs through `run-shell -C`, so its quotes are escaped once.
     let mut conds: Vec<&str> = out
-        .match_indices("if-shell -F \"")
-        .map(|(at, m)| {
+        .match_indices("if-shell -F ")
+        .filter_map(|(at, m)| {
             let rest = &out[at + m.len()..];
-            &rest[..rest.find('"').expect("closing quote")]
+            let rest = rest
+                .strip_prefix("\\\"")
+                .or_else(|| rest.strip_prefix('"'))?;
+            Some(&rest[..rest.find(['"', '\\']).expect("closing quote")])
         })
         // The which-key's replay tests its own option, not the width.
         .filter(|c| c.contains("client_width"))
@@ -3964,7 +3979,10 @@ fn keys_export_prints_a_bind_line_for_each_view_with_a_key() {
         .lines()
         .find(|l| l.starts_with("bind-key A "))
         .unwrap_or_else(|| panic!("{tmux}"));
-    assert!(line.contains("'tde portal --view agents'"), "{line}");
+    assert!(
+        line.contains("'tde portal --view agents --client #{client_name}'"),
+        "{line}"
+    );
     assert!(!tmux.contains("--view plain"), "{tmux}");
     let rex = stdout(&tde_with(&p, &["keys", "export", "rex"]));
     assert!(
@@ -7252,10 +7270,13 @@ fn keys_export_binds_prefix_a_d_to_the_dashboard_and_reports_a_clash() {
         .find(|l| l.starts_with("bind-key -T tde-nav d "))
         .unwrap_or_else(|| panic!("no dash bind: {out}"));
     assert!(
-        line.contains("display-popup -E") && line.contains("'tde dash'"),
+        line.contains("display-popup -E") && line.contains("'tde dash --client #{client_name}'"),
         "{line}"
     );
-    assert!(line.contains("'tde dash --full'"), "{line}");
+    assert!(
+        line.contains("'tde dash --full --client #{client_name}'"),
+        "{line}"
+    );
     let o = export("rex");
     assert!(
         stdout(&o).contains(r#"rex.bind("ctrl+b>a>d", "tde_dash")"#),
@@ -8058,7 +8079,7 @@ fn keys_export_adds_prefix_a_a_beside_the_nav_toggle() {
     // One `a` bind, the nav's; the attention key is the second key in its table.
     assert_eq!(out.matches("switch-client -T tde-nav").count(), 1, "{out}");
     assert!(out.contains("bind-key -T tde-nav n run-shell"), "{out}");
-    assert!(out.contains("bind-key -T tde-nav a if-shell"), "{out}");
+    assert!(out.contains("bind-key -T tde-nav a run-shell -C"), "{out}");
     assert!(out.contains("tde portal --attention"), "{out}");
     assert!(
         export("rex").contains(r#"rex.bind("ctrl+b>a>a", "tde_attention")"#),
@@ -8067,7 +8088,7 @@ fn keys_export_adds_prefix_a_a_beside_the_nav_toggle() {
     );
     // Its own key, or none.
     fs::write(&p, "keys:\n  attention: [X]\n").expect("write");
-    assert!(export("tmux").contains("bind-key X if-shell"));
+    assert!(export("tmux").contains("bind-key X run-shell -C"));
     fs::write(&p, "keys:\n  attention: []\n").expect("write");
     assert!(!export("tmux").contains("--attention"));
     // The same keys as the nav toggle, or a key another bind uses, are refused.
@@ -8380,7 +8401,7 @@ fn status_never_sets_the_multiplexer_status_line() {
              for a in \"$@\"; do printf '%s\\n' \"$a\" >> '{log}'; done\n\
              echo -- >> '{log}'\n\
              case \"$1 $2\" in\n\
-             \"list-sessions -F\") echo '$1|~|1|~|1700000000|~|1699990000|~|work';;\n\
+             \"list-sessions -F\") echo '$1|~|1|~|1700000000|~|1699990000|~||~|work';;\n\
              \"list-windows -a\") echo '@1|~|1|~|$1|~|main';;\n\
              \"list-panes -a\") echo '%2|~|@1|~||~||~||~||~|0|~|4242|~|zsh|~|{work}';;\n\
              \"list-panes -s\") echo '1|~|1|~|%2';;\n\
@@ -10732,4 +10753,31 @@ fn a_bind_on_a_tde_key_is_refused_unless_it_overrides() {
         err.contains("config.yaml:3:8: keys.global.g: no action named \"nosuch\""),
         "{err}"
     );
+}
+
+/// One-shot commands read for themselves: none starts a daemon, even where
+/// surfaces would (no `TDE_DAEMON_AUTOSTART=0`).
+#[test]
+fn one_shot_commands_never_start_a_daemon() {
+    let dir = scratch("one-shot-no-daemon");
+    let state = dir.join("state");
+    for args in [
+        &["status", "--json"][..],
+        &["status", "--line"][..],
+        &["snapshot", "--json"][..],
+    ] {
+        let o = bin()
+            .args(args)
+            .env_remove("TDE_CONFIG")
+            .env_remove("TDE_DAEMON_AUTOSTART")
+            .env("TDE_STATE_DIR", &state)
+            .output()
+            .expect("run tde");
+        assert!(o.status.code().is_some(), "{o:?}");
+        assert!(
+            !state.join("daemon.log").exists(),
+            "tde {} started a daemon",
+            args.join(" ")
+        );
+    }
 }

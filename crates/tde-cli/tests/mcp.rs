@@ -92,13 +92,15 @@ fn tde(dir: &Path, args: &[&str]) -> Command {
 fn run_with(mut c: Command, stdin: &str) -> (u32, Output) {
     let mut child = c.spawn().unwrap();
     let pid = child.id();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stdin.as_bytes())
-        .unwrap();
-    (pid, child.wait_with_output().unwrap())
+    // Written from its own thread while the output is read: a long session's
+    // replies fill the stdout pipe before the last request is written, and a
+    // writer that waits for both blocks both.
+    let mut input = child.stdin.take().unwrap();
+    let stdin = stdin.to_owned();
+    let writer = std::thread::spawn(move || input.write_all(stdin.as_bytes()));
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap().unwrap();
+    (pid, out)
 }
 
 /// One MCP session: `initialize`, `notifications/initialized`, then one `tools/call`

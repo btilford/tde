@@ -326,6 +326,9 @@ fn get_pollers() {
                         read: Some(1),
                         asked: Some(12),
                         every_ms: 1000,
+                        events: None,
+                        down: None,
+                        missed: 0,
                     }],
                 }),
             )
@@ -335,7 +338,7 @@ fn get_pollers() {
 
 #[test]
 fn panes_reply_lists_pollers() {
-    let text = r#"{"at":5,"sessions":[],"pollers":[{"mux":"tmux","server":"/path/to/tmux-1000/default","age":40,"read":1,"asked":0,"every_ms":1000},{"mux":"zellij","age":3,"every_ms":2000}]}"#;
+    let text = r#"{"at":5,"sessions":[],"pollers":[{"mux":"tmux","server":"/path/to/tmux-1000/default","age":40,"read":1,"asked":0,"every_ms":1000,"events":"tmux control mode","missed":2},{"mux":"zellij","age":3,"every_ms":2000,"down":"no tmux server running"}]}"#;
     let got: PanesReply = serde_json::from_str(text).expect("de");
     assert_eq!(
         got.pollers,
@@ -347,6 +350,9 @@ fn panes_reply_lists_pollers() {
                 read: Some(1),
                 asked: Some(0),
                 every_ms: 1000,
+                events: Some("tmux control mode".into()),
+                down: None,
+                missed: 2,
             },
             PollerRecord {
                 mux: Mux::Zellij,
@@ -355,6 +361,9 @@ fn panes_reply_lists_pollers() {
                 read: None,
                 asked: None,
                 every_ms: 2000,
+                events: None,
+                down: Some("no tmux server running".into()),
+                missed: 0,
             },
         ]
     );

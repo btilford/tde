@@ -115,9 +115,10 @@ enum Command {
     Theme(ThemeArgs),
     /// Print every local item: hosts, projects, sessions, agents, bookmarks.
     Snapshot(SnapshotArgs),
-    /// Run the tde daemon: the local socket surfaces and producers talk to. Optional:
-    /// everything works without it. `--ensure` starts one in the background unless
-    /// one already answers.
+    /// Run the tde daemon: the local socket surfaces and producers talk to. The
+    /// surfaces start one (`TDE_DAEMON_AUTOSTART=0` turns that off); everything
+    /// works without it. `--ensure` starts one in the background unless one already
+    /// answers.
     Daemon(daemon::DaemonArgs),
     /// Push one record (JSON on stdin) to the daemon, which answers `get` with it,
     /// starting a daemon if none answers. A pushed value is data, never a command:
@@ -354,6 +355,11 @@ struct PortalArgs {
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
+    /// The client this surface follows and acts for: tmux `#{client_name}`, Rex
+    /// `ctx.client_id`. Passed by the key binds `tde keys export` writes; without
+    /// it, the client is found from where this runs.
+    #[arg(long, value_name = "NAME")]
+    client: Option<String>,
     #[command(flatten)]
     delay: stagger::FakeDelay,
     /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
@@ -431,6 +437,9 @@ impl PortalArgs {
         }
         if self.attention {
             flag("--attention", None);
+        }
+        if let Some(c) = &self.client {
+            flag("--client", Some(c.clone()));
         }
         a
     }
@@ -731,9 +740,10 @@ fn portal_float(config: &Config, config_path: &Path, args: &PortalArgs) -> Resul
     // Fail on an unknown view here, in the terminal the user is looking at, rather
     // than in a layer that closes with the error.
     tde_core::portal_view::resolve(&args.view, &config.views)?;
-    // The multiplexer this process runs in, from the environment only. `default_mux`
-    // is for reading sessions from a plain terminal; here it would open a popup on
-    // whichever client of the default server was last active.
+    // The multiplexer this process runs in, from the environment only (and the
+    // client `portal` captured). `default_mux` is for reading sessions from a plain
+    // terminal; here it would open a popup on whichever client of the default
+    // server was last active.
     let env = Env::from_process();
     let Some(kind) = mux::detect(&env, None, &SystemRunner) else {
         eprintln!(
@@ -763,6 +773,9 @@ fn portal_float(config: &Config, config_path: &Path, args: &PortalArgs) -> Resul
 
 fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     let config = Config::load_from(config_path)?;
+    if let Some(c) = &args.client {
+        tde_adapters::mux::capture_client(c);
+    }
     let args_fake = args.fake;
     if args.float {
         return portal_float(&config, config_path, args);
@@ -770,6 +783,11 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         eprintln!("tde portal: needs a terminal (stdin and stdout must be a tty)");
         return Ok(ExitCode::FAILURE);
+    }
+    if !args.fake {
+        // Start the daemon if none answers, for the next surface: the portal reads
+        // once as it opens, so it has no feed of its own to follow yet.
+        feed::start(config_path);
     }
     let view = tde_core::portal_view::resolve(&args.view, &config.views)?.overridden(
         args.mode.map(Into::into),
@@ -1349,9 +1367,11 @@ fn keys(config_path: &Path, explicit: bool, args: &KeysArgs) -> Result<ExitCode>
     if let Some(KeysCommand::Export { mux }) = &args.command {
         let (e, yielded) = export_keys(config_path, &config)?;
         emit(&match mux {
-            MuxArg::Tmux => e
-                .tmux_text(&yielded_note(&yielded, "#"))
-                .map_err(|(what, err)| anyhow::Error::new(err).context(what))?,
+            MuxArg::Tmux => {
+                e.tmux_text(&yielded_note(&yielded, "#"))
+                    .map_err(|(what, err)| anyhow::Error::new(err).context(what))?
+                    + &e.tmux_session_picker()
+            }
             MuxArg::Rex => e.rex_text(keymap.prefix(), &yielded_note(&yielded, "--")),
         })?;
         return Ok(ExitCode::SUCCESS);
@@ -2400,7 +2420,7 @@ mod tests {
     fn a_multiplexer_that_cannot_be_read_warns_through_the_sink_not_stderr() {
         // tmux is installed but its server fails, as one that just went away.
         let runner = FixtureRunner::new().with(
-            "tmux list-sessions -F #{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{start_time}|~|#{session_name}",
+            "tmux list-sessions -F #{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{start_time}|~|#{@tde-control}|~|#{session_name}",
             CommandOutput::failed(1, "lost server"),
         );
         let mut items = Vec::new();

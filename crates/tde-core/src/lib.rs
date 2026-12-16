@@ -31,6 +31,7 @@ pub mod cmdline;
 pub mod config;
 pub mod config_example;
 pub mod custom_actions;
+pub mod daemon;
 pub mod daterange;
 pub mod history;
 pub mod history_state;
@@ -65,6 +66,7 @@ pub use actions::{Attach, MuxActions, MuxError, MuxKey, Switched, Target, shell_
 pub use agents::{AgentConfig, AgentsConfig};
 pub use bookmarks::{Assigned, BookmarkDef, Mark, MarkError, Marks, StateMark};
 pub use config::{Config, ConfigError, UiConfig};
+pub use daemon::DaemonConfig;
 pub use daterange::{Date, Preset, Range, WeekStart};
 pub use history::{Grouping, HistoryConfig, Sort};
 pub use icons::{AgentIconMode, Glyphs, IconSet, IconStyle, Icons};
