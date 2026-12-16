@@ -686,9 +686,7 @@ A working agent with no output and no tool event for `status.stalled_after` (def
 stop of the attention cycle. Its row shows how long it has been silent, and its card is one line of what to
 act on: `◑ pi · no output 25m · ⏎ jump` in the portal. In the nav the agent's row
 already says the program and the age, so the line under it says only `no output · ⏎
-jump`. A command reported by the shell hooks (`tde shell init`) never stalls: they
-say when it starts and ends and nothing between, so a TUI or an `ssh` left open is
-working for as long as it runs.
+jump`.
 
 "Needs you" has one meaning everywhere: waiting on you (blocked) or in error, what
 only you can move on. `? N need you` in the nav, the portal's header and the status
