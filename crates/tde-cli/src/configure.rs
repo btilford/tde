@@ -859,22 +859,25 @@ fn tmux_bind<'b>(p: &Preset, binds: &'b [PrefixBind]) -> Option<&'b PrefixBind> 
 }
 
 /// How `key`, one of your actions' keys, is pressed: `prefix a x P`, with tde's
-/// sub-prefix as the config has it (the first of `keys.nav_toggle`'s two keys).
+/// sub-prefix as the export binds it: the first of `keys.nav_toggle`'s two keys,
+/// read by [`sub_prefix`]. A draft without `keys.nav_toggle` has the default's.
+/// A one-key nav toggle has no sub-prefix, and the export binds no action keys.
 fn chord(draft: &Draft, key: &str) -> String {
-    let sub = draft
+    let nav: Vec<String> = draft
         .get(&["keys", "nav_toggle"])
         .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(Value::as_str)
-        .and_then(
-            |k| match k.split_whitespace().collect::<Vec<_>>().as_slice() {
-                [first, _] => Some((*first).to_owned()),
-                _ => None,
+        .map_or_else(
+            || tde_core::keys::KeysConfig::default().nav_toggle,
+            |a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
             },
         );
-    match sub {
+    match sub_prefix(std::slice::from_ref(&nav)) {
         Some(sub) => format!("prefix {sub} x {key}"),
-        None => format!("x {key} after tde's sub-prefix"),
+        None => format!("x {key}, not bound: keys.nav_toggle has no sub-prefix"),
     }
 }
 
@@ -2855,6 +2858,25 @@ mod tests {
         assert_eq!(checks(&s)[1].1, "lazygit -p {worktree}, prefix g x g");
         let (_, notes) = actions_on(&text, &actions_ctx(true), "y\nn\nn\ny\n");
         assert_eq!(notes, ["actions: added tuicr (prefix g x P)"]);
+    }
+
+    #[test]
+    fn the_keys_said_use_the_default_sub_prefix_without_a_nav_toggle() {
+        let text = "actions:\n  - name: lazygit\n    run: lazygit\n    key: g\n";
+        let draft = Draft::new(text.to_owned(), Path::new("x")).expect("loads");
+        assert_eq!(chord(&draft, "g"), "prefix a x g");
+        let mut bare = draft;
+        bare.json["keys"]
+            .as_object_mut()
+            .expect("keys")
+            .remove("nav_toggle");
+        assert_eq!(chord(&bare, "g"), "prefix a x g");
+        let one =
+            Draft::new("keys:\n  nav_toggle: [\"N\"]\n".to_owned(), Path::new("x")).expect("loads");
+        assert_eq!(
+            chord(&one, "g"),
+            "x g, not bound: keys.nav_toggle has no sub-prefix"
+        );
     }
 
     #[test]

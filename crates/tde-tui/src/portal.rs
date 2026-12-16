@@ -175,17 +175,21 @@ impl RowStyle {
 pub const MENU_KEYS: [char; 3] = tde_core::custom_actions::binds::MENU_KEYS;
 
 /// The actions menu, in order, with each item's key inside the menu (decision 20).
-pub const MENU: [(char, Action, &str); 9] = [
-    ('s', Action::Switch, "switch"),
-    ('n', Action::NewSession, "new session"),
-    ('r', Action::Rename, "rename"),
-    ('x', Action::Kill, "kill"),
-    ('e', Action::Edit, "$EDITOR"),
-    ('y', Action::CopyPath, "copy path"),
-    ('b', Action::Mark, "bookmark"),
-    ('a', Action::Send, "send to agent"),
-    (':', Action::Command, "command line"),
-];
+/// The letters are `tde-core`'s, which `tde configure` keeps presets off.
+pub const MENU: [(char, Action, &str); 9] = {
+    use tde_core::custom_actions::binds::PORTAL_MENU_LETTERS as L;
+    [
+        (L[0], Action::Switch, "switch"),
+        (L[1], Action::NewSession, "new session"),
+        (L[2], Action::Rename, "rename"),
+        (L[3], Action::Kill, "kill"),
+        (L[4], Action::Edit, "$EDITOR"),
+        (L[5], Action::CopyPath, "copy path"),
+        (L[6], Action::Mark, "bookmark"),
+        (L[7], Action::Send, "send to agent"),
+        (L[8], Action::Command, "command line"),
+    ]
+};
 
 /// `action` as a chord through an actions menu: `keymap`'s normal-mode actions key,
 /// then the action's letter in `menu` (`a a` for send to agent in [`MENU`],

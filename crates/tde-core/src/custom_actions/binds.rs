@@ -83,7 +83,8 @@ pub const PORTAL_MENU: [&str; 9] = [
 ];
 
 /// Each of [`PORTAL_MENU`]'s items' letter inside the actions menu, in the same
-/// order. `tde-tui`'s menu takes its letters from here (a test keeps them paired).
+/// order. `tde-tui`'s menu takes its letters from here by position (a test keeps
+/// its names in this order).
 pub const PORTAL_MENU_LETTERS: [char; 9] = ['s', 'n', 'r', 'x', 'e', 'y', 'b', 'a', ':'];
 
 /// The letters the actions menu reads as its own whatever the items are: `q`

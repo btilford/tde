@@ -6633,6 +6633,11 @@ mod configure {
             .env("TDE_STATE_DIR", home.join("state"))
             .env_remove("TDE_CONFIG")
             .env_remove("CLAUDE_CONFIG_DIR");
+        // The actions section probes the PATH (`gh extension list`): an empty one
+        // here, never the developer's. A test that wants tools passes its own.
+        let empty = home.join("empty-bin");
+        fs::create_dir_all(&empty).expect("mkdir");
+        cmd.env("PATH", &empty);
         for (k, v) in env {
             cmd.env(k, v);
         }

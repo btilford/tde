@@ -55,8 +55,8 @@ impl Preset {
     /// Whether the shell command line `line` runs this tool: one of its commands
     /// (between `;`, `&&`, `||`, `|` and `&`) starts with [`Preset::tool`]'s words,
     /// whole, after any `exec`, `env` and `NAME=value`. The first word is compared
-    /// by its file name, so `/usr/bin/tuicr` is tuicr; `tuicr-foo`, `echo tuicr` and
-    /// `gh dashboard` are not.
+    /// by its file name, so `/usr/bin/tuicr` and `'C:\tools\tuicr.exe'` are tuicr;
+    /// `tuicr-foo`, `echo tuicr` and `gh dashboard` are not.
     pub fn runs_tool(&self, line: &str) -> bool {
         let tool: Vec<&str> = self.tool.split_whitespace().collect();
         let words = words(line);
@@ -139,8 +139,17 @@ fn starts_with_tool(cmd: &[Word], tool: &[&str]) -> bool {
     let Some((head, tail)) = tool.split_first() else {
         return false;
     };
-    let base = first.rsplit('/').next().unwrap_or(first);
-    base == *head && tail.iter().all(|t| words.next() == Some(*t))
+    program_name(first) == *head && tail.iter().all(|t| words.next() == Some(*t))
+}
+
+/// A command's file name, as a tool is named: the last part of a `/` or `\` path,
+/// with a `.exe` (any case) taken off, so `C:\tools\lazygit.exe` is lazygit.
+fn program_name(word: &str) -> &str {
+    let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    match base.len().checked_sub(4) {
+        Some(i) if base.is_char_boundary(i) && base[i..].eq_ignore_ascii_case(".exe") => &base[..i],
+        _ => base,
+    }
 }
 
 /// A word of a command line, quotes taken off, or a separator between commands.
@@ -346,6 +355,22 @@ mod tests {
         assert!(preset("gh-dash").runs_tool("gh dash --config \"$TDE_WORKTREE/x\""));
         assert!(!preset("gh-dash").runs_tool("gh pr view"));
         assert!(!preset("tuicr").runs_tool("echo tuicr"));
+    }
+
+    #[test]
+    fn a_windows_path_names_its_tool_by_file_name() {
+        let tuicr = preset("tuicr");
+        assert!(tuicr.runs_tool(r"'C:\tools\tuicr.exe' --theme dark"));
+        assert!(tuicr.runs_tool(r"C:\\tools\\tuicr.EXE"));
+        assert!(tuicr.runs_tool("C:/tools/tuicr.Exe"));
+        assert!(tuicr.runs_tool(r"'C:\tools\tuicr'"));
+        assert!(preset("gh-dash").runs_tool(r"'C:\gh\gh.exe' dash"));
+        assert!(!tuicr.runs_tool(r"'C:\tools\tuicr.exe.bak'"));
+        assert!(!tuicr.runs_tool(r"'C:\tools\tuicr-foo.exe'"));
+        assert!(!tuicr.runs_tool(".exe"));
+        assert_eq!(program_name("tuicr"), "tuicr");
+        assert_eq!(program_name(r"a\b/c.EXE"), "c");
+        assert_eq!(program_name("é.exe"), "é");
     }
 
     #[test]

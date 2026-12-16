@@ -307,7 +307,8 @@ key of yours inside a surface that the multiplexer takes first:
 preset for each of these tools on the PATH, and adds the ones you check under
 `actions:`. A preset is not offered again when `actions:` has its name (also with
 `-` read as `_`), or an action whose `run` starts with the preset's tool (below):
-`review: tuicr --theme dark` counts as tuicr. Once added it is yours to edit.
+`review: tuicr --theme dark` counts as tuicr, and so does a path to it with or without
+`.exe` (`'C:\tools\tuicr.exe'`). Once added it is yours to edit.
 
 | Preset | Needs on the PATH | `run` | `when`, `on` | `key` |
 | --- | --- | --- | --- | --- |
@@ -329,8 +330,9 @@ in the repo (`crates/tde-core/data/action-presets.yaml`), loaded and checked by 
 same rules as your `actions:`.
 
 **tmux binds.** Run inside tmux, configure reads the prefix table (`tmux list-keys
--T prefix`); outside tmux it says it imports no keys. A bind opens an offered tool when
-it is a `display-popup`, `new-window`, `split-window` or `run-shell` whose shell
+-T prefix`) only: a root-table bind pressed without the prefix, such as `bind -n M-g`,
+is not imported, nor is any other table. Outside tmux it says it imports no keys. A
+bind opens an offered tool when it is a `display-popup`, `new-window`, `split-window` or `run-shell` whose shell
 command, past the flags, starts with the tool's words, whole: `tuicr`, `lazygit`,
 `gh dash`, `glab ci`, `lazydocker`, `plannotator-tui` (after `exec`, `env`,
 `NAME=value`, or `&&` and `;`; a path such as `/usr/bin/tuicr` counts). `tuicr-foo`,
