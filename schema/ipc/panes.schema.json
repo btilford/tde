@@ -139,6 +139,14 @@
             "null"
           ]
         },
+        "foreground_started": {
+          "description": "When the program holding its terminal started, seconds since the Unix epoch,\nwhen the multiplexer can say.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "id": {
           "description": "The pane id as the wire names it: `<mux>:<id>` (`tmux:%3`, `rex:<block>`),\nwhat `get context` takes.",
           "type": "string"

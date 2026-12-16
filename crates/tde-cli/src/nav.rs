@@ -578,7 +578,13 @@ pub(crate) fn runs_of(
 /// - or the pane is idle ([`Detail::Pane`]'s `idle`): only its own shell runs in
 ///   it, so the agent typed into it has exited. A pane started with a command of
 ///   its own (`sh -c 'claude; zsh'`) can show its shell while the agent runs, and a
-///   wrapper script is a job of its own, so neither is idle.
+///   wrapper script is a job of its own, so neither is idle;
+/// - or what holds the pane's terminal started after the agent's last event
+///   ([`Detail::Pane`]'s `foreground_started`, on tmux and on a local Rex server): a
+///   TUI, `sudo` at its prompt or `ssh` run after the agent was killed. The agent
+///   ran before it reported anything, so that program is not the agent, whatever
+///   it is called (pi and opencode run as `node`). A wrapper or the `sh` of
+///   `sh -c 'claude; zsh'` started before the agent did, so neither ends it.
 fn outlived(items: &[Item], pane: &Item, s: &tde_store::Status) -> bool {
     let started = session_of(items, pane).and_then(|x| match &x.detail {
         Detail::Session { server_started, .. } => *server_started,
@@ -587,9 +593,22 @@ fn outlived(items: &[Item], pane: &Item, s: &tde_store::Status) -> bool {
     if started.is_some_and(|t| s.last < t) {
         return true;
     }
+    if let Detail::Pane {
+        foreground_started: Some(t),
+        ..
+    } = &pane.detail
+        && *t > s.last + FOREGROUND_SLACK
+    {
+        return true;
+    }
     let tmux = s.pane.key().is_some_and(|k| k.starts_with("tmux:"));
     tmux && matches!(&pane.detail, Detail::Pane { idle: true, .. })
 }
+
+/// How late a process's start may read and still be before an event of the same
+/// moment, in seconds: `/proc` counts from a boot time in whole seconds, and `ps`
+/// gives elapsed time in whole seconds.
+const FOREGROUND_SLACK: i64 = 2;
 
 /// The session `item` is in, through its window.
 fn session_of<'a>(items: &'a [Item], item: &Item) -> Option<&'a Item> {
@@ -1612,6 +1631,7 @@ mod tests {
                 chrome: chrome.map(str::to_owned),
                 title: None,
                 idle: false,
+                foreground_started: None,
             },
         )
     }
@@ -1696,6 +1716,7 @@ mod tests {
                 chrome: None,
                 title: None,
                 idle: false,
+                foreground_started: None,
             },
         );
         let mut items = vec![pane];
@@ -1747,6 +1768,7 @@ mod tests {
                 chrome: None,
                 title: None,
                 idle: false,
+                foreground_started: None,
             },
         );
         let mut items = vec![pane];
@@ -1803,6 +1825,7 @@ mod tests {
                 chrome: None,
                 title: None,
                 idle,
+                foreground_started: None,
             },
         )
         .child_of(&window.id);
@@ -1849,6 +1872,70 @@ mod tests {
         let mut items = tmux_pane(Some(5), false, "zsh");
         add_agents(&mut items, &h, &s, 20, Timeouts::default());
         assert_eq!(agents_in(&items), 1, "a shell in front, but not idle");
+    }
+
+    /// The pane's foreground started at `at`, as the multiplexer read it.
+    fn started_at(items: &mut [Item], at: i64) {
+        if let Detail::Pane {
+            foreground_started, ..
+        } = &mut items[2].detail
+        {
+            *foreground_started = Some(at);
+        }
+    }
+
+    /// An agent killed without `SessionEnd`, then a TUI (`aerc`) or anything else
+    /// that sits silent (`sudo` at its prompt, `ssh`, a REPL) run in its pane: the
+    /// pane is not idle, but what holds it started after the agent last spoke, so
+    /// it is not the agent. No agent, rather than one stalled forever.
+    #[test]
+    fn a_program_started_after_the_agents_last_event_ends_it() {
+        let h = HostId::new("host-a");
+        let s = Statuses::fold(&[ev(10, "%3", Signal::Working)]);
+        let t = Timeouts::default();
+        let later = 10 + t.stalled_after + 60;
+        for program in ["aerc", "slk", "sudo", "ssh", "python3"] {
+            let mut items = tmux_pane(Some(5), false, program);
+            started_at(&mut items, 600);
+            add_agents(&mut items, &h, &s, later, t);
+            assert_eq!(agents_in(&items), 0, "{program}");
+            assert!(runs_of(&items, &h, &s).is_empty(), "{program}");
+        }
+        // The same in a Rex block, which is never judged idle.
+        let mut e = ev(10, "%3", Signal::Working);
+        e.pane = Panes {
+            rex: Some("%3".into()),
+            ..Panes::default()
+        };
+        let s = Statuses::fold(&[e]);
+        let mut items = tmux_pane(None, false, "aerc");
+        items[2].id = ItemId::on_host(EntityKind::Pane, &h, "rex/%3");
+        started_at(&mut items, 600);
+        add_agents(&mut items, &h, &s, later, t);
+        assert_eq!(agents_in(&items), 0);
+        assert!(runs_of(&items, &h, &s).is_empty());
+    }
+
+    /// A live agent started before it reported anything: run as `node` (pi,
+    /// opencode), by a wrapper script, or by `sh -c 'claude; zsh'` (whose group
+    /// leader is the `sh`), it keeps its row, working or stalled as before. A start
+    /// read a second or two late (clock ticks, `ps` rounding) is not "after".
+    #[test]
+    fn a_foreground_from_before_the_agents_events_keeps_it() {
+        let h = HostId::new("host-a");
+        let s = Statuses::fold(&[ev(10, "%3", Signal::Working)]);
+        let t = Timeouts::default();
+        for (program, at) in [("node", 4), ("my-wrapper", 9), ("sh", 2), ("claude", 12)] {
+            let mut items = tmux_pane(Some(1), false, program);
+            started_at(&mut items, at);
+            add_agents(&mut items, &h, &s, 20, t);
+            assert_eq!(agents_in(&items), 1, "{program}");
+            assert_eq!(items[3].state, Some(tde_core::State::Working), "{program}");
+            let mut items = tmux_pane(Some(1), false, program);
+            started_at(&mut items, at);
+            add_agents(&mut items, &h, &s, 10 + t.stalled_after, t);
+            assert_eq!(items[3].state, Some(tde_core::State::Stalled), "{program}");
+        }
     }
 
     /// tde's own pane (the nav, a sidebar) runs no agent, whatever an old status
@@ -1929,6 +2016,7 @@ mod tests {
                     chrome: None,
                     title: None,
                     idle: false,
+                    foreground_started: None,
                 },
             )
         };
@@ -2161,6 +2249,7 @@ mod tests {
                 chrome: None,
                 title: None,
                 idle: false,
+                foreground_started: None,
             },
         );
         let ask = Signal::Blocked {
@@ -2198,6 +2287,7 @@ mod tests {
                 chrome: None,
                 title: None,
                 idle: false,
+                foreground_started: None,
             },
         );
         let s = Statuses::fold(&[ev(0, "%3", Signal::Working), ev(600, "%3", Signal::Tool)]);

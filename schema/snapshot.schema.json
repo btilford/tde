@@ -240,6 +240,14 @@
                 "null"
               ]
             },
+            "foreground_started": {
+              "description": "When the program holding its terminal started (the leader of the\nforeground process group), seconds since the Unix epoch, where the\nmultiplexer can say. Something started after an agent's last event is not\nthat agent, which ran before it reported anything.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "idle": {
               "description": "Whether nothing runs in it but its own shell: it was started as a plain\nshell (no command of its own, or the multiplexer's default command),\nthat shell is in the foreground, and no job holds the terminal. An\nagent typed into it has exited, whatever it last reported.",
               "type": "boolean"

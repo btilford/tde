@@ -1220,6 +1220,7 @@ mod unix {
                         chrome: None,
                         title: None,
                         idle: false,
+                        foreground_started: None,
                     },
                 )
                 .child_of(&window)

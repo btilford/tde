@@ -7657,6 +7657,60 @@ fn nav_reply_types_into_the_agents_pane_on_a_private_tmux() {
     t.wait_for("%0", "hi nav");
 }
 
+/// An agent killed while it waited on the user sends no `SessionEnd`, and its pane
+/// is reused: a program (a TUI, `cat`, `ssh`) now holds it. The pane is not idle,
+/// but what holds it started after the agent last spoke, so the agent is gone: it no
+/// longer counts as needing you. Before the program, the pane's own `sh` (started
+/// with a command of its own, so never judged idle) keeps the agent.
+#[cfg(unix)]
+#[test]
+fn a_killed_agent_leaves_its_pane_once_a_program_holds_it_on_a_private_tmux() {
+    let dir = scratch("stale-agent-pane");
+    let Some(t) = PrivateTmux::start_sized("stale", "sh", 120) else {
+        return;
+    };
+    let state = dir.join("state");
+    let o = tde_piped(
+        &["hook", "claude", "Notification"],
+        r#"{"session_id":"s1","notification_type":"elicitation_dialog","message":"Which ADR number?"}"#,
+        &[
+            ("TDE_STATE_DIR", state.to_str().expect("utf-8")),
+            ("TMUX_PANE", "%0"),
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let need_you = || {
+        let o = t.tde_in(&dir, &["status", "--json"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
+        v["need_you"].as_i64().expect("need_you")
+    };
+    assert_eq!(
+        need_you(),
+        1,
+        "the pane's sh started before the agent spoke"
+    );
+    // Clear of the start's rounding, then the pane is reused.
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    t.tmux(&["respawn-pane", "-k", "-t", "%0", "cat"]);
+    for _ in 0..100 {
+        if t.tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            "%0",
+            "#{pane_current_command}",
+        ])
+        .trim()
+            == "cat"
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(need_you(), 0, "cat started after the agent's last event");
+}
+
 #[cfg(unix)]
 #[test]
 fn nav_toggle_opens_and_closes_the_nav_in_a_private_tmux() {

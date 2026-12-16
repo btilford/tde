@@ -652,6 +652,7 @@ impl Builder {
                     chrome: None,
                     title: None,
                     idle: false,
+                    foreground_started: None,
                 },
             )
             .with_state(state)
@@ -685,6 +686,7 @@ impl Builder {
                     chrome: None,
                     title: None,
                     idle: false,
+                    foreground_started: None,
                 },
             )
             .changed_at(at)

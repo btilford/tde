@@ -107,6 +107,7 @@ impl<R: Runner> Zellij<R> {
                         chrome: None,
                         title: None,
                         idle: false,
+                        foreground_started: None,
                     },
                 )
                 .child_of(&self.ids.id(EntityKind::Window, &tab_key)),
@@ -426,6 +427,7 @@ old [Created 3days ago] (EXITED - attach to resurrect)
                 chrome: None,
                 title: None,
                 idle: false,
+                foreground_started: None,
             }
         );
         Graph::build(items).expect("a valid graph");

@@ -44,6 +44,9 @@ struct Found {
     process: Process,
     login: Option<u32>,
     title: Option<String>,
+    /// The foreground process's pid, on this machine's server only: a remote
+    /// server's processes are not ours to read.
+    pid: Option<u32>,
 }
 
 impl Found {
@@ -71,14 +74,16 @@ impl Found {
         };
         let cwd = json_str(p, &["cwd"]);
         let name = json_str(p, &["name"]);
-        let login = (local && cwd.is_none() && name.as_deref() == Some("login"))
+        let pid = local
             .then(|| p.get("pid").and_then(Value::as_u64))
             .flatten()
             .and_then(|pid| u32::try_from(pid).ok());
+        let login = pid.filter(|_| cwd.is_none() && name.as_deref() == Some("login"));
         Self {
             process: (cwd, name),
             login,
             title,
+            pid,
         }
     }
 }
@@ -305,6 +310,7 @@ impl<R: Runner> Rex<R> {
                             chrome: tde_core::marks::rex_chrome(&name),
                             title: None,
                             idle: false,
+                            foreground_started: None,
                         },
                     )
                     .child_of(&window_id),
@@ -348,11 +354,28 @@ impl<R: Runner> Rex<R> {
         } else {
             under_login(&self.runner, &logins)
         };
+        // What runs under each login, else what Rex named, with its pid.
+        let found: Vec<(usize, Found)> = found
+            .into_iter()
+            .map(|(i, mut f)| {
+                if let Some((process, pid)) = f.login.and_then(|l| below.get(&l).cloned()) {
+                    f.process = process;
+                    f.pid = Some(pid);
+                }
+                (i, f)
+            })
+            .collect();
+        let pids: Vec<String> = found
+            .iter()
+            .filter_map(|(_, f)| f.pid.map(|p| p.to_string()))
+            .collect();
+        let pid_refs: Vec<&str> = pids.iter().map(String::as_str).collect();
+        let starts = super::started::started(&self.runner, &pid_refs);
         for (i, f) in found {
-            let (cwd, command) = f
-                .login
-                .and_then(|pid| below.get(&pid).cloned())
-                .unwrap_or(f.process);
+            let foreground_started = f
+                .pid
+                .and_then(|p| starts.get(p.to_string().as_str()).copied());
+            let (cwd, command) = f.process;
             if let Some(item) = items.get_mut(i) {
                 // A label outlives the tde that set it: a block whose program
                 // is now something else is the user's again.
@@ -374,6 +397,7 @@ impl<R: Runner> Rex<R> {
                     chrome,
                     title,
                     idle: false,
+                    foreground_started,
                 };
             }
         }
@@ -1003,7 +1027,7 @@ fn parse_keymap(v: &Value) -> Vec<Binding> {
         .collect()
 }
 
-/// What each `login` in `logins` runs, with its cwd, keyed by login's pid.
+/// What each `login` in `logins` runs, with its cwd and pid, keyed by login's pid.
 ///
 /// A stopgap: Rex on macOS starts every terminal block through `/usr/bin/login`,
 /// which runs as root, and its `process` call names that wrapper with no cwd. The
@@ -1012,7 +1036,7 @@ fn parse_keymap(v: &Value) -> Vec<Binding> {
 /// first child. One `ps` and one `lsof` for every
 /// block; a process whose cwd cannot be read keeps its name. Drop this once Rex
 /// reports the process under login itself.
-fn under_login(runner: &impl Runner, logins: &[u32]) -> HashMap<u32, Process> {
+fn under_login(runner: &impl Runner, logins: &[u32]) -> HashMap<u32, (Process, u32)> {
     let Ok(ps) = runner.stdout("ps", &["-A", "-o", "pid=,ppid=,stat=,comm="]) else {
         return HashMap::new();
     };
@@ -1038,7 +1062,7 @@ fn under_login(runner: &impl Runner, logins: &[u32]) -> HashMap<u32, Process> {
         .into_iter()
         .map(|(login, p)| {
             let cwd = cwds.get(&p.pid).cloned();
-            (login, (cwd, Some(program(&p.comm).to_owned())))
+            (login, ((cwd, Some(program(&p.comm).to_owned())), p.pid))
         })
         .collect()
 }
@@ -1241,6 +1265,39 @@ mod tests {
         );
     }
 
+    /// A local block's foreground program carries when it started, which is what
+    /// tells it from an agent that reported from that block before. A remote
+    /// server's processes are not ours to read.
+    #[test]
+    fn a_local_blocks_foreground_carries_its_start() {
+        let started = |r: FixtureRunner, remote: bool| {
+            let mut rex = rex(r, Env::default());
+            if remote {
+                rex = rex.on_server("host-b");
+            }
+            rex.snapshot()
+                .expect("snapshot")
+                .into_iter()
+                .find(|i| i.id.as_str().ends_with("/block:01a2-0111"))
+                .map(|i| match i.detail {
+                    Detail::Pane {
+                        foreground_started, ..
+                    } => foreground_started,
+                    other => panic!("{other:?}"),
+                })
+                .expect("block")
+        };
+        let proc = |r: FixtureRunner| {
+            r.with_file("/proc/stat", "btime 1700000000\n").with_file(
+                "/proc/11/stat",
+                "11 (nvim) S 10 11 10 34817 11 0 0 0 0 0 0 0 0 0 20 0 1 0 900 0",
+            )
+        };
+        assert_eq!(started(proc(listing("")), false), Some(1_700_000_009));
+        assert_eq!(started(proc(listing("-S host-b ")), true), None);
+        assert_eq!(started(listing(""), false), None, "nothing to read: none");
+    }
+
     #[test]
     fn lists_sessions_windows_and_blocks_with_their_cwd() {
         let items = rex(listing(""), Env::default())
@@ -1273,6 +1330,7 @@ mod tests {
                 chrome: None,
                 title: None,
                 idle: false,
+                foreground_started: None,
             },
             "the foreground process wins"
         );
@@ -1284,6 +1342,7 @@ mod tests {
                 chrome: None,
                 title: None,
                 idle: false,
+                foreground_started: None,
             },
             "no foreground falls back to the child"
         );
@@ -1293,6 +1352,7 @@ mod tests {
             chrome: None,
             title: None,
             idle: false,
+            foreground_started: None,
         };
         assert_eq!(pane(6), none, "a non-terminal block has no process");
         assert_eq!(pane(8), none, "a failed process call still lists the block");
@@ -1346,6 +1406,7 @@ mod tests {
                 chrome: None,
                 title: None,
                 idle: false,
+                foreground_started: None,
             },
             "process details land on the right row after a skipped session"
         );
@@ -2388,6 +2449,11 @@ mod tests {
 
         impl Runner for Counting {
             fn run(&self, program: &str, args: &[&str]) -> io::Result<CommandOutput> {
+                // When the blocks' programs started: one `ps` a refresh, not Rex's
+                // load, and no answer here.
+                if program == "ps" {
+                    return Ok(CommandOutput::failed(1, ""));
+                }
                 assert_eq!(program, "rex");
                 Ok(self.0.answer(args))
             }
