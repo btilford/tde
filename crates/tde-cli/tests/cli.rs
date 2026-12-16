@@ -1966,7 +1966,14 @@ impl GitBox {
         for d in ["home", "state"] {
             fs::create_dir_all(dir.join(d)).expect("mkdir");
         }
-        fs::write(dir.join("gitconfig"), "").expect("empty gitconfig");
+        // No background auto-maintenance: git detaches it after a commit or fetch,
+        // and its lock files under `.git/objects` would come and go under a test
+        // that compares the tree before and after.
+        fs::write(
+            dir.join("gitconfig"),
+            "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+        )
+        .expect("write gitconfig");
         Some(Self { dir })
     }
 
