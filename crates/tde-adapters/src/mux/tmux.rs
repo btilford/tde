@@ -1070,11 +1070,9 @@ fn non_empty(s: &str) -> Option<String> {
 }
 
 /// The terminal's foreground process group in a `/proc/<pid>/stat` line: the
-/// eighth field, counted past the command, which is in parentheses and may hold
-/// spaces or parentheses itself.
+/// eighth field.
 fn stat_tpgid(stat: &str) -> Option<&str> {
-    let (_, rest) = stat.rsplit_once(')')?;
-    rest.split_whitespace().nth(5)
+    super::started::stat_field(stat, 8)
 }
 
 /// Whether `tmux -V`'s answer (`tmux 3.4`, `tmux 3.2a`, `tmux next-3.6`,
