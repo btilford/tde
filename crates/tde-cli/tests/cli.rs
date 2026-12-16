@@ -7764,11 +7764,12 @@ fn nav_reply_types_into_the_agents_pane_on_a_private_tmux() {
     t.wait_for("%0", "hi nav");
 }
 
-/// An agent killed while it waited on the user sends no `SessionEnd`, and its pane
-/// is reused: a program (a TUI, `cat`, `ssh`) now holds it. The pane is not idle,
-/// but what holds it started after the agent last spoke, so the agent is gone: it no
+/// An agent killed after its turn failed sends no `SessionEnd`, and its pane is
+/// reused: a program (a TUI, `cat`, `ssh`) now holds it. The pane is not idle, but
+/// what holds it started after the agent last spoke, so the agent is gone: it no
 /// longer counts as needing you. Before the program, the pane's own `sh` (started
-/// with a command of its own, so never judged idle) keeps the agent.
+/// with a command of its own, so never judged idle) keeps the agent. (A blocked
+/// agent is exempt: it may have started that program itself; see the nav's tests.)
 #[cfg(unix)]
 #[test]
 fn a_killed_agent_leaves_its_pane_once_a_program_holds_it_on_a_private_tmux() {
@@ -7778,8 +7779,8 @@ fn a_killed_agent_leaves_its_pane_once_a_program_holds_it_on_a_private_tmux() {
     };
     let state = dir.join("state");
     let o = tde_piped(
-        &["hook", "claude", "Notification"],
-        r#"{"session_id":"s1","notification_type":"elicitation_dialog","message":"Which ADR number?"}"#,
+        &["hook", "claude", "StopFailure"],
+        r#"{"session_id":"s1","error":"rate_limit"}"#,
         &[
             ("TDE_STATE_DIR", state.to_str().expect("utf-8")),
             ("TMUX_PANE", "%0"),
