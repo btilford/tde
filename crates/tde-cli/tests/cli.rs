@@ -6686,6 +6686,37 @@ mod configure {
     }
 
     #[test]
+    fn a_reader_that_stops_early_is_not_a_crash() {
+        // `tde configure --dry-run | head`: the pipe's reader has gone before
+        // tde writes, so every write fails. That ends tde quietly, with success.
+        let dir = scratch("configure-closed-pipe");
+        let path = dir.join("config.yaml");
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        drop(reader);
+        let empty = dir.join("empty-bin");
+        fs::create_dir_all(&empty).expect("mkdir");
+        let o = bin()
+            .env("HOME", &dir)
+            .env("XDG_CONFIG_HOME", dir.join(".config"))
+            .env("TDE_STATE_DIR", dir.join("state"))
+            .env("PATH", &empty)
+            .env_remove("TDE_CONFIG")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .arg("--config")
+            .arg(&path)
+            .args(["configure", "--dry-run"])
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run tde");
+        let err = stderr(&o);
+        assert!(o.status.success(), "{:?}: {err}", o.status);
+        assert!(!err.contains("panicked"), "{err}");
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn with_no_terminal_it_refuses_and_writes_nothing() {
         let dir = scratch("configure-refuse");
         let path = dir.join("config.yaml");

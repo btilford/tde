@@ -618,6 +618,7 @@ enum ConfigCommand {
 }
 
 fn main() -> ExitCode {
+    quiet_on_closed_stdout();
     let cli = Cli::parse();
     match run(cli) {
         Ok(code) => code,
@@ -2248,6 +2249,38 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
         config.icons.set,
     ))?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// A reader that stops early (`tde configure --dry-run | head`) closes the pipe, and
+/// `println!` panics on the next write. That is the reader's choice, not a failure:
+/// exit quietly and successfully, as `emit` does. Every other panic keeps the
+/// default report.
+///
+/// Not `SIGPIPE` back to its default: that would also kill tde when a child it
+/// writes to, or a socket peer, goes away, which the code handles as an error.
+fn quiet_on_closed_stdout() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info.payload();
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        if is_closed_stdout(message) {
+            std::process::exit(0);
+        }
+        default(info);
+    }));
+}
+
+/// The message std's `print!` panics with when stdout's reader has gone: `EPIPE`
+/// on Unix, `ERROR_BROKEN_PIPE` or `ERROR_NO_DATA` on Windows.
+fn is_closed_stdout(message: &str) -> bool {
+    message.starts_with("failed printing to stdout")
+        && ["(os error 32)", "(os error 109)", "(os error 232)"]
+            .iter()
+            .any(|code| message.ends_with(code))
 }
 
 /// Write to stdout. A closed pipe (`tde config schema | head`) is not an error.
