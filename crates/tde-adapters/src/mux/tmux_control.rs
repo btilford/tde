@@ -39,9 +39,17 @@ use super::events::{Note, Sink, Source};
 /// The session tde's control client attaches to.
 pub const CONTROL_SESSION: &str = "_tde";
 
+/// [`CONTROL_OPTION`] as a literal, for `concat!` in this crate's tmux formats.
+macro_rules! control_option {
+    () => {
+        "@tde-control"
+    };
+}
+pub(crate) use control_option;
+
 /// The user option that marks [`CONTROL_SESSION`], `1` on it. Surfaces hide a
 /// session by it, and by the name when the option is not set.
-pub const CONTROL_OPTION: &str = "@tde-control";
+pub const CONTROL_OPTION: &str = control_option!();
 
 /// The oldest tmux with an event source: format subscriptions and `attach -f`.
 pub const MIN_VERSION: (u32, u32) = (3, 2);
@@ -51,10 +59,25 @@ pub const MIN_VERSION: (u32, u32) = (3, 2);
 const IDLE_COMMAND: &str = "cat";
 
 /// The whole server in one format, subscribed to: every session, window and pane,
-/// which are active, and each pane's command, title and directory. tmux sends it
-/// again when it differs, checked once a second.
-const TREE: &str = "#{S:#{session_id}=#{session_name}#{W:@#{window_id}#{?window_active,*,}=#{window_name}\
-                    #{P:#{pane_id}#{?pane_active,*,}:#{pane_current_command}:#{pane_title}:#{pane_current_path};}}|}";
+/// which are active, each pane's command, title and directory, and the pane options
+/// tde marks its own panes with (`@tde-layout`, `@tde-nav`, `@tde-context`,
+/// `@tde-cmd`). tmux sends it again when it differs, checked once a second.
+///
+/// tmux writes a subscription's value raw, on one line of the control stream. Every
+/// free-text field (names, title, command, directory, options) is passed through
+/// `s/[^ -~]/?/`, which turns control characters (newline among them) and anything
+/// outside printable ASCII into `?`: a directory named `a<newline>%exit` would
+/// otherwise put a forged `%exit` or `%client-session-changed` line in the stream.
+/// The value is only compared, never read, so the substitution loses nothing. (A
+/// `[[:cntrl:]]` class would not do: a colon in the pattern ends the modifier.)
+const TREE: &str = concat!(
+    "#{S:#{session_id}=#{s/[^ -~]/?/:session_name}",
+    "#{W:@#{window_id}#{?window_active,*,}=#{s/[^ -~]/?/:window_name}",
+    "#{P:#{pane_id}#{?pane_active,*,}:#{s/[^ -~]/?/:pane_current_command}",
+    ":#{s/[^ -~]/?/:pane_title}:#{s/[^ -~]/?/:pane_current_path}",
+    ":#{s/[^ -~]/?/:@tde-layout}#{s/[^ -~]/?/:@tde-nav}",
+    "#{s/[^ -~]/?/:@tde-context}#{s/[^ -~]/?/:@tde-cmd};}}|}",
+);
 
 /// Whether a session is tde's own: marked with [`CONTROL_OPTION`], or named
 /// [`CONTROL_SESSION`].
@@ -482,6 +505,27 @@ mod tests {
             classify("%exit server exited"),
             Line::Exit("server exited".into())
         );
+    }
+
+    #[test]
+    fn every_free_text_field_of_the_tree_is_sanitized() {
+        for field in [
+            "session_name",
+            "window_name",
+            "pane_current_command",
+            "pane_title",
+            "pane_current_path",
+            "@tde-layout",
+            "@tde-nav",
+            "@tde-context",
+            "@tde-cmd",
+        ] {
+            assert!(
+                TREE.contains(&format!("#{{s/[^ -~]/?/:{field}}}")),
+                "{field} is not sanitized"
+            );
+            assert!(!TREE.contains(&format!("#{{{field}}}")), "{field} is raw");
+        }
     }
 
     #[test]

@@ -32,8 +32,11 @@ const SEP: &str = "|~|";
 /// A session, with when the server started (`#{start_time}`, the same on every
 /// line) and whether it is tde's control session ([`tmux_control::CONTROL_OPTION`])
 /// before the name, last since a name may hold anything.
-const SESSIONS: &str = "#{session_id}|~|#{session_attached}|~|#{session_activity}\
-                        |~|#{start_time}|~|#{@tde-control}|~|#{session_name}";
+const SESSIONS: &str = concat!(
+    "#{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{start_time}|~|#{",
+    tmux_control::control_option!(),
+    "}|~|#{session_name}",
+);
 const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_id}|~|#{window_name}";
 const FOCUS: &str = "#{window_active}|~|#{pane_active}|~|#{pane_id}";
 /// Every pane's place in the focus: whether its window is its session's active one
@@ -824,6 +827,9 @@ fn is_session_id(key: &str) -> bool {
 /// client), unless that is a control client (tde's own, `_tde`: never a user's
 /// view); else the most recently active non-control client of its own session
 /// (`$TMUX`'s third field). `None` outside tmux, or where tmux does not say.
+///
+/// A pick among several user clients is said ([`several_clients_note`]): in tmux's
+/// message log (`show-messages`) and on the status line of the client acted for.
 pub fn own_client(runner: &impl Runner, env: &Env) -> Option<String> {
     let mut fields = env.tmux.as_deref()?.split(',');
     let socket = fields.next().filter(|s| !s.is_empty())?;
@@ -848,11 +854,25 @@ pub fn own_client(runner: &impl Runner, env: &Env) -> Option<String> {
         return Some(name);
     }
     let target = format!("${}", session?);
-    ask(&["list-clients", "-t", &target, "-F", FORMAT])?
+    let users: Vec<(u64, String)> = ask(&["list-clients", "-t", &target, "-F", FORMAT])?
         .lines()
         .filter_map(user)
-        .max_by_key(|(activity, _)| *activity)
-        .map(|(_, name)| name)
+        .collect();
+    let count = users.len();
+    let (_, name) = users.into_iter().max_by_key(|(activity, _)| *activity)?;
+    if let Some(note) = several_clients_note(&name, count) {
+        let _ = ask(&["display-message", "-c", &name, &note]);
+    }
+    Some(name)
+}
+
+/// What [`own_client`] says when it picked one of `count` user clients: none when
+/// there was no choice. tmux reads the message as a format, so `#` is doubled.
+fn several_clients_note(name: &str, count: usize) -> Option<String> {
+    (count > 1).then(|| {
+        format!("tde: acting for {name}, the most recently active of {count} clients")
+            .replace('#', "##")
+    })
 }
 
 /// tmux's target for a session key: the `$N` id as it is, a name matched exactly.
@@ -1167,6 +1187,74 @@ mod tests {
             );
         assert_eq!(own_client(&r, &env).as_deref(), Some("/dev/pts/2"));
         assert_eq!(own_client(&FixtureRunner::new(), &Env::default()), None);
+    }
+
+    /// A runner that records the command lines it is given, answering from `inner`.
+    struct Recording {
+        inner: FixtureRunner,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Runner for Recording {
+        fn run(&self, program: &str, args: &[&str]) -> std::io::Result<CommandOutput> {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push(format!("{program} {}", args.join(" ")));
+            self.inner.run(program, args)
+        }
+
+        fn read(&self, path: &str) -> std::io::Result<String> {
+            self.inner.read(path)
+        }
+    }
+
+    #[test]
+    fn picking_one_of_several_clients_says_so() {
+        const F: &str = "#{client_activity}|~|#{client_control_mode}|~|#{client_name}";
+        let env = Env {
+            tmux: Some("/path/to/sock,1,4".to_owned()),
+            ..Env::default()
+        };
+        let list = |clients: &str| Recording {
+            inner: FixtureRunner::new()
+                .with(
+                    &key(&["-S", "/path/to/sock", "display-message", "-p", F]),
+                    CommandOutput::ok("99|~|1|~|client-77\n"),
+                )
+                .with(
+                    &key(&["-S", "/path/to/sock", "list-clients", "-t", "$4", "-F", F]),
+                    CommandOutput::ok(clients),
+                ),
+            calls: std::sync::Mutex::default(),
+        };
+        let said = |r: &Recording| {
+            r.calls
+                .lock()
+                .expect("calls")
+                .iter()
+                .filter(|c| c.contains("display-message -c"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        let r = list("5|~|0|~|/dev/pts/1\n9|~|0|~|/dev/pts/2\n99|~|1|~|client-77\n");
+        assert_eq!(own_client(&r, &env).as_deref(), Some("/dev/pts/2"));
+        assert_eq!(
+            said(&r),
+            ["tmux -S /path/to/sock display-message -c /dev/pts/2 \
+                 tde: acting for /dev/pts/2, the most recently active of 2 clients"]
+        );
+
+        // One user client: no choice, nothing said.
+        let r = list("5|~|0|~|/dev/pts/1\n99|~|1|~|client-77\n");
+        assert_eq!(own_client(&r, &env).as_deref(), Some("/dev/pts/1"));
+        assert!(said(&r).is_empty());
+
+        assert_eq!(
+            several_clients_note("c#1", 3).as_deref(),
+            Some("tde: acting for c##1, the most recently active of 3 clients")
+        );
     }
 
     #[test]

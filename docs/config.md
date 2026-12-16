@@ -725,7 +725,9 @@ pass `ctx.client_id` from each action that runs a tde surface (`tde_portal`,
 In a popup, a surface takes focus from its client too: which session it is on, and
 the pane it shows. A surface started without `--client` in a popup or `run-shell` acts for
 the client tmux names there, or the most recently active one of its own session; never
-for tde's control client.
+for tde's control client. When it picks among several clients it says so, as
+`tde: acting for <client>, the most recently active of <N> clients`, on that client's
+status line and in tmux's message log (`show-messages`). Pass `--client` to choose.
 
 ### The session picker
 

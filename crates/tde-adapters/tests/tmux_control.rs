@@ -1,8 +1,9 @@
 //! tmux's control-mode event source against a real, private tmux server.
 //!
-//! Every test starts its own server (`tmux -L tde-ctl-<pid>-<n> -f /dev/null`, with
-//! no `$TMUX` or `$TMUX_PANE`, a scratch home and `/bin/sh` as the shell) and kills
-//! it when done: a user's tmux server is never read or touched. "User" clients are
+//! Every test starts its own server (`tmux -S <scratch socket> -f /dev/null`, the
+//! socket under the test's own target directory, with no `$TMUX` or `$TMUX_PANE`, a
+//! scratch home and `/bin/sh` as the shell) and kills it when done: a user's tmux
+//! server, and the directory its sockets live in, are never read or touched. "User" clients are
 //! real `tmux attach` processes on a pseudo-terminal. Without tmux 3.2 or later on
 //! `PATH` the tests skip, unless `TDE_REQUIRE_TMUX=1` (set in CI).
 
@@ -57,26 +58,27 @@ impl Server {
             return None;
         }
         let name = format!(
-            "tde-ctl-{}-{}",
+            "ctl-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let mut s = Self {
+        // Short: a socket's path has to fit in ~100 bytes.
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
+        std::fs::create_dir_all(&dir).expect("socket dir");
+        let socket = dir.join("s").to_str().expect("utf-8").to_owned();
+        let _ = std::fs::remove_file(&socket);
+        let s = Self {
             name,
-            socket: String::new(),
+            socket,
             clients: Vec::new(),
         };
         s.ok(&["new-session", "-d", "-s", "user", "-x", "100", "-y", "30"]);
-        s.socket = s
-            .ok(&["display-message", "-p", "#{socket_path}"])
-            .trim()
-            .to_owned();
         Some(s)
     }
 
     fn cmd(&self) -> Command {
         let mut c = Command::new("tmux");
-        c.args(["-L", &self.name, "-f", "/dev/null"])
+        c.args(["-S", &self.socket, "-f", "/dev/null"])
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .env_remove("TDE_SPAWN_PARENT")
@@ -164,6 +166,9 @@ impl Drop for Server {
         }
         let _ = self.run(&["kill-server"]);
         let _ = std::fs::remove_file(&self.socket);
+        if let Some(dir) = std::path::Path::new(&self.socket).parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
     }
 }
 
@@ -435,4 +440,62 @@ fn a_detach_is_announced() {
     server.ok(&["detach-client", "-t", &user]);
     let (_, took) = changed_within(&rx, Duration::from_secs(2)).expect("a change");
     assert!(took < Duration::from_millis(200), "{took:?}");
+}
+
+/// A directory whose name carries a newline and a control-mode line: tmux writes a
+/// subscription's value raw, so unsanitized it would forge an `%exit` (or a
+/// `%client-session-changed`) in the stream. The client must stay up and keep
+/// reporting changes.
+#[test]
+fn a_pane_path_cannot_forge_a_control_line() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{}-dir", server.name))
+        .join("a\n%exit forged");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let (tx, rx) = channel();
+    let _control = Control::connect(&server.socket, tx).expect("connect");
+    std::thread::sleep(Duration::from_millis(300));
+    drain(&rx);
+    server.ok(&[
+        "new-window",
+        "-d",
+        "-t",
+        "=user:",
+        "-c",
+        dir.to_str().expect("utf-8"),
+        "cat",
+    ]);
+    server.ok(&["set-option", "-p", "-t", "=user:1", "@tde-nav", "x\n%exit"]);
+    // Two subscription rounds: any forged `%exit` would have ended the client.
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    while let Some(n) = next(&rx, deadline.saturating_duration_since(Instant::now())) {
+        assert!(!matches!(n, Note::Gone(_)), "forged: {n:?}");
+    }
+    // Still attached, and still reporting.
+    server.ok(&["new-window", "-d", "-t", "=user:"]);
+    assert!(changed_within(&rx, Duration::from_secs(2)).is_some());
+    let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
+}
+
+/// tde's pane markers, set with `set-option`, change the tree at once (within a
+/// subscription round), with no tmux notification of their own.
+#[test]
+fn a_pane_marker_is_a_change() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let (tx, rx) = channel();
+    let _control = Control::connect(&server.socket, tx).expect("connect");
+    std::thread::sleep(Duration::from_millis(300));
+    drain(&rx);
+    for option in ["@tde-layout", "@tde-nav", "@tde-context", "@tde-cmd"] {
+        server.ok(&["set-option", "-p", "-t", "=user:", option, "x"]);
+        let (name, _) = changed_within(&rx, Duration::from_secs(3))
+            .unwrap_or_else(|| panic!("{option} was not a change"));
+        assert_eq!(name, "%subscription-changed", "{option}");
+        drain(&rx);
+    }
 }

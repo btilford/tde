@@ -2882,6 +2882,17 @@ mod tests {
     use super::*;
     use crate::keys::{Action, Context};
 
+    #[test]
+    fn the_control_filter_names_the_control_option() {
+        assert_eq!(
+            CONTROL_FILTER,
+            format!(
+                "#{{?{},0,1}}",
+                tde_adapters::mux::tmux_control::CONTROL_OPTION
+            )
+        );
+    }
+
     const TMUX: &str = r#"
 # a fixture, not anyone's real config
 set -g prefix C-a

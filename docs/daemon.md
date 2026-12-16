@@ -337,8 +337,9 @@ the client attaches to a session of tde's own, `_tde`, which it creates detached
 Rex's events come from the server's control API: a WebSocket on its Unix socket,
 `session.attach_all` with every event, a snapshot, then events numbered without gaps.
 It is used from API revision 37 (the revision tde was built and tested against); an
-older server, one reached by a host label or address, or a platform without Unix
-sockets is followed through `rex events --json --all` instead, the same events. A gap
+older server, one reached by a host label or address, one whose attach gives no
+number to count from, or a platform without Unix sockets is followed through `rex
+events --json --all` instead, the same events; `get pollers` says which, and why. A gap
 in the numbering, a closed connection or a stopped server is treated like a dropped
 control client.
 

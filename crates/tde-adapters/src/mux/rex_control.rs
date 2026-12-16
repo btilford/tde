@@ -10,8 +10,9 @@
 //!   connects again and reads in full. Used from API revision [`MIN_REVISION`],
 //!   the one it was built and tested against.
 //! - **`rex events`.** A server reached another way (a host label, a TCP or tailnet
-//!   address), an older revision, or a platform without Unix sockets: `rex events
-//!   --json --all`, the same events with no `seq`.
+//!   address), an older revision, an attach that gives no `seq` (no gap could be
+//!   told), or a platform without Unix sockets: `rex events --json --all`, the same
+//!   events with no `seq`. Why is in the source's description (`get pollers`).
 //!
 //! Every `rex` call is a client of its own and produces `client_*` events, tde's
 //! reads included: those never trigger a read ([`classify`]), or tde would feed
@@ -405,16 +406,7 @@ mod control {
                     tap(&msg.get("payload").unwrap_or(&Value::Null).to_string());
                 }
                 if msg.get("id").and_then(Value::as_str) == Some("tde-attach") {
-                    if msg.get("error").is_some()
-                        || msg.get("type").and_then(Value::as_str) != Some("response")
-                    {
-                        return Ok(Err(format!("session.attach_all failed: {msg}")));
-                    }
-                    // No number: no gap can be told, and none is looked for.
-                    return Ok(Ok(msg
-                        .get("seq")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(u64::MAX)));
+                    return Ok(attach_seq(&msg));
                 }
             }
         })();
@@ -434,6 +426,20 @@ mod control {
         })
     }
 
+    /// The `seq` of `session.attach_all`'s response `msg`, which every later event
+    /// counts from. A response with none would leave a gap untold, events lost
+    /// without a word: the caller then uses `rex events`, and says why where the
+    /// source is described (`tde daemon get pollers`).
+    pub(super) fn attach_seq(msg: &Value) -> Result<u64, String> {
+        if msg.get("error").is_some() || msg.get("type").and_then(Value::as_str) != Some("response")
+        {
+            return Err(format!("session.attach_all failed: {msg}"));
+        }
+        msg.get("seq")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "session.attach_all gave no seq, so a gap could not be told".to_owned())
+    }
+
     /// Read events until the connection ends or skips one.
     fn follow(ws: &mut Ws, mut seq: u64, handler: &Handler) {
         let why = loop {
@@ -443,9 +449,7 @@ mod control {
                         continue;
                     }
                     // An event without a number cannot be checked for a gap: taken.
-                    if let Some(n) = msg.get("seq").and_then(Value::as_u64)
-                        && seq != u64::MAX
-                    {
+                    if let Some(n) = msg.get("seq").and_then(Value::as_u64) {
                         if n <= seq {
                             continue; // in the snapshot already
                         }
@@ -638,6 +642,20 @@ mod control {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn an_attach_without_seq_is_not_followed() {
+            assert_eq!(
+                attach_seq(&json!({"type": "response", "id": "tde-attach", "seq": 7})),
+                Ok(7)
+            );
+            let why =
+                attach_seq(&json!({"type": "response", "id": "tde-attach"})).expect_err("no seq");
+            assert!(why.contains("no seq"), "{why}");
+            let why = attach_seq(&json!({"type": "response", "error": {"message": "no"}}))
+                .expect_err("an error");
+            assert!(why.contains("failed"), "{why}");
+        }
 
         #[test]
         fn base64_is_rfc_4648() {

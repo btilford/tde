@@ -98,15 +98,8 @@ impl Env {
         static OWN_CLIENT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         let mut env = Self::from_lookup(|k| std::env::var(k).ok());
         env.rex_cache = rex_poll::default_dir();
-        if NO_CLIENT.load(std::sync::atomic::Ordering::Relaxed) {
-            env.tmux_client = None;
-        } else if let Some(c) = CLIENT.get() {
-            if env.tmux.is_some() {
-                env.tmux_client = Some(c.clone());
-            } else if env.rex_client.is_none() {
-                env.rex_client = Some(c.clone());
-            }
-        } else if env.tmux.is_some() && env.tmux_pane.is_none() {
+        let no_client = NO_CLIENT.load(std::sync::atomic::Ordering::Relaxed);
+        if env.apply_client(no_client, CLIENT.get().map(String::as_str)) {
             // A popup or a run-shell, not a client's own pane: which client is
             // ambiguous to tmux, and may be tde's control client.
             env.tmux_client = OWN_CLIENT
@@ -123,6 +116,28 @@ impl Env {
                 .clone();
         }
         env
+    }
+
+    /// Apply this process's client: none at all when it serves no client
+    /// ([`serve_no_client`], `$REX_CLIENT` ignored too), else the captured one
+    /// ([`capture_client`]), which wins over `$REX_CLIENT` as it does in tmux: an
+    /// explicit `--client` names the client that opened the surface. Whether tmux's
+    /// own client is still to be found: in tmux, outside any client's pane.
+    fn apply_client(&mut self, no_client: bool, captured: Option<&str>) -> bool {
+        if no_client {
+            self.tmux_client = None;
+            self.rex_client = None;
+            false
+        } else if let Some(c) = captured {
+            if self.tmux.is_some() {
+                self.tmux_client = Some(c.to_owned());
+            } else {
+                self.rex_client = Some(c.to_owned());
+            }
+            false
+        } else {
+            self.tmux.is_some() && self.tmux_pane.is_none()
+        }
     }
 
     /// Whether the Rex session is known only through the block: `$REX_BLOCK` set,
@@ -712,6 +727,41 @@ mod tests {
 
     fn none() -> FixtureRunner {
         FixtureRunner::new()
+    }
+
+    #[test]
+    fn serving_no_client_clears_tmux_and_rex_clients() {
+        let mut e = env(&[("TMUX", "/path/to/tmux,1,0"), ("REX_CLIENT", "c-user")]);
+        e.tmux_client = Some("/dev/pts/3".to_owned());
+        assert!(!e.apply_client(true, Some("/dev/pts/4")));
+        assert_eq!(e.tmux_client, None);
+        assert_eq!(e.rex_client, None);
+
+        let mut e = env(&[("REX_SESSION", "s1"), ("REX_CLIENT", "c-user")]);
+        assert!(!e.apply_client(true, None));
+        assert_eq!(e.rex_client, None);
+    }
+
+    #[test]
+    fn an_explicit_client_wins_over_rex_client() {
+        let mut e = env(&[("REX_SESSION", "s1"), ("REX_CLIENT", "c-env")]);
+        assert!(!e.apply_client(false, Some("c-flag")));
+        assert_eq!(e.rex_client.as_deref(), Some("c-flag"));
+        assert_eq!(e.tmux_client, None);
+
+        let mut e = env(&[("TMUX", "/path/to/tmux,1,0"), ("REX_CLIENT", "c-env")]);
+        assert!(!e.apply_client(false, Some("/dev/pts/4")));
+        assert_eq!(e.tmux_client.as_deref(), Some("/dev/pts/4"));
+
+        // Nothing captured: `$REX_CLIENT` stands, and tmux outside a pane looks for
+        // its own client.
+        let mut e = env(&[("REX_SESSION", "s1"), ("REX_CLIENT", "c-env")]);
+        assert!(!e.apply_client(false, None));
+        assert_eq!(e.rex_client.as_deref(), Some("c-env"));
+        let mut e = env(&[("TMUX", "/path/to/tmux,1,0")]);
+        assert!(e.apply_client(false, None));
+        let mut e = env(&[("TMUX", "/path/to/tmux,1,0"), ("TMUX_PANE", "%1")]);
+        assert!(!e.apply_client(false, None));
     }
 
     fn pane_runs(command: &str) -> FixtureRunner {
