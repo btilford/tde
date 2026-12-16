@@ -1242,6 +1242,10 @@ pub struct MuxPane {
     /// Whether nothing runs in it but its own shell.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub idle: bool,
+    /// When the program holding its terminal started, seconds since the Unix epoch,
+    /// when the multiplexer can say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground_started: Option<i64>,
 }
 
 // ── Schemas ────────────────────────────────────────────────────────────────────

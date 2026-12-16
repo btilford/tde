@@ -351,6 +351,13 @@ pub enum Detail {
         /// agent typed into it has exited, whatever it last reported.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         idle: bool,
+        /// When the program holding its terminal started, seconds since the Unix
+        /// epoch, where the multiplexer can say: on tmux the leader of the terminal's
+        /// foreground process group, on this machine's Rex server the foreground
+        /// process Rex reports. Something started after an agent's last event is not
+        /// that agent, which ran before it reported anything.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        foreground_started: Option<i64>,
     },
     /// A coding agent.
     Agent {
@@ -1088,6 +1095,7 @@ mod tests {
                 chrome: None,
                 title: None,
                 idle: false,
+                foreground_started: None,
             },
         )
         .child_of(&s.id);
@@ -1185,6 +1193,7 @@ mod tests {
                     chrome: None,
                     title: None,
                     idle: false,
+                    foreground_started: None,
                 },
             )
         };

@@ -840,6 +840,14 @@
                 "null"
               ]
             },
+            "foreground_started": {
+              "description": "When the program holding its terminal started, seconds since the Unix\nepoch, where the multiplexer can say: on tmux the leader of the terminal's\nforeground process group, on this machine's Rex server the foreground\nprocess Rex reports. Something started after an agent's last event is not\nthat agent, which ran before it reported anything.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "idle": {
               "description": "Whether nothing runs in it but its own shell: it was started as a plain\nshell (no command of its own, or the multiplexer's default command),\nthat shell is in the foreground, and no job holds the terminal. An\nagent typed into it has exited, whatever it last reported.",
               "type": "boolean"
@@ -1204,6 +1212,14 @@
           "description": "Its working directory, when known. Converted lossily to UTF-8 (bytes that are\nnot UTF-8 become U+FFFD), so it is for display and may not name the directory\nexactly.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "foreground_started": {
+          "description": "When the program holding its terminal started, seconds since the Unix epoch,\nwhen the multiplexer can say.",
+          "format": "int64",
+          "type": [
+            "integer",
             "null"
           ]
         },

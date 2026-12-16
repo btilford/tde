@@ -982,6 +982,7 @@ mod tests {
             chrome: None,
             title: None,
             idle: false,
+            foreground_started: None,
         };
         let session = || Detail::Session {
             mux: "tmux".to_owned(),
@@ -1824,6 +1825,7 @@ mod tests {
                     chrome: None,
                     title: None,
                     idle: false,
+                    foreground_started: None,
                 },
             )
             .child_of(&ItemId::new(w))

@@ -279,14 +279,18 @@ impl<R: Runner> Tmux<R> {
                 cwd,
             ));
         }
-        // A plain shell pane with a shell in the foreground: is the shell itself
-        // what holds the terminal, or a job it started (a wrapper script)?
-        let ask: Vec<&str> = rows
-            .iter()
-            .filter(|r| !r.6 && tde_core::is_shell(r.8))
-            .map(|r| r.7)
+        // What holds each pane's terminal: the pane's own process (a plain shell at
+        // its prompt is idle) or a job or program it started, and when that started.
+        let pids: Vec<&str> = rows.iter().map(|r| r.7).collect();
+        let fg = self.foregrounds(&pids);
+        let groups: Vec<&str> = fg
+            .values()
+            .map(String::as_str)
+            .filter(|g| g.parse::<u32>().is_ok_and(|g| g > 0))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
             .collect();
-        let held = self.foreground_is_own(&ask);
+        let starts = super::started::started(&self.runner, &groups);
         let mut items = Vec::new();
         for (id, window, layout, nav, context, cmd, launched, pid, command, cwd) in rows {
             let (host, title) = titles.get(id).copied().unwrap_or_default();
@@ -308,7 +312,13 @@ impl<R: Runner> Tmux<R> {
                         chrome: marks::chrome(layout, nav, context, cmd)
                             .filter(|_| runs_tde(command)),
                         title: pane_title(title, host, command),
-                        idle: !launched && tde_core::is_shell(command) && held.contains(pid),
+                        idle: !launched
+                            && tde_core::is_shell(command)
+                            && fg.get(pid).is_some_and(|g| g == pid),
+                        foreground_started: fg
+                            .get(pid)
+                            .and_then(|g| starts.get(g.as_str()))
+                            .copied(),
                     },
                 )
                 .child_of(&window),
@@ -317,43 +327,44 @@ impl<R: Runner> Tmux<R> {
         Ok(items)
     }
 
-    /// Of the processes `pids`, those that are their terminal's foreground process
-    /// group: a shell waiting at its prompt, with no job running. Read from
-    /// `/proc/<pid>/stat` where there is one (Linux; a slim image may have no
-    /// `ps`), else one `ps` for the rest; none when neither can say.
-    fn foreground_is_own<'a>(&self, pids: &[&'a str]) -> HashSet<&'a str> {
-        let mut own = HashSet::new();
+    /// The foreground process group of each of `pids`' terminals, keyed by pid: the
+    /// pid itself for a shell waiting at its prompt with no job running, else the
+    /// job's (or a program's) group leader. Read from `/proc/<pid>/stat` where there
+    /// is one (Linux; a slim image may have no `ps`), else one `ps` for the rest; a
+    /// pid neither can say is left out.
+    fn foregrounds<'a>(&self, pids: &[&'a str]) -> HashMap<&'a str, String> {
+        let mut out = HashMap::new();
         let mut ask = Vec::new();
         for &pid in pids {
             match self.runner.read(&format!("/proc/{pid}/stat")) {
                 Ok(stat) => {
-                    if stat_tpgid(&stat).is_some_and(|t| t == pid) {
-                        own.insert(pid);
+                    if let Some(t) = stat_tpgid(&stat) {
+                        out.insert(pid, t.to_owned());
                     }
                 }
                 Err(_) => ask.push(pid),
             }
         }
         if ask.is_empty() {
-            return own;
+            return out;
         }
         let list = ask.join(",");
-        let Ok(out) = self
+        let Ok(ps) = self
             .runner
             .stdout("ps", &["-o", "pid=,tpgid=", "-p", &list])
         else {
-            return own;
+            return out;
         };
-        let held: HashSet<&str> = out
-            .lines()
-            .filter_map(|l| {
-                let mut f = l.split_whitespace();
-                let (pid, tpgid) = (f.next()?, f.next()?);
-                (pid == tpgid).then_some(pid)
-            })
-            .collect();
-        own.extend(ask.into_iter().filter(|p| held.contains(p)));
-        own
+        for l in ps.lines() {
+            let mut f = l.split_whitespace();
+            let (Some(pid), Some(tpgid)) = (f.next(), f.next()) else {
+                continue;
+            };
+            if let Some(&pid) = ask.iter().find(|p| **p == pid) {
+                out.insert(pid, tpgid.to_owned());
+            }
+        }
+        out
     }
 
     /// Run a tmux command aimed at the session `key` of `session`. A session named by
@@ -1059,11 +1070,9 @@ fn non_empty(s: &str) -> Option<String> {
 }
 
 /// The terminal's foreground process group in a `/proc/<pid>/stat` line: the
-/// eighth field, counted past the command, which is in parentheses and may hold
-/// spaces or parentheses itself.
+/// eighth field.
 fn stat_tpgid(stat: &str) -> Option<&str> {
-    let (_, rest) = stat.rsplit_once(')')?;
-    rest.split_whitespace().nth(5)
+    super::started::stat_field(stat, 8)
 }
 
 /// Whether `tmux -V`'s answer (`tmux 3.4`, `tmux 3.2a`, `tmux next-3.6`,
@@ -1143,10 +1152,16 @@ mod tests {
                     "%1|~|@1|~||~||~||~||~|1|~|101|~|nvim|~|/path/to/api\n%2|~|@2|~||~||~||~||~|0|~|102|~|zsh|~|/path/to/api/src\n%3|~|@3|~||~||~||~||~|0|~|103|~|claude|~|/path/to/my |~| notes\n%9|~|@9|~||~||~||~||~|0|~|109|~|zsh|~|/path/to/raced\n",
                 ),
             )
-            // %2 holds its terminal; %9 (gone by now) has a job in front.
+            // %2 holds its terminal; %9 (gone by now) has a job in front. %3's
+            // process is read from `/proc`, with when it started; no other start is.
             .with(
-                "ps -o pid=,tpgid= -p 102,109",
-                CommandOutput::ok("  102   102\n  109   350\n"),
+                "ps -o pid=,tpgid= -p 101,102,109",
+                CommandOutput::ok("  101   101\n  102   102\n  109   350\n"),
+            )
+            .with_file("/proc/stat", "cpu  1 2 3\nbtime 1699000000\n")
+            .with_file(
+                "/proc/103/stat",
+                "103 (claude) S 1 103 103 34817 103 0 0 0 0 0 0 0 0 0 20 0 1 0 5000 0",
             )
     }
 
@@ -1316,6 +1331,7 @@ mod tests {
                 chrome: None,
                 title: Some("Fix the |~| notes".to_owned()),
                 idle: false,
+                foreground_started: Some(1_699_000_050),
             }
         );
         assert!(

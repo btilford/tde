@@ -320,6 +320,7 @@ mod tests {
                 chrome: chrome.map(str::to_owned),
                 title: None,
                 idle: false,
+                foreground_started: None,
             },
         )
         .child_of(&session.id)
