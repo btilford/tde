@@ -529,7 +529,7 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
     }
     if !args.fake {
         // Wake on the daemon's `changed` lines, instead of the timer alone.
-        crate::feed::start();
+        crate::feed::start(config_path);
     }
     let driver = ContextDriver::new(sidebar, source, showing);
     let ran = tde_tui::run_context(driver, &look).context("context");
