@@ -1,0 +1,63 @@
+# Presets for `actions:`: tools `tde configure` offers when they are on the PATH.
+# Each entry is read with the strict loader `actions:` is read with, and checked by
+# the same rules (custom_actions::presets).
+#
+#   requires  programs that must all be on the PATH
+#   probe     optional: a command, and text one line of its output must contain
+#   tool      the words a command line starts with when it runs the tool: a tmux
+#             prefix-table bind that runs them gives its key; an action whose run
+#             starts with them means the preset is not offered again
+#   note      optional: said beside it when it is offered
+#   action    the entry `tde configure` appends under `actions:`
+#
+# Keys are after `prefix a x`. None is a letter the portal's actions menu reads
+# itself (custom_actions::binds::menu_reads), and none is bound with `override`.
+
+- requires: [tuicr]
+  tool: tuicr
+  action:
+    name: tuicr
+    run: tuicr
+    when: { in: repo }
+    key: t
+
+- requires: [lazygit]
+  tool: lazygit
+  action:
+    name: lazygit
+    run: lazygit -p {worktree}
+    when: { in: repo }
+    key: g
+
+- requires: [gh]
+  probe: { run: [gh, extension, list], contains: gh-dash }
+  tool: gh dash
+  action:
+    name: gh-dash
+    run: gh dash
+    key: d
+
+- requires: [glab]
+  tool: glab ci
+  action:
+    name: glab-ci
+    run: glab ci view
+    when: { remote: [gitlab] }
+    key: c
+    on: [pipeline.failed]
+
+- requires: [lazydocker]
+  tool: lazydocker
+  action:
+    name: lazydocker
+    run: lazydocker
+    key: D
+
+- requires: [plannotator-tui]
+  tool: plannotator-tui
+  note: hidden until a plan is given, as tde run plannotator --set plan=PATH
+  action:
+    name: plannotator
+    run: plannotator-tui {plan}
+    key: p
+    on: [plan.changed]

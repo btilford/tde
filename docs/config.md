@@ -89,6 +89,7 @@ in this order; with one, only that one, as often as you like.
 | `keys` | The preset, the multiplexer prefix, and tde's sub-prefix (the `a` in `a n`, `a a`, `a c`, `a d`) | `keys.preset`, `keys.prefix`, `keys.nav_toggle`, `keys.attention`, `keys.context_toggle`, `keys.dash` |
 | `theme` | The icon set; full screen, also every `theme:` color, with a swatch | `icons` (or `icons.set` when `icons` is a map), `theme.<token>` |
 | `groups` | New groups, each a name and its directories | appends to `groups` |
+| `actions` | Which [presets](actions.md#presets) to add, for the tools on the PATH that `actions:` lacks (none checked by default); whether each takes the key tmux binds the tool to (only when run inside tmux) | appends to `actions` |
 | `dispatch` | Nothing yet: filling idle capacity (decision 48) arrives with the dashboard's Dispatch tab | nothing |
 
 ### Full screen or a line prompt
@@ -106,7 +107,7 @@ is added only when it is not `C-b`, the preset only when it is not `vi`), and fo
 theme the colors the answers need (`ANSI 16`; `256 colors` once one is `color16` or
 above; `custom RGB` once one is `#rrggbb`) and the icon set. Hosts and dispatch say
 `nothing yet`. Under 120 columns the section list goes: a one-line strip of its marks
-(`3/9 layout ✓✓◔○○○○○○`) heads the questions instead, and under 80 the preview moves
+(`3/10 layout ✓✓◔○○○○○○○`) heads the questions instead, and under 80 the preview moves
 below the questions.
 
 The preview is drafted on a worker, so the form draws and takes keys at once. Until
@@ -121,12 +122,12 @@ again.
 | `j` `k` | the row |
 | `g` `G` | the first or last row |
 | `h` `l` | the previous or next value (a choice, on or off, a color; `default` unsets a color) |
-| `space` | check an agent's hooks, or the next value |
+| `space` | check an agent's hooks or a preset, or the next value |
 | `i` `e` | type a value: a key, a color (`color0` to `color255`, `"#rrggbb"`) |
 | `a` | add a group: its name, then its directories |
 | `x` `d` | remove a group added |
 | `⏎` | the next section |
-| `b` | back a section; `1` to `9` go to that section, `Tab` opens the section list |
+| `b` | back a section; `1` to `9` go to that section, `0` to review and write, `Tab` opens the section list |
 | `C-d` `C-u` | scroll the preview |
 | `w` `p` `n` | at "review and write": write (and install the hooks), print the YAML, skip |
 | `q`, `C-c` | quit: nothing written, nothing installed |
@@ -155,8 +156,9 @@ below).
 On the line prompt Enter keeps the answer in brackets (the current value). `q` at a
 choice, or Ctrl-D at any question, quits with nothing written.
 
-`tde configure --fake` opens the form on sample data (a first install, tmux on the
-PATH, the config behind a stow link) and writes nothing: what the screenshots show.
+`tde configure --fake` opens the form on sample data (a first install, tmux, tuicr,
+lazygit and `gh dash` on the PATH, tmux keys for tuicr and `gh dash`, the config behind
+a stow link) and writes nothing: what the screenshots show.
 Only its look comes from your config (`--config` or `TDE_CONFIG`): the theme and icons,
 so a theme such as a `bg.focus` fill can be seen on the form.
 
@@ -204,8 +206,9 @@ How it behaves:
   every question keeps the current value, so `--yes` changes nothing you set. That
   includes `default_mux` on a first run: the documented default stays, whatever is on
   the PATH, because nobody was asked. A choice whose current value is not one of its
-  options stops the run with an error instead. Agent hooks are never installed without
-  a terminal.
+  options stops the run with an error instead. Agent hooks are never installed, and no
+  preset is added, without a terminal: the actions section lists the presets it would
+  offer and adds none.
 - **A symlink** (stow) is never replaced. It says where the link points, shows the diff,
   then offers `w` write through the link (and install the listed hooks), `p` print the
   YAML (to copy into your dotfiles yourself; no hooks), or `n` skip both. `--yes` writes

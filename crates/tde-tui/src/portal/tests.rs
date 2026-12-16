@@ -1637,6 +1637,12 @@ fn the_built_in_menu_items_are_the_ones_the_config_names() {
         tde_core::custom_actions::binds::PORTAL_MENU,
         "menus.portal checks built-in names against this list"
     );
+    let letters: Vec<char> = MENU.iter().map(|(k, _, _)| *k).collect();
+    assert_eq!(
+        letters,
+        tde_core::custom_actions::binds::PORTAL_MENU_LETTERS,
+        "presets and configure keep off these letters"
+    );
 }
 
 #[test]

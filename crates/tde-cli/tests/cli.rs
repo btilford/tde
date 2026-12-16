@@ -6651,6 +6651,11 @@ mod configure {
             .env("TDE_STATE_DIR", home.join("state"))
             .env_remove("TDE_CONFIG")
             .env_remove("CLAUDE_CONFIG_DIR");
+        // The actions section probes the PATH (`gh extension list`): an empty one
+        // here, never the developer's. A test that wants tools passes its own.
+        let empty = home.join("empty-bin");
+        fs::create_dir_all(&empty).expect("mkdir");
+        cmd.env("PATH", &empty);
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -6715,6 +6720,7 @@ mod configure {
             "keys",
             "theme",
             "groups",
+            "actions",
             "dispatch",
         ] {
             assert!(out.contains(&format!(" {s} ──")), "{s}: {out}");
@@ -6761,6 +6767,86 @@ mod configure {
             stdout(&o)
         );
         assert_eq!(fs::read_to_string(&path).expect("written"), example());
+    }
+
+    /// A scratch `bin` with these programs, each a script that prints `out`.
+    #[cfg(unix)]
+    fn fake_bin(dir: &Path, programs: &[(&str, &str)]) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bin_dir = dir.join("bin");
+        fs::create_dir_all(&bin_dir).expect("mkdir");
+        for (name, out) in programs {
+            let p = bin_dir.join(name);
+            fs::write(&p, format!("#!/bin/sh\nprintf '{out}'\n")).expect("write");
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        bin_dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn actions_offer_the_presets_on_the_path_and_add_none_without_a_terminal() {
+        let dir = scratch("configure-actions");
+        let path = dir.join("config.yaml");
+        fs::write(&path, example()).expect("write");
+        // tuicr, lazygit, and gh with the dash extension.
+        let bin_dir = fake_bin(
+            &dir,
+            &[
+                ("tuicr", ""),
+                ("lazygit", ""),
+                (
+                    "gh",
+                    "gh act\\tnektos/gh-act\\tv1\\ngh dash\\tdlvhdr/gh-dash\\tv4\\n",
+                ),
+            ],
+        );
+        let o = run_with(&path, &["actions", "--dry-run"], &[("PATH", &bin_dir)]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let out = stdout(&o);
+        assert!(out.contains(" actions ──"), "{out}");
+        assert!(
+            out.contains("No terminal: none added of tuicr, lazygit, gh-dash."),
+            "{out}"
+        );
+        assert!(out.contains("nothing to change"), "{out}");
+        // Not run in tmux (the test clears TMUX): no keys to import, and it says so.
+        assert!(out.contains("Not in tmux"), "{out}");
+        let o = run_with(&path, &["actions", "--yes"], &[("PATH", &bin_dir)]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&path).expect("read"), example());
+        assert_eq!(backups(&dir), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gh_dash_needs_the_extension_and_an_action_you_have_is_not_offered() {
+        let dir = scratch("configure-actions-have");
+        let path = dir.join("config.yaml");
+        let mine = "actions:\n  - name: tuicr\n    run: tuicr\n";
+        fs::write(&path, mine).expect("write");
+        let bin_dir = fake_bin(
+            &dir,
+            &[
+                ("tuicr", ""),
+                ("lazydocker", ""),
+                ("gh", "gh act\\tnektos/gh-act\\tv1\\n"),
+            ],
+        );
+        let o = run_with(&path, &["actions", "--dry-run"], &[("PATH", &bin_dir)]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let out = stdout(&o);
+        assert!(
+            out.contains("No terminal: none added of lazydocker."),
+            "{out}"
+        );
+        assert_eq!(fs::read_to_string(&path).expect("read"), mine);
+        // Nothing on the PATH: nothing to add.
+        let empty = dir.join("empty");
+        fs::create_dir_all(&empty).expect("mkdir");
+        let o = run_with(&path, &["actions", "--dry-run"], &[("PATH", &empty)]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(stdout(&o).contains("Nothing to add."), "{}", stdout(&o));
     }
 
     #[test]
@@ -6957,7 +7043,7 @@ mod configure {
             return;
         };
         // A terminal that fits it gets the full-screen form; q leaves it.
-        t.wait_for("%0", "SECTIONS · 1 of 9");
+        t.wait_for("%0", "SECTIONS · 1 of 10");
         press(&t, &["q"]);
         let screen = t.wait_for("%0", "tde-exit=0");
         assert!(screen.contains("quit: nothing written"), "{screen}");

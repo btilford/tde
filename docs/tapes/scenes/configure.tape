@@ -30,10 +30,16 @@ Shot configure-theme
 Type "5ji"
 Shot configure-keys-typing
 
-# The last step: the summary, then w, p or n.
+# The last step: the summary, then w, p or n. `0` goes to it.
 @scene configure-review sizes=180,120,80 cmd=configure
-Type "3l9"
+Type "3l0"
 Shot configure-review
+
+# The actions section: presets for the tools on the PATH (`--fake`: tuicr, lazygit
+# and `gh dash`), and tmux's keys for them, one checked.
+@scene configure-actions sizes=120 cmd=configure
+Type "8 "
+Shot configure-actions
 
 # `?`: the keys.
 @scene configure-help sizes=120 cmd=configure

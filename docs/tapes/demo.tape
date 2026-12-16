@@ -737,6 +737,19 @@ Sleep 2.5s
 Type "clear"
 Enter
 Sleep 300ms
+# Presets: `tde configure actions` offers the tools on the PATH, with tmux's keys for
+# them. `--fake`: sample tools and binds, nothing written.
+Type "tde configure actions --fake"
+Sleep 500ms
+Enter
+Sleep 1.5s
+Type " "
+Sleep 1.5s
+Type "q"
+Sleep 800ms
+Type "clear"
+Enter
+Sleep 300ms
 
 ## Dashboard: a card per work item, sorted by what needs you (tde-dashboard-overview)
 Type "tde dash --fake"
