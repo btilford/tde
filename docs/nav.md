@@ -87,7 +87,9 @@ row has the bar (`▌`) in the first column and is drawn bold.
     reported: a TUI (`aerc`), `sudo` at its prompt, `ssh` or a REPL run in the
     pane once the agent was gone. An agent runs before it reports anything, so
     that program is not it, whatever its name (pi and opencode run as `node`).
-    This holds in a Rex block too, on this machine's Rex server.
+    This holds in a Rex block too, on this machine's Rex server. A blocked agent
+    is the exception: one waiting on you may have handed the terminal to a
+    program it started (`$EDITOR`, a shell), so it keeps its row and its question.
 
   A pane started with a command of its own (`sh -c 'claude; zsh'`) can show its
   shell while the agent runs, and an agent run by a wrapper script is a job of its
