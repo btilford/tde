@@ -1051,15 +1051,17 @@ mod unix {
     }
 
     /// `sessions` without what no event announces: a session's last activity (any
-    /// output moves it, and the control client takes no output) and the agents
-    /// (folded from the event log, not the multiplexer). What is left changing with
-    /// no event is a missed event.
+    /// output moves it, and the control client takes no output), the agents
+    /// (folded from the event log, not the multiplexer) and when each pane's
+    /// foreground program started (read from the processes, not the multiplexer).
+    /// What is left changing with no event is a missed event.
     fn evented(sessions: &[MuxSession]) -> Vec<MuxSession> {
         let mut out = sessions.to_vec();
         for s in &mut out {
             s.changed_at = None;
             for p in s.windows.iter_mut().flat_map(|w| w.panes.iter_mut()) {
                 p.agent = None;
+                p.foreground_started = None;
             }
         }
         out
@@ -1773,6 +1775,40 @@ mod unix {
                 .filter(|d| d.id.as_str().starts_with("agent:"))
                 .count();
             assert_eq!(agents_needing, want, "the dashboard");
+        }
+
+        /// When a pane's foreground program started is read from the processes, and
+        /// no event announces it: a read that differs only there missed no event.
+        #[test]
+        fn evented_ignores_when_the_foreground_started() {
+            use tde_proto::ipc::{Mux, MuxPane, MuxWindow};
+            let session = |started| MuxSession {
+                mux: Mux::Tmux,
+                id: "$1".into(),
+                name: "api".into(),
+                windows: vec![MuxWindow {
+                    id: "@1".into(),
+                    name: "agents".into(),
+                    active: true,
+                    panes: vec![MuxPane {
+                        id: "tmux:%1".into(),
+                        foreground_started: started,
+                        ..MuxPane::default()
+                    }],
+                    item: None,
+                    index: None,
+                }],
+                item: None,
+                server: None,
+                attached: false,
+                server_started: None,
+                changed_at: None,
+            };
+            assert_eq!(
+                evented(&[session(Some(1_700_000_000))]),
+                evented(&[session(Some(1_700_000_001))]),
+            );
+            assert_eq!(evented(&[session(None)]), evented(&[session(Some(7))]));
         }
 
         #[test]

@@ -5,8 +5,14 @@
 //! process's `starttime` in `/proc/<pid>/stat`), else one `ps -o pid=,etime=` for
 //! the rest (macOS, or a Linux without `/proc` mounted). A process neither can say
 //! has no time, and nothing is judged by it.
+//!
+//! `ps` gives an age in whole seconds, so `now - etime` moves by a second between
+//! two reads of one process. Each pid's start from `ps` is kept ([`Seen`]) and given
+//! again while a read stays within [`JITTER`] of it, so one program reads as one
+//! start, and a pane does not change on every read.
 
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::Runner;
 
@@ -15,9 +21,46 @@ use crate::Runner;
 /// `CONFIG_HZ` is).
 const USER_HZ: i64 = 100;
 
+/// How far apart two reads of one process's start from `ps` can be: a second of
+/// `etime`'s rounding, and one more for the clock read after `ps` ran.
+const JITTER: i64 = 2;
+
+/// How long a pid's start from `ps` is kept once no read names it.
+const FORGET_AFTER: i64 = 600;
+
+/// The starts `ps` gave, by pid: the start first read, and when the pid was last
+/// read. Process-wide, since a daemon builds an adapter for each read.
+#[derive(Debug, Default)]
+struct Seen(Mutex<HashMap<String, (i64, i64)>>);
+
+impl Seen {
+    /// `pid`'s start, read as `at` at `now`: the one kept while `at` is within
+    /// [`JITTER`] of it, else `at` (a pid used again by another process).
+    fn steady(&self, pid: &str, at: i64, now: i64) -> i64 {
+        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.retain(|_, (_, last)| now - *last <= FORGET_AFTER);
+        let kept = match seen.get(pid) {
+            Some(&(was, _)) if (at - was).abs() <= JITTER => was,
+            _ => at,
+        };
+        seen.insert(pid.to_owned(), (kept, now));
+        kept
+    }
+}
+
 /// When each of `pids` started, seconds since the Unix epoch, keyed by pid as
 /// given. A pid that cannot be read is left out.
 pub fn started<'a>(runner: &impl Runner, pids: &[&'a str]) -> HashMap<&'a str, i64> {
+    static SEEN: OnceLock<Seen> = OnceLock::new();
+    started_with(runner, pids, SEEN.get_or_init(Seen::default), unix_now)
+}
+
+fn started_with<'a>(
+    runner: &impl Runner,
+    pids: &[&'a str],
+    seen: &Seen,
+    now: impl Fn() -> i64,
+) -> HashMap<&'a str, i64> {
     let mut out = HashMap::new();
     if pids.is_empty() {
         return out;
@@ -44,7 +87,7 @@ pub fn started<'a>(runner: &impl Runner, pids: &[&'a str]) -> HashMap<&'a str, i
     let Ok(ps) = runner.run("ps", &["-o", "pid=,etime=", "-p", &ask.join(",")]) else {
         return out;
     };
-    let now = unix_now();
+    let now = now();
     for line in ps.stdout.lines() {
         let mut f = line.split_whitespace();
         let (Some(pid), Some(etime)) = (f.next(), f.next()) else {
@@ -53,7 +96,7 @@ pub fn started<'a>(runner: &impl Runner, pids: &[&'a str]) -> HashMap<&'a str, i
         let (Some(&pid), Some(secs)) = (ask.iter().find(|p| **p == pid), elapsed(etime)) else {
             continue;
         };
-        out.insert(pid, now - secs);
+        out.insert(pid, seen.steady(pid, now - secs, now));
     }
     out
 }
@@ -73,12 +116,18 @@ fn btime(stat: &str) -> Option<i64> {
         .and_then(|t| t.trim().parse().ok())
 }
 
-/// A process's start in a `/proc/<pid>/stat` line, in clock ticks since boot: the
-/// 22nd field, counted past the command, which is in parentheses and may hold
-/// spaces or parentheses itself.
-fn stat_starttime(stat: &str) -> Option<i64> {
+/// Field `n` of a `/proc/<pid>/stat` line, numbered as `proc(5)` numbers them (1 is
+/// the pid, 2 the command): counted past the command, which is in parentheses and
+/// may hold spaces or parentheses itself.
+pub(crate) fn stat_field(stat: &str, n: usize) -> Option<&str> {
     let (_, rest) = stat.rsplit_once(')')?;
-    rest.split_whitespace().nth(19)?.parse().ok()
+    rest.split_whitespace().nth(n.checked_sub(3)?)
+}
+
+/// A process's start in a `/proc/<pid>/stat` line, in clock ticks since boot: the
+/// 22nd field.
+fn stat_starttime(stat: &str) -> Option<i64> {
+    stat_field(stat, 22)?.parse().ok()
 }
 
 /// `ps`'s `etime`, `[[dd-]hh:]mm:ss`, in seconds.
@@ -144,6 +193,37 @@ mod tests {
         let got = started(&r, &["7", "8"]);
         assert!(got.contains_key("7"), "{got:?}");
         assert!(!got.contains_key("8"));
+    }
+
+    /// `ps` ages in whole seconds: a read a second later can say the same age, and
+    /// the start must not move with it.
+    #[test]
+    fn two_ps_reads_a_second_apart_give_one_start() {
+        let r = FixtureRunner::new().with(
+            "ps -o pid=,etime= -p 7",
+            CommandOutput::ok("    7       01:05\n"),
+        );
+        let seen = Seen::default();
+        let first = started_with(&r, &["7"], &seen, || 1_000);
+        let second = started_with(&r, &["7"], &seen, || 1_001);
+        assert_eq!(first["7"], 935);
+        assert_eq!(second["7"], 935);
+    }
+
+    /// A pid used again by a program started much later is that program's start.
+    #[test]
+    fn a_pid_used_again_reads_its_new_start() {
+        let old = FixtureRunner::new().with(
+            "ps -o pid=,etime= -p 7",
+            CommandOutput::ok("    7       01:05\n"),
+        );
+        let new = FixtureRunner::new().with(
+            "ps -o pid=,etime= -p 7",
+            CommandOutput::ok("    7       00:03\n"),
+        );
+        let seen = Seen::default();
+        assert_eq!(started_with(&old, &["7"], &seen, || 1_000)["7"], 935);
+        assert_eq!(started_with(&new, &["7"], &seen, || 1_100)["7"], 1_097);
     }
 
     #[test]
