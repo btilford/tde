@@ -337,6 +337,20 @@
       ],
       "description": "`default`, `dim` (default foreground, dim), `inverse` (for `bg.selected`: reverse video), one of the 16 ANSI color names, `color0` to `color255` (a 256-color palette slot), or a quoted \"#rrggbb\"."
     },
+    "DaemonConfig": {
+      "additionalProperties": false,
+      "description": "`daemon:` in the config file.",
+      "properties": {
+        "reread": {
+          "default": 60,
+          "description": "Seconds between the daemon's safety re-reads of a multiplexer server it\nfollows by events (tmux control mode, Rex's control API): a change no event\nannounced shows within this. `60` (the default); at least `5`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "DefaultMux": {
       "description": "The config's `default_mux`: the multiplexer to use when tde runs inside none\n(decision 12), or `none` to use no multiplexer there.",
       "oneOf": [
@@ -2711,6 +2725,13 @@
         "$ref": "#/$defs/BookmarkDef"
       },
       "type": "array"
+    },
+    "daemon": {
+      "$ref": "#/$defs/DaemonConfig",
+      "default": {
+        "reread": 60
+      },
+      "description": "The daemon: `daemon.reread`, the seconds between its safety re-reads of a\nmultiplexer it follows by events."
     },
     "default_mux": {
       "$ref": "#/$defs/DefaultMux",

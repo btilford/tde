@@ -527,6 +527,23 @@ impl RexCache {
         plan
     }
 
+    /// Drop the answers of `ids`, whose process, title or directory changed: the
+    /// next read asks Rex for them again.
+    pub(crate) fn forget_blocks(&self, ids: &[&str]) {
+        let forget = |file: &mut Blocks| {
+            for id in ids {
+                file.blocks.remove(*id);
+            }
+        };
+        if !self.update(BLOCKS, |f: &mut Blocks| forget(f)) {
+            // Held by a stuck process: a change must not be missed.
+            let path = self.dir.join(BLOCKS);
+            let mut file: Blocks = read_json(&path);
+            forget(&mut file);
+            write_json(&path, &file);
+        }
+    }
+
     /// Keep what a block read answered.
     pub(crate) fn keep_blocks(&self, read: &HashMap<String, BlockInfo>) {
         let now = self.now();

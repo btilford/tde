@@ -145,7 +145,7 @@ fn follow(
     }
     if !args.fake {
         // Wake on the daemon's `changed` lines, instead of the interval alone.
-        crate::feed::start();
+        crate::feed::start(config_path);
     }
     let color = std::env::var_os("NO_COLOR").is_none();
     let theme = color.then(|| crate::terminal_theme(config, args.colors));

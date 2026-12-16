@@ -21,6 +21,13 @@ daemon it starts runs in its own session with no terminal, from `/`, and writes 
 to `daemon.log` in the state directory. Only one daemon runs per socket: a second
 `tde daemon` exits with an error.
 
+The interactive surfaces start it the same way when none answers: `tde nav`, `tde dash`,
+the portal, the context sidebar and `tde status --line --follow` run `tde daemon --ensure` in the
+background as they open (the first frame does not wait for it) and then follow it. One-shot
+commands (`tde status`, `tde snapshot`, `tde switch` ...) never start one: they read
+directly. Set `TDE_DAEMON_AUTOSTART=0` to keep surfaces from starting a daemon; they
+still follow one that runs.
+
 tde never installs a service. To start the daemon at login, write your own systemd user
 unit or launchd agent that runs `tde daemon`.
 
@@ -100,8 +107,8 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
    change. A subscriber more than 64 unread changes behind is not closed: the newer
    changes are dropped, and it sees the gap in `seq` and re-reads. The client sends
    nothing more on a feed: anything it sends closes the connection. Use a second
-   connection for `get`. `agents` is announced when the event log changes (checked
-   once a second), `panes` when a multiplexer read gives a different tree, and
+   connection for `get`. `agents` is announced when the event log changes (its
+   directory is watched: inotify, FSEvents or ReadDirectoryChangesW), `panes` when a multiplexer read gives a different tree, and
    `work_items`, `checks` and `agents` when a pushed record of theirs is added,
    replaced, forgotten or expires (see [Pushing](#pushing)).
 4. `push` and `forget`: see [Pushing](#pushing).
@@ -204,7 +211,9 @@ so you can see who said it and `forget` it.
 `tde push --no-daemon` talks to no daemon and checks the record only on its side: it
 prints `queued ... (applied when the daemon reads it)`, and appends the push to
 `events/pushes.ndjson` in the state directory, beside the event log's day files, under a
-lock. The daemon takes that queue when it starts and then once a second, checks each
+lock. The daemon takes that queue when it starts and then whenever the event log's
+directory changes (it is watched, and looked at every 60 seconds besides; every second
+where it cannot be watched), checks each
 record again (a refusal goes to its log, `daemon.log` for a daemon `--ensure` started),
 and a queued record reaches the surfaces once one runs; its `ttl` counts from when it was queued, so
 one that ran out meanwhile is dropped. The queue holds at most 4 MiB: past that
@@ -225,8 +234,10 @@ one that ran out meanwhile is dropped. The queue holds at most 4 MiB: past that
 
 Every surface (`tde nav`, `tde status`, the context sidebar, `tde dash`) shows the
 multiplexer's sessions and panes and follows its focus. Each used to read tmux or Rex on
-its own, every tick: six navs cost six times one. With a daemon running, the daemon reads
-each multiplexer server once for all of them, so twenty surfaces cost about what one does.
+its own, every tick: six navs cost six times one. With a daemon running, the daemon
+reads each multiplexer server for all of them, and only when it changes: it follows tmux
+and Rex by their own events, so an idle machine is not read at all between safety
+re-reads.
 
 - **One poller per server.** The daemon keeps one poller per multiplexer server a
   surface asks about: a surface names its own (its tmux socket, from `$TMUX` or the
@@ -237,30 +248,44 @@ each multiplexer server once for all of them, so twenty surfaces cost about what
   server its own environment names it reads as before, and a client that names none
   (before version 3) gets that one. Two spellings of one tmux socket path that exists
   (`/a/./b`, `/a/c/../b`, a link to the directory) share one poller, and each asker gets
-  the sessions under its own spelling; a Rex server name is taken as given. A poller is made and first read when a surface asks
-  for it, then read about once a second while any surface asked for it in the last 30
-  seconds or a connection follows `panes`; then it is dropped. At most 16 are kept: a
-  new one past that evicts the one asked about longest ago. One read per poller runs at
-  a time. A `get panes` is answered at once from the last read, even while a slow one
-  runs; only the first ask, or one after 30 seconds with no ask, waits for a read.
+  the sessions under its own spelling; a Rex server name is taken as given. A poller is
+  made and first read when a surface asks for it, kept while any surface asked for it in
+  the last 30 seconds or a connection follows `panes`, then dropped with its event
+  source. At most 16 are kept: a new one past that evicts the one asked about longest
+  ago. One read per poller runs at a time.
+- **Events, then a read.** Each poller starts its server's event source (below). An
+  event says only that something changed: the daemon waits 50 ms for the rest of a burst
+  (a split is several events), reads the tree once, and announces `changed: panes` if
+  it differs. Session, window and focus changes reach a following surface in under
+  200 ms; on tmux, a pane's title or command in about a second (the tick of tmux's own
+  subscription), on Rex in under 200 ms. A `get panes` is answered at once from the last
+  read.
+- **The safety re-read.** Every `daemon.reread` seconds (default 60, at least 5; see
+  [config.md](config.md#daemon)) the daemon reads a followed server even with no event.
+  A re-read that finds a change no event announced, and no event announces within
+  1.5 seconds (tmux checks titles and commands once a second), counts it as
+  **missed** in `tde daemon status`: a number that grows means events are being lost. What no event
+  carries is left out of that count: a session's last activity (any output moves it)
+  and the agents (from the event log). Those show at the next event or re-read.
+- **When events stop.** A control client that drops, a Rex connection that closes or
+  skips an event, or a server too old for events falls back to polling about once a
+  second, as before events, with a warning in `tde daemon status` (`polled every 1s
+  (warning: events down: ...)`). The daemon connects again after 1 second, doubling to
+  30, and reads the whole tree when it is back. A read an event asked for that fails
+  is tried again on the poller's own clock (with its back-off) until one succeeds.
 - **Changes.** `changed: panes` carries no server: any poller whose read gives a
   different tree announces it, and every surface following the feed re-reads its own.
-- **Rex** is read the way the surfaces read it: one listing per session, and every
-  terminal block's process and title in one batched `rex do -e` script, with only new or
-  expired blocks read again. That cache is on disk and shared with any surface reading
-  Rex on its own.
+  An agent's status change in the event log re-folds the agents into every tree too.
 - **Back-off.** A read that fails doubles the time before the next, up to 16 times; a
-  read slower than half a second, up to 4 times. A good, quick read resets it, so a
-  multiplexer that comes back is read again on its own. While reads fail the last tree
-  is served, with a warning.
+  read slower than half a second, up to 4 times. A good, quick read resets it. While
+  reads fail the last tree is served, with a warning.
 - **Surfaces.** A surface asks the daemon with `get panes` for its rows, and for the
   focused pane (the active pane of the active window of its own session), so it runs no
-  `tmux` or `rex` command to read. Focus has to follow a switch at once, so a surface
-  asks the multiplexer itself for it when the daemon's tree is more than 2 seconds old
-  (a server the daemon backs off from), carries warnings, or does not hold the
-  surface's own pane yet. A surface still acts on the multiplexer directly: switching,
-  focusing, opening or closing a nav and toggling are not routed through the daemon.
-  What it changes shows at the next read, within a second or two.
+  `tmux` or `rex` command to read. A surface asks the multiplexer itself for focus when
+  the daemon's tree carries warnings, does not hold the surface's own pane yet, or is
+  more than 2 seconds old and not followed by events. A surface still acts on the
+  multiplexer directly: switching, focusing, opening or closing a nav and toggling are
+  not routed through the daemon. What it changes comes back as an event.
 - **Fallback.** With no daemon, or when the connection drops, a surface reads the
   multiplexer itself through the same poller, kept in-process for a second, so the reads
   of one tick (rows and status bar) are one read. It waits at most 2 seconds for the
@@ -268,17 +293,77 @@ each multiplexer server once for all of them, so twenty surfaces cost about what
   surface also reads for itself when the daemon holds no sessions of its multiplexer,
   answers with a failure, or refuses its server; and, from a daemon before version 3
   (which cannot be told the server) or when the surface has no server to name (this
-  machine's default Rex server), when the daemon's tree is of another server. `tde jump` always reads the multiplexer at once, so it finds a
-  session created just before.
-
+  machine's default Rex server), when the daemon's tree is of another server. `tde jump`
+  always reads the multiplexer at once, so it finds a session created just before.
+- **zellij** has no event source here: it is polled about once a second while asked
+  for, as before.
 - **Spawn lineage.** A session a read finds that the read before did not (every one,
   on the first read after the daemon starts) is placed by its environment when tde did
   not record where it was spawned from: [lineage.md](lineage.md#sessions-tde-did-not-make).
+
+### tmux: one control client per server, in `_tde`
+
+tmux's events come from a control-mode client (`tmux -C`), one per server, which needs
+**tmux 3.2 or later**; an older tmux is polled. So that it is never one of your views,
+the client attaches to a session of tde's own, `_tde`, which it creates detached
+(80x24, running `cat`) and marks with the session option `@tde-control 1`:
+
+- **Hidden.** Every tde surface leaves `_tde` out: the nav, the portal, the dashboard,
+  `tde status`, `tde switch` and the rest never show or offer it. Other session pickers
+  show it unless filtered: `tde keys export tmux` binds `prefix s` to tmux's own picker
+  with the filter `#{?@tde-control,0,1}`, and the same filter works in any picker that
+  reads tmux formats (sesh, a sessionizer script: `tmux list-sessions -f
+  '#{?@tde-control,0,1}'`).
+- **Changes nothing you see.** It attaches with `-f ignore-size,no-output`: it never
+  resizes a window, never takes focus, receives no pane output, and is not `read-only`.
+  It sits only in `_tde`, so it never counts as a client of your sessions: a session of
+  yours with `destroy-unattached` still goes when its last real client leaves.
+- **Never where you land.** With `detach-on-destroy off` (or `next`, `previous`) tmux
+  moves a client whose session ends to another session, and `prefix (` and `)` cycle
+  through every session: either can bring your client to `_tde`. The control client
+  sees it arrive and sends it on to the next session at once. `_tde` sorts before
+  lowercase names, so `prefix (` from your first session comes back to it instead of
+  wrapping to the last.
+- **Goes when you do.** `_tde` has `destroy-unattached on`, so it ends with the control
+  client, and the daemon ends it when `_tde` is the only session left: tde never keeps a
+  tmux server running on its own. A daemon that finds no server running starts none; it
+  polls (finding nothing) and connects once a server appears.
+- **Pane changes** (a title, a command, a split's new pane) come from a format
+  subscription tmux checks once a second, hence "about a second" above. Session, window
+  and focus changes are notifications, sent at once.
+
+### Rex: the control API, or `rex events`
+
+Rex's events come from the server's control API: a WebSocket on its Unix socket,
+`session.attach_all` with every event, a snapshot, then events numbered without gaps.
+It is used from API revision 37 (the revision tde was built and tested against); an
+older server, one reached by a host label or address, one whose attach gives no
+number to count from, or a platform without Unix sockets is followed through `rex
+events --json --all` instead, the same events; `get pollers` says which, and why. A gap
+in the numbering, a closed connection or a stopped server is treated like a dropped
+control client.
+
+- **tde's own reads never trigger a read.** Every `rex` call is a client, so it
+  produces `client_*` events; the daemon ignores those, or it would feed itself.
+- **The shared Rex cache.** Rex is read the way the surfaces read it: one listing per
+  session, and every terminal block's process and title in one batched `rex do -e`
+  script, with only new or expired blocks read again. That cache is on disk and shared
+  with any surface reading Rex on its own. An event drops what it makes stale: a
+  listing change drops the listings, a block's process, title, directory or exit drops
+  that block, so the read the event triggers asks Rex.
+- **Agents' status rides the same stream.** The daemon writes the agents' program status
+  (OSC 7501) from its own Rex server's events to the event log, as `tde hook rex events`
+  does from a `rex events` pipe. Both keep reading; one of them writes, by a lock in the
+  state directory (`rex-events.lock`). The daemon takes it as its stream starts, if it
+  is free, and lets go when the stream ends (Rex stopped, or no surface asked for Rex
+  for 30 seconds); a hook pipe that is running then takes over at its next event. At
+  that handover an event may be written twice, which changes no status.
 
 To see the cache:
 
 ```sh
 tde daemon status          # the servers, their size, and every poller: its server,
+                           # its event source or why it is down, missed changes,
                            # last read, interval, last ask and age
 tde daemon status --json   # the whole `get pollers` reply
 ```
@@ -349,7 +434,8 @@ runs them once for every surface.
 ## Surfaces follow the feed
 
 `tde nav`, `tde dash`, the context sidebar (`tde context`) and the status line
-(`tde status --line --follow`) subscribe when they start, and re-read when a change
+(`tde status --line --follow`) start a daemon if none answers (see
+[Starting it](#starting-it)) and subscribe when they start, and re-read when a change
 arrives instead of waiting for their next tick.
 
 - **One feed thread per surface process.** It subscribes to every topic (`agents`,
@@ -378,8 +464,8 @@ arrives instead of waiting for their next tick.
   behind, a daemon that restarts) is treated like any other drop: the surface falls
   back to its timers, re-reads, and subscribes again after the back-off.
 - **Fake data** (`--fake`) never follows a daemon.
-- **Not here yet.** The portal (`tde`) and the preview float's follower run on their
-  own timers.
+- **Not here yet.** The portal starts a daemon as it opens, like the other surfaces, but
+  reads once and follows no feed; the preview float's follower runs on its own timers.
 
 ### Limitations
 

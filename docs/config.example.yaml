@@ -68,6 +68,14 @@ actions: []
 #       key: n                                  # optional
 bookmarks: []
 
+# The daemon: `daemon.reread`, the seconds between its safety re-reads of a
+# multiplexer it follows by events.
+daemon:
+  # Seconds between the daemon's safety re-reads of a multiplexer server it
+  # follows by events (tmux control mode, Rex's control API): a change no event
+  # announced shows within this. `60` (the default); at least `5`.
+  reread: 60
+
 # The multiplexer to use outside tmux, Rex and zellij (decision 12), or `none`.
 # Values: rex, tmux, zellij, none
 default_mux: "tmux"

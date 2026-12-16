@@ -28,6 +28,8 @@ tde-tui.workspace = true
 [target.'cfg(unix)'.dependencies]
 # The preview float's follower asks whether its nav still runs (signal 0).
 nix.workspace = true
+# The daemon's watch on the event log; the daemon is Unix-only for now.
+notify.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true
