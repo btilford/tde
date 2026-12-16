@@ -902,6 +902,7 @@ mod tests {
                 chrome: None,
                 title: None,
                 idle: false,
+                foreground_started: None,
             },
         );
         let live = |session: &str| Live {

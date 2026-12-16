@@ -16,6 +16,7 @@ pub mod rex;
 pub mod rex_control;
 pub mod rex_poll;
 pub mod spawn;
+pub mod started;
 pub mod tmux;
 pub mod tmux_control;
 pub mod zellij;

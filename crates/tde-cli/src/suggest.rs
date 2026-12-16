@@ -334,6 +334,7 @@ mod tests {
                 chrome: chrome.map(str::to_owned),
                 title: None,
                 idle: false,
+                foreground_started: None,
             },
         )
         .changed_at(active)

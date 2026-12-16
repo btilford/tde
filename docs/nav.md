@@ -82,14 +82,23 @@ row has the bar (`▌`) in the first column and is drawn bold.
     same id (tmux numbers panes from `%0` again after a restart);
   - a pane where only its own shell runs is idle: it was started as a plain shell
     (or with tmux's `default-command`), a shell is in its foreground, and no job
-    holds the terminal. The agent typed into it has exited.
+    holds the terminal. The agent typed into it has exited;
+  - the program that holds the pane's terminal started after the agent last
+    reported: a TUI (`aerc`), `sudo` at its prompt, `ssh` or a REPL run in the
+    pane once the agent was gone. An agent runs before it reports anything, so
+    that program is not it, whatever its name (pi and opencode run as `node`).
+    This holds in a Rex block too, on this machine's Rex server. A blocked agent
+    is the exception: one waiting on you may have handed the terminal to a
+    program it started (`$EDITOR`, a shell), so it keeps its row and its question.
 
   A pane started with a command of its own (`sh -c 'claude; zsh'`) can show its
   shell while the agent runs, and an agent run by a wrapper script is a job of its
-  own, so neither is judged idle. An agent suspended with Ctrl-Z leaves its pane
-  idle, so it has no row until `fg`. Under a terminal wrapper that shows its
-  child's name to tmux, the wrapper always holds the terminal, so only the
-  command decides, and an agent run by a wrapper script there reads as a shell.
+  own, so neither is judged idle, and both started before the agent did. An agent
+  suspended with Ctrl-Z leaves its pane idle, so it has no row until `fg`. An agent
+  resumed in a pane whose old agent was killed has no row until it first reports.
+  Under a terminal wrapper that shows its child's name to tmux, the wrapper always
+  holds the terminal, so only the command decides, and an agent run by a wrapper
+  script there reads as a shell.
   A pane made before `default-command` changed counts as started with a command
   of its own.
 

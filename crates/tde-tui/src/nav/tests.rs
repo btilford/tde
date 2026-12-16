@@ -1759,6 +1759,7 @@ fn sessions_with_no_project_still_show_under_their_host() {
             chrome: None,
             title: None,
             idle: false,
+            foreground_started: None,
         },
     )
     .child_of(&session.id);
@@ -3148,6 +3149,7 @@ fn live_agents_show_their_titles_in_the_default_width_nav() {
                     chrome: None,
                     title: title.map(str::to_owned),
                     idle: false,
+                    foreground_started: None,
                 },
             )
             .child_of(&session.id)

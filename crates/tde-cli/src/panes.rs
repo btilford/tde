@@ -299,6 +299,7 @@ pub(crate) fn to_wire(mux: MuxKind, server: Option<&str>, tree: &Tree) -> Vec<Mu
                                 chrome,
                                 title,
                                 idle,
+                                foreground_started,
                             } = &p.detail
                             else {
                                 return None;
@@ -315,6 +316,7 @@ pub(crate) fn to_wire(mux: MuxKind, server: Option<&str>, tree: &Tree) -> Vec<Mu
                                 name: Some(p.name.clone()),
                                 chrome: chrome.clone(),
                                 idle: *idle,
+                                foreground_started: *foreground_started,
                             })
                         })
                         .collect();
@@ -408,6 +410,7 @@ pub(crate) fn from_wire(
                             chrome: p.chrome.clone(),
                             title: (!p.title.is_empty()).then(|| p.title.clone()),
                             idle: p.idle,
+                            foreground_started: p.foreground_started,
                         },
                     )
                     .child_of(&wid),
@@ -539,6 +542,7 @@ mod tests {
             chrome: None,
             title: None,
             idle: false,
+            foreground_started: None,
         }
     }
 
@@ -589,6 +593,7 @@ mod tests {
                     chrome: Some("nav".into()),
                     title: None,
                     idle: false,
+                    foreground_started: None,
                 },
             )
             .child_of(&id("window:host-a:tmux/@2")),
@@ -601,6 +606,7 @@ mod tests {
                     chrome: None,
                     title: Some("Fix the notes".into()),
                     idle: true,
+                    foreground_started: None,
                 },
             )
             .child_of(&id("window:host-a:tmux/@3")),
