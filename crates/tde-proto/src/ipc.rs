@@ -1138,8 +1138,24 @@ pub struct PollerRecord {
     /// Seconds since a client last asked for it; absent if none has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<u64>,
-    /// Milliseconds an answer stands now, its back-off included.
+    /// Milliseconds an answer stands now, its back-off included. While its event
+    /// source is up: the safety re-read.
     pub every_ms: u64,
+    /// Its event source, while it is up (`tmux control mode`, `rex control api`,
+    /// `rex events`): the server is read on its events, and every `every_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<String>,
+    /// Why its event source is down: it is polled every `every_ms` meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down: Option<String>,
+    /// How many safety re-reads found a change no event announced.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub missed: u64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+const fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// A multiplexer session.

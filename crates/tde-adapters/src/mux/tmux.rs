@@ -22,6 +22,7 @@ use tde_core::spawn::SpawnParent;
 
 use super::{
     Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, check_name, place, spawn,
+    tmux_control,
 };
 use crate::{Adapter, AdapterError, Runner};
 
@@ -29,9 +30,13 @@ use crate::{Adapter, AdapterError, Runner};
 /// character in format output to `_` unless the locale is UTF-8, as in CI.
 const SEP: &str = "|~|";
 /// A session, with when the server started (`#{start_time}`, the same on every
-/// line) before the name, last since a name may hold anything.
-const SESSIONS: &str = "#{session_id}|~|#{session_attached}|~|#{session_activity}\
-                        |~|#{start_time}|~|#{session_name}";
+/// line) and whether it is tde's control session ([`tmux_control::CONTROL_OPTION`])
+/// before the name, last since a name may hold anything.
+const SESSIONS: &str = concat!(
+    "#{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{start_time}|~|#{",
+    tmux_control::control_option!(),
+    "}|~|#{session_name}",
+);
 const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_id}|~|#{window_name}";
 const FOCUS: &str = "#{window_active}|~|#{pane_active}|~|#{pane_id}";
 /// Every pane's place in the focus: whether its window is its session's active one
@@ -98,6 +103,18 @@ impl<R: Runner> Tmux<R> {
         self.env.tmux_pane = None;
         self.env.tmux_client = None;
         self
+    }
+
+    /// Where this process is in tmux, as `display-message` arguments: its pane
+    /// (`-t %3`), else the client it acts for (`-c /dev/pts/3`: a popup's surface,
+    /// which has no pane). `None` outside tmux, or with neither.
+    fn here(&self) -> Option<[&str; 2]> {
+        self.env.tmux.as_ref()?;
+        match (&self.env.tmux_pane, &self.env.tmux_client) {
+            (Some(p), _) => Some(["-t", p]),
+            (None, Some(c)) => Some(["-c", c]),
+            (None, None) => None,
+        }
     }
 
     /// Whether this tmux takes `-e` on `new-session` and `new-window` (3.2+), from
@@ -167,8 +184,12 @@ impl<R: Runner> Tmux<R> {
         let mut names = HashMap::new();
         let items = lines(&out)
             .map(|l| {
-                let [id, attached, activity, started, name] = fields::<5>(l)
-                    .ok_or_else(|| self.ids.parse_error(format!("bad session line `{l}`")))?;
+                fields::<6>(l)
+                    .ok_or_else(|| self.ids.parse_error(format!("bad session line `{l}`")))
+            })
+            .filter(|f| !matches!(f, Ok([.., mark, name]) if tmux_control::is_control_session(name, mark)))
+            .map(|f| {
+                let [id, attached, activity, started, _, name] = f?;
                 names.insert(id.to_owned(), name.to_owned());
                 // Keyed by the name tmux knows; shown without a workmux icon.
                 let mut item = self.item(
@@ -424,18 +445,31 @@ impl<R: Runner> Mux for Tmux<R> {
     }
 
     fn current(&self) -> Result<Option<ItemId>, AdapterError> {
-        let (Some(_), Some(pane)) = (&self.env.tmux, &self.env.tmux_pane) else {
+        let Some(at) = self.here() else {
             return Ok(None);
         };
-        let out = self.tmux(&["display-message", "-p", "-t", pane, "#{session_name}"])?;
+        let mut args = vec!["display-message", "-p"];
+        args.extend(at);
+        args.push("#{session_name}");
+        let out = self.tmux(&args)?;
         let name = out.trim_end_matches(['\r', '\n']);
         Ok((!name.is_empty()).then(|| self.ids.id(EntityKind::Session, name)))
     }
 
     fn focused(&self) -> Result<Option<ItemId>, AdapterError> {
-        let (Some(_), Some(pane)) = (&self.env.tmux, &self.env.tmux_pane) else {
+        let Some(at) = self.here() else {
             return Ok(None);
         };
+        if self.env.tmux_pane.is_none() {
+            // A popup's surface: the pane its client shows.
+            let mut args = vec!["display-message", "-p"];
+            args.extend(at);
+            args.push("#{pane_id}");
+            let out = self.tmux(&args)?;
+            let id = out.trim_end_matches(['\r', '\n']);
+            return Ok((!id.is_empty()).then(|| self.ids.id(EntityKind::Pane, id)));
+        }
+        let pane = self.env.tmux_pane.as_deref().unwrap_or_default();
         // One read of the session's panes: the one active in the active window.
         let out = self.tmux(&["list-panes", "-s", "-t", pane, "-F", FOCUS])?;
         Ok(lines(&out)
@@ -799,6 +833,59 @@ fn is_session_id(key: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// The tmux client a surface started without `--client` acts for, from `env`
+/// (`$TMUX`): the client tmux names as current where it runs (a popup's own
+/// client), unless that is a control client (tde's own, `_tde`: never a user's
+/// view); else the most recently active non-control client of its own session
+/// (`$TMUX`'s third field). `None` outside tmux, or where tmux does not say.
+///
+/// A pick among several user clients is said ([`several_clients_note`]): in tmux's
+/// message log (`show-messages`) and on the status line of the client acted for.
+pub fn own_client(runner: &impl Runner, env: &Env) -> Option<String> {
+    let mut fields = env.tmux.as_deref()?.split(',');
+    let socket = fields.next().filter(|s| !s.is_empty())?;
+    let session = fields.nth(1);
+    let ask = |args: &[&str]| -> Option<String> {
+        let mut full = vec!["-S", socket];
+        full.extend_from_slice(args);
+        runner.stdout("tmux", &full).ok()
+    };
+    let user = |line: &str| -> Option<(u64, String)> {
+        let mut f = line.splitn(3, "|~|");
+        let activity = f.next()?.trim().parse().unwrap_or(0);
+        let control = f.next()? == "1";
+        let name = f.next()?.trim();
+        (!control && !name.is_empty()).then(|| (activity, name.to_owned()))
+    };
+    const FORMAT: &str = "#{client_activity}|~|#{client_control_mode}|~|#{client_name}";
+    if let Some((_, name)) = ask(&["display-message", "-p", FORMAT])
+        .as_deref()
+        .and_then(|o| user(o.lines().next()?))
+    {
+        return Some(name);
+    }
+    let target = format!("${}", session?);
+    let users: Vec<(u64, String)> = ask(&["list-clients", "-t", &target, "-F", FORMAT])?
+        .lines()
+        .filter_map(user)
+        .collect();
+    let count = users.len();
+    let (_, name) = users.into_iter().max_by_key(|(activity, _)| *activity)?;
+    if let Some(note) = several_clients_note(&name, count) {
+        let _ = ask(&["display-message", "-c", &name, &note]);
+    }
+    Some(name)
+}
+
+/// What [`own_client`] says when it picked one of `count` user clients: none when
+/// there was no choice. tmux reads the message as a format, so `#` is doubled.
+fn several_clients_note(name: &str, count: usize) -> Option<String> {
+    (count > 1).then(|| {
+        format!("tde: acting for {name}, the most recently active of {count} clients")
+            .replace('#', "##")
+    })
+}
+
 /// tmux's target for a session key: the `$N` id as it is, a name matched exactly.
 fn session_target(key: &str) -> String {
     if is_session_id(key) {
@@ -1046,7 +1133,7 @@ mod tests {
             .with(
                 &key(&["list-sessions", "-F", SESSIONS]),
                 CommandOutput::ok(
-                    "$1|~|1|~|1700000000|~|1699990000|~|api\n$2|~|0|~|1700000100|~||~|notes daily\n",
+                    "$1|~|1|~|1700000000|~|1699990000|~||~|api\n$2|~|0|~|1700000100|~||~||~|notes daily\n$3|~|1|~|1700000100|~|1699990000|~|1|~|_tde\n",
                 ),
             )
             .with(
@@ -1090,6 +1177,101 @@ mod tests {
             tmux_pane: Some(pane.to_owned()),
             ..Env::default()
         }
+    }
+
+    #[test]
+    fn a_surface_without_client_acts_for_a_user_client_never_the_control_one() {
+        const F: &str = "#{client_activity}|~|#{client_control_mode}|~|#{client_name}";
+        let env = Env {
+            tmux: Some("/path/to/sock,1,4".to_owned()),
+            ..Env::default()
+        };
+        // A popup: tmux names the popup's client.
+        let r = FixtureRunner::new().with(
+            &key(&["-S", "/path/to/sock", "display-message", "-p", F]),
+            CommandOutput::ok("10|~|0|~|/dev/pts/3\n"),
+        );
+        assert_eq!(own_client(&r, &env).as_deref(), Some("/dev/pts/3"));
+        // A run-shell where tmux picks the control client: the session's latest user.
+        let r = FixtureRunner::new()
+            .with(
+                &key(&["-S", "/path/to/sock", "display-message", "-p", F]),
+                CommandOutput::ok("99|~|1|~|client-77\n"),
+            )
+            .with(
+                &key(&["-S", "/path/to/sock", "list-clients", "-t", "$4", "-F", F]),
+                CommandOutput::ok("5|~|0|~|/dev/pts/1\n9|~|0|~|/dev/pts/2\n99|~|1|~|client-77\n"),
+            );
+        assert_eq!(own_client(&r, &env).as_deref(), Some("/dev/pts/2"));
+        assert_eq!(own_client(&FixtureRunner::new(), &Env::default()), None);
+    }
+
+    /// A runner that records the command lines it is given, answering from `inner`.
+    struct Recording {
+        inner: FixtureRunner,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Runner for Recording {
+        fn run(&self, program: &str, args: &[&str]) -> std::io::Result<CommandOutput> {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push(format!("{program} {}", args.join(" ")));
+            self.inner.run(program, args)
+        }
+
+        fn read(&self, path: &str) -> std::io::Result<String> {
+            self.inner.read(path)
+        }
+    }
+
+    #[test]
+    fn picking_one_of_several_clients_says_so() {
+        const F: &str = "#{client_activity}|~|#{client_control_mode}|~|#{client_name}";
+        let env = Env {
+            tmux: Some("/path/to/sock,1,4".to_owned()),
+            ..Env::default()
+        };
+        let list = |clients: &str| Recording {
+            inner: FixtureRunner::new()
+                .with(
+                    &key(&["-S", "/path/to/sock", "display-message", "-p", F]),
+                    CommandOutput::ok("99|~|1|~|client-77\n"),
+                )
+                .with(
+                    &key(&["-S", "/path/to/sock", "list-clients", "-t", "$4", "-F", F]),
+                    CommandOutput::ok(clients),
+                ),
+            calls: std::sync::Mutex::default(),
+        };
+        let said = |r: &Recording| {
+            r.calls
+                .lock()
+                .expect("calls")
+                .iter()
+                .filter(|c| c.contains("display-message -c"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        let r = list("5|~|0|~|/dev/pts/1\n9|~|0|~|/dev/pts/2\n99|~|1|~|client-77\n");
+        assert_eq!(own_client(&r, &env).as_deref(), Some("/dev/pts/2"));
+        assert_eq!(
+            said(&r),
+            ["tmux -S /path/to/sock display-message -c /dev/pts/2 \
+                 tde: acting for /dev/pts/2, the most recently active of 2 clients"]
+        );
+
+        // One user client: no choice, nothing said.
+        let r = list("5|~|0|~|/dev/pts/1\n99|~|1|~|client-77\n");
+        assert_eq!(own_client(&r, &env).as_deref(), Some("/dev/pts/1"));
+        assert!(said(&r).is_empty());
+
+        assert_eq!(
+            several_clients_note("c#1", 3).as_deref(),
+            Some("tde: acting for c##1, the most recently active of 3 clients")
+        );
     }
 
     #[test]
@@ -1211,7 +1393,7 @@ mod tests {
         let r = FixtureRunner::new()
             .with(
                 &key(&["list-sessions", "-F", SESSIONS]),
-                CommandOutput::ok("$1|~|1|~|1700000000|~|1699990000|~|\u{f418} api-lint\n"),
+                CommandOutput::ok("$1|~|1|~|1700000000|~|1699990000|~||~|\u{f418} api-lint\n"),
             )
             .with(
                 &key(&["list-windows", "-a", "-F", WINDOWS]),
@@ -1276,6 +1458,39 @@ mod tests {
                 .snapshot()
                 .expect("empty")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_popup_surface_reads_where_its_client_is() {
+        let env = Env {
+            tmux: Some("/tmp/tmux-0/default,1,0".to_owned()),
+            tmux_client: Some("/dev/pts/3".to_owned()),
+            ..Env::default()
+        };
+        let r = FixtureRunner::new()
+            .with(
+                &key(&[
+                    "display-message",
+                    "-p",
+                    "-c",
+                    "/dev/pts/3",
+                    "#{session_name}",
+                ]),
+                CommandOutput::ok("api\n"),
+            )
+            .with(
+                &key(&["display-message", "-p", "-c", "/dev/pts/3", "#{pane_id}"]),
+                CommandOutput::ok("%7\n"),
+            );
+        let t = tmux(r, env);
+        assert_eq!(
+            t.current().expect("current"),
+            Some(ItemId::new("session:host-a:tmux/api"))
+        );
+        assert_eq!(
+            t.focused().expect("focused"),
+            Some(ItemId::new("pane:host-a:tmux/%7"))
         );
     }
 
@@ -1974,6 +2189,7 @@ mod tests {
                 .into(),
             cwd: Some("/path/to/a#b".to_owned()),
             cols: None,
+            ..Float::default()
         };
         let r = FixtureRunner::new().with(
             "tmux split-window -h -t %9 -c /path/to/a##b sh -c tuicr 'x; rm -rf ~'",
@@ -1996,6 +2212,7 @@ mod tests {
             command: ["tde", "portal"].map(str::to_owned).into(),
             cwd: None,
             cols: Some(120),
+            ..Float::default()
         };
         let r = FixtureRunner::new().with(
             "tmux display-popup -E -t %9 -w 80% -h 70% -T tde · portal tde portal",
@@ -2015,6 +2232,7 @@ mod tests {
             command: ["tde", "portal"].map(str::to_owned).into(),
             cwd: None,
             cols: Some(120),
+            ..Float::default()
         };
         let r = FixtureRunner::new().with(
             "tmux display-popup -E -w 80% -h 70% -T tde · portal tde portal",
@@ -2031,6 +2249,7 @@ mod tests {
             command: ["tde", "portal"].map(str::to_owned).into(),
             cwd: None,
             cols: None,
+            ..Float::default()
         };
         let r = FixtureRunner::new()
             .with(

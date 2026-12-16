@@ -26,7 +26,7 @@ actions:
 | `when` | Where it applies. Every part set must hold; with none set it applies everywhere. |
 | `open` | `popup` (the default) or `split`. |
 | `key` | One key after `prefix a x`. Two actions may not share one. In the portal's actions menu, a key the menu reads itself (`q`, `j`, `k`, or a built-in item's letter) gives the action a digit there instead. |
-| `on`, `auto` | The events it is suggested on (`agent.done`, `mr.opened`, `pipeline.failed`, `plan.changed`). Checked when the config loads; nothing acts on them yet. `auto` needs `on`. |
+| `on`, `auto` | The events it is [suggested](#suggestions-on-and-auto) on (`agent.done`, `mr.opened`, `pipeline.failed`, `plan.changed`): one key runs it. `auto: true` opens it on the event without asking, and without taking focus. `auto` needs `on`. |
 | `menu` | The menus it is in besides what [`menus:`](#menus) lists: `[portal, nav, context]`. Unset: the portal's (when `menus.portal` is unset). `[]`: none. |
 | `bind` | More [keys](#keys) that run it: `g` (after `prefix a x`, as `key`) or `{key: G, scope: nav}`. |
 
@@ -301,6 +301,152 @@ key of yours inside a surface that the multiplexer takes first:
   M-g        keys.root.M-g    collides with bind-key -n M-g display-popup lazygit (/path/to/tmux.conf:2)
 ```
 
+## Presets
+
+`tde configure actions` (and the actions section of a full `tde configure`) offers a
+preset for each of these tools on the PATH, and adds the ones you check under
+`actions:`. A preset is not offered again when `actions:` has its name (also with
+`-` read as `_`), or an action whose `run` starts with the preset's tool (below):
+`review: tuicr --theme dark` counts as tuicr, and so does a path to it with or without
+`.exe` (`'C:\tools\tuicr.exe'`). Once added it is yours to edit.
+
+| Preset | Needs on the PATH | `run` | `when`, `on` | `key` |
+| --- | --- | --- | --- | --- |
+| `tuicr` | `tuicr` | `tuicr` | `in: repo` | `t` |
+| `lazygit` | `lazygit` | `lazygit -p {worktree}` | `in: repo` | `g` |
+| `gh-dash` | `gh`, with the dash extension (`gh extension list` names `gh-dash`) | `gh dash` | | `d` |
+| `glab-ci` | `glab` | `glab ci view` | `remote: [gitlab]`, `on: [pipeline.failed]` | `c` |
+| `lazydocker` | `lazydocker` | `lazydocker` | | `D` |
+| `plannotator` | `plannotator-tui` | `plannotator-tui {plan}` | `on: [plan.changed]` | `p` |
+
+`plannotator` stays hidden until something gives `{plan}` a value, which today is only
+`tde run plannotator --set plan=PATH`; configure says so beside it.
+
+Each opens as a popup (the default, so the entry does not say `open`). The keys are
+after `prefix a x` (`a` being tde's sub-prefix, the first key of `keys.nav_toggle`;
+configure writes the one you have); none is a letter the portal's actions menu reads
+itself, and none takes a key with `override`. The presets are data
+in the repo (`crates/tde-core/data/action-presets.yaml`), loaded and checked by the
+same rules as your `actions:`.
+
+**tmux binds.** Run inside tmux, configure reads the prefix table (`tmux list-keys
+-T prefix`) only: a root-table bind pressed without the prefix, such as `bind -n M-g`,
+is not imported, nor is any other table. Outside tmux it says it imports no keys. A
+bind opens an offered tool when it is a `display-popup`, `new-window`, `split-window` or `run-shell` whose shell
+command, past the flags, starts with the tool's words, whole: `tuicr`, `lazygit`,
+`gh dash`, `glab ci`, `lazydocker`, `plannotator-tui` (after `exec`, `env`,
+`NAME=value`, or `&&` and `;`; a path such as `/usr/bin/tuicr` counts). `tuicr-foo`,
+`echo tuicr` and `gh dashboard` do not. It lists them, and asks whether the presets you add take those
+keys: `prefix P` running `display-popup -E tuicr` gives the tuicr action `key: P`, so
+it runs as `prefix a x P`. Your tmux bind is left as it is.
+
+A key that another action's `key` or `bind:`, or `keys.global`, already holds, or a
+letter the portal's actions menu reads itself (`prefix e` would be its `$EDITOR`), is
+not taken. The action keeps the preset's own key instead, or, when that is held too, is
+added with no key; configure says which, and never adds `override`. Each entry is
+loaded back with the strict loader before it is kept.
+
+Without a terminal nothing is asked and no preset is added: `tde configure actions
+--dry-run` lists the presets it would offer.
+
+## Suggestions: `on` and `auto`
+
+An action with `on:` is offered when one of its events happens in a pane it applies
+to. The nav's footer shows it first, `! review api`; the status bar shows it beside
+the count, `! review · agent.done · api` (`! review` when narrow). Nothing moves:
+neither the cursor nor focus.
+
+```yaml
+actions:
+  - name: review
+    run: tuicr
+    on: [agent.done]
+  - name: ci
+    run: glab ci view
+    on: [pipeline.failed]
+    auto: true
+```
+
+| Key | Where | Runs |
+| --- | --- | --- |
+| `!` | the nav (`nav:suggested`, rebind under `keys.nav`) | the newest suggestion, on its own row |
+| `prefix a !` | any pane, after the [sub-prefix](config.md#the-sub-prefix-prefix-a) | the same: `tde run --suggested` (the built-in `tde:suggested`) |
+
+The events come from the hook event log:
+
+| Event | Written by |
+| --- | --- |
+| `agent.done` | an agent's finished turn, from its hooks or Rex (`tde setup`) |
+| `mr.opened`, `pipeline.failed`, `plan.changed` | `tde hook tde <event>`, from whatever knows: a git-spice or git hook, a CI wrapper, a plan tool, a forge tool where the native CLI has no hook |
+
+```sh
+tde hook tde mr.opened        # in the pane (or directory) it is about
+tde hook tde pipeline.failed
+```
+
+`tde hook tde` records the pane it runs in (`$TMUX_PANE`, `$REX_BLOCK`,
+`$ZELLIJ_PANE_ID`) and its directory. Outside a pane, the event goes to a pane of
+yours in that directory. An event name it does not know is refused with exit 2, so a
+typo shows once instead of never suggesting anything. Unlike an agent's `tde hook`,
+it fails when the log cannot be written.
+
+Which ones show:
+
+- **Per pane and event, the newest.** A `mr.opened` and a later `agent.done` in one
+  pane are both offered. A second `pipeline.failed` replaces the first, as a new
+  suggestion, offered even if the first was dismissed. The same event within 10
+  seconds is one occurrence reported twice (a hook and Rex reporting one turn).
+- **They go when the pane moves on.** An `agent.done` goes when the agent starts a
+  turn or blocks; every event of the pane goes when its session starts or ends. A
+  notice (`mr.opened`, `pipeline.failed`, `plan.changed`) outlives the agent's next
+  turn. Else each stands for 30 minutes, or until dismissed.
+- **Only where it would run.** An action whose `when` does not hold on that row, or
+  that names a variable with no value there, is not suggested: never run empty.
+- **Once acted on or dismissed, it is gone everywhere.** `!` and `prefix a !` record
+  it once the multiplexer opened it (one it refuses is offered again), `tde run
+  --suggested --dismiss` at once: a file per suggestion under `actions/seen/` in tde's state
+  directory, which the nav and the status bar both read.
+
+Outside a pane, an event goes to a pane of yours whose directory is the event's or
+holds it: the deepest, then the one active last.
+
+`prefix a !` runs the newest suggestion when you press it. If a newer event came in
+since the status bar drew, that is the one it runs, not the one the bar showed.
+
+Suggestions are worked out when the nav or the status bar reads the event log,
+which the daemon wakes them for. With neither running, nothing is suggested.
+
+**`auto: true`** opens the action on its event instead of offering it, beside the
+event's pane:
+
+- **Once**, by the first surface to see the event (it claims `actions/auto/<id>` in
+  the state directory), and only for an event under two minutes old; an older one
+  is suggested as usual.
+- **At most once per row every five minutes.** An event repeated sooner is
+  suggested, not opened again.
+- **Only from the nav and `tde status --follow`.** A one-off `tde status --line` or
+  `--json`, as a script runs it, never opens anything.
+- **Without focus:** in tmux a split with `-d`, and a popup as a background window
+  (`new-window -d`), since a popup always takes the client; in Rex a layer or split
+  with focus off. A Rex layer is drawn over the view, but your keys stay in the
+  pane you were typing in. zellij cannot open a pane without focus, so there an
+  `auto` action is only suggested.
+- **Only on an event a hook reported:** an agent's hooks (`tde setup`) or `tde hook
+  tde`. An `agent.done` read from Rex's program status comes from the terminal's
+  output, which anything printed there can forge, so it is only suggested. An agent
+  in Rex with tde's hooks reports the same turn from its hook too, and that opens it.
+- **A failed open** is written to `actions.log` in the state directory. One that
+  fails before the action is started (its check, or starting `tde run`) is
+  suggested instead. Once `tde run` has started, the suggestion is recorded as
+  acted on: a multiplexer refusing it after that is only logged, and it is not
+  offered again.
+
+Any process running as you, an agent included, can write these events with `tde hook
+tde`, and so open an `auto` action. Give `auto` to actions that are safe to open
+unasked. The log line only says which event happened and in which pane: the row an
+action runs on and every value it gets come from the multiplexer and git, never from
+the line.
+
 ## `tde run`
 
 ```sh
@@ -311,8 +457,15 @@ tde run review --target %3                # on a tmux pane
 tde run notes --set file=src/main.rs      # give a variable a value
 tde run review --print                    # the line it would run, values included, and nothing else (the ssh line on a remote row)
 tde run lazygit --here                    # in this terminal, whatever open says
+tde run --suggested                       # the newest suggestion (prefix a !), on its own row
+tde run --suggested --dismiss             # drop it without running it
+tde run --suggested --beside %3           # open it beside tmux pane %3 (what prefix a ! passes)
+tde run ci --no-focus                     # open without taking focus, as auto does
 tde run --fake --target web               # the built-in sample data and a recording multiplexer
 ```
+
+`--suggested` runs on the suggestion's own row, so it takes no `--target`: name the
+pane it opens beside with `--beside`.
 
 It exits 1, and runs nothing, when the action is unknown or does not apply. Outside
 a multiplexer pane, `@pane` is this directory; inside one that tde cannot read, it

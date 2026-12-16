@@ -82,6 +82,25 @@ pub const PORTAL_MENU: [&str; 9] = [
     "tde:command",
 ];
 
+/// Each of [`PORTAL_MENU`]'s items' letter inside the actions menu, in the same
+/// order. `tde-tui`'s menu takes its letters from here by position (a test keeps
+/// its names in this order).
+pub const PORTAL_MENU_LETTERS: [char; 9] = ['s', 'n', 'r', 'x', 'e', 'y', 'b', 'a', ':'];
+
+/// The letters the actions menu reads as its own whatever the items are: `q`
+/// closes it, `j` and `k` move.
+pub const MENU_KEYS: [char; 3] = ['q', 'j', 'k'];
+
+/// Whether the portal's actions menu reads `key` itself: a built-in item's letter
+/// or one of [`MENU_KEYS`]. An action keyed on one is given a digit there instead,
+/// so a preset never takes one.
+pub fn menu_reads(key: Key) -> bool {
+    PORTAL_MENU_LETTERS
+        .iter()
+        .chain(&MENU_KEYS)
+        .any(|c| key == Key::Char(*c))
+}
+
 /// Where a key runs an action.
 #[derive(
     Debug,

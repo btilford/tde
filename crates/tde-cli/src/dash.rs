@@ -47,6 +47,11 @@ pub struct DashArgs {
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
+    /// The client this surface follows and acts for: tmux `#{client_name}`, Rex
+    /// `ctx.client_id`. Passed by the key binds `tde keys export` writes; without
+    /// it, the client is found from where this runs.
+    #[arg(long, value_name = "NAME")]
+    client: Option<String>,
     /// With --fake: the sample with no work items, for the empty state.
     #[arg(long, requires = "fake", hide = true)]
     empty: bool,
@@ -93,6 +98,7 @@ impl NavSource for EmptySource {
     fn blocked_on(&self, agent: &tde_core::ItemId) -> tde_tui::card::Read {
         FakeSource {
             filter: self.filter,
+            actions: Vec::new(),
             stagger: Stagger::default(),
         }
         .blocked_on(agent)
@@ -105,6 +111,9 @@ impl NavSource for EmptySource {
 
 pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
     let config = Config::load_from(config_path)?;
+    if let Some(c) = &args.client {
+        tde_adapters::mux::capture_client(c);
+    }
     let lenses = config
         .resolved_lenses()
         .with_context(|| format!("{}: lenses", config_path.display()))?;
@@ -143,7 +152,11 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
         let source: Arc<dyn NavSource> = if args.empty {
             Arc::new(EmptySource { filter, stagger })
         } else {
-            Arc::new(FakeSource { filter, stagger })
+            Arc::new(FakeSource {
+                filter,
+                actions: Vec::new(),
+                stagger,
+            })
         };
         let quota: QuotaRead = Arc::new(move || {
             stagger.wait(1);
@@ -161,7 +174,7 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     // Wake on the daemon's `changed` lines, instead of the timer alone.
-    crate::feed::start();
+    crate::feed::start(config_path);
     let host_read = LocalHost::new(SystemRunner, Profile::Personal)
         .host_id()
         .map_err(|e| format!("{e:#}"));

@@ -36,6 +36,7 @@ pub use crate::card::{Card, CardKind, Choice, Guard, Reach, card, parse_choices}
 use crate::cycle::{Cycle, Dir};
 use crate::entry::{Entries, Entry, HostStatus, PaneInfo, RowKind};
 use crate::keys::{Key, KeyError, KeyTable};
+pub use tde_core::custom_actions::suggest::Suggestion;
 
 /// What the nav's source reads on its worker: one snapshot of everything shown.
 #[derive(Debug, Clone, Default)]
@@ -72,6 +73,9 @@ pub struct NavData {
     /// What spawned each session and agent, placed on the graph
     /// ([`tde_core::spawn::resolve`]), for the `lineage` lens.
     pub spawned_by: BTreeMap<ItemId, tde_core::spawn::SpawnedBy>,
+    /// The actions suggested on events (`on:`), newest first: the footer offers
+    /// the first on `!` ([`NavAction::Suggested`]).
+    pub suggestions: Vec<Suggestion>,
 }
 
 /// A pane's shell, from its hooks ([`tde_store`]'s `ShellCommand`): the shell's
@@ -188,6 +192,11 @@ pub trait NavSource: Send + Sync {
     fn run_action(&self, name: &str, target: &ItemId) -> Result<String, String> {
         let _ = target;
         Err(format!(":run {name}: actions do not run from here"))
+    }
+    /// `!`: open the suggested action on its row, and remember it as acted on so
+    /// no surface offers it again. By default, [`NavSource::run_action`] alone.
+    fn run_suggested(&self, s: &Suggestion) -> Result<String, String> {
+        self.run_action(&s.action, &s.target)
     }
 }
 
@@ -1217,6 +1226,9 @@ pub enum NavAction {
     AttentionNext,
     /// The one before (`[a`).
     AttentionPrev,
+    /// Run the suggested action (`!`): the newest action whose `on` event happened,
+    /// on its row. The cursor and focus stay where they are.
+    Suggested,
     /// The keys.
     Help,
     /// Close the nav.
@@ -1225,7 +1237,7 @@ pub enum NavAction {
 
 impl NavAction {
     /// Every action, in `tde keys` order.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Down,
         Self::Up,
         Self::Top,
@@ -1247,6 +1259,7 @@ impl NavAction {
         Self::KillNow,
         Self::AttentionNext,
         Self::AttentionPrev,
+        Self::Suggested,
         Self::Help,
         Self::Quit,
     ];
@@ -1275,6 +1288,7 @@ impl NavAction {
             Self::KillNow => "nav:close-now",
             Self::AttentionNext => "nav:attention-next",
             Self::AttentionPrev => "nav:attention-prev",
+            Self::Suggested => "nav:suggested",
             Self::Help => "nav:help",
             Self::Quit => "nav:quit",
         }
@@ -1304,6 +1318,7 @@ impl NavAction {
             Self::KillNow => "close it now (asks for tde's own panes)",
             Self::AttentionNext => "next agent that needs you",
             Self::AttentionPrev => "previous agent that needs you",
+            Self::Suggested => "run the suggested action (on:)",
             Self::Help => "these keys",
             Self::Quit => "close the nav",
         }
@@ -1362,6 +1377,7 @@ impl Default for NavKeys {
                 (c('r'), A::Reply),
                 (c('x'), A::Kill),
                 (c('X'), A::KillNow),
+                (c('!'), A::Suggested),
                 (c('?'), A::Help),
                 (c('q'), A::Quit),
                 (Key::Ctrl('c'), A::Quit),
@@ -1532,6 +1548,8 @@ pub enum NavRequest {
         /// The row it runs on.
         target: Target,
     },
+    /// `!`: the suggested action, on its own row ([`NavSource::run_suggested`]).
+    Suggested(Suggestion),
 }
 
 /// A pane or a session to close.
@@ -2779,6 +2797,10 @@ impl Nav {
             NavAction::AttentionPrev => {
                 self.attention(Dir::Prev);
             }
+            NavAction::Suggested => match self.data.suggestions.first() {
+                Some(s) => return NavOutcome::Run(NavRequest::Suggested(s.clone())),
+                None => self.status = Some("nothing suggested".to_owned()),
+            },
             NavAction::Help => self.overlay = Some(Overlay::Help),
             NavAction::Quit => return NavOutcome::Quit,
         }
@@ -2867,6 +2889,11 @@ impl Nav {
     /// Whether `]a` has anywhere to go: something needs you or wants a look.
     pub fn can_cycle(&self) -> bool {
         !self.attention_list().is_empty()
+    }
+
+    /// The suggested action `!` runs: the newest ([`NavData::suggestions`]).
+    pub fn suggestion(&self) -> Option<&Suggestion> {
+        self.data.suggestions.first()
     }
 
     /// How many agents need you now (`? N need you`): waiting on you or in error.
@@ -3506,6 +3533,12 @@ impl Nav {
             (NavRequest::Close(c), Ok(())) => format!("closed {}", what_closes(c)),
             (NavRequest::Run { name, target }, Ok(())) => {
                 format!("opening {name} on {}", target.name)
+            }
+            (NavRequest::Suggested(s), Ok(())) => {
+                // Acted on: gone here at once, not at the next snapshot.
+                let id = s.id();
+                self.data.suggestions.retain(|x| x.id() != id);
+                format!("opening {} on {}", s.action, s.shown)
             }
             (_, Err(e)) => e,
         });

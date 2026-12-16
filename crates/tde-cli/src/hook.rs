@@ -23,7 +23,8 @@ use crate::unix_now;
 
 #[derive(Debug, Args)]
 pub struct HookArgs {
-    /// The agent: claude, opencode, pi, hermes, shell, or rex.
+    /// The agent: claude, opencode, pi, hermes, shell, or rex. `tde` for an
+    /// event an action can be on: `tde hook tde mr.opened`.
     agent: String,
     /// The agent's event name, for example Stop or on_stream_start. `viewed` marks
     /// the agent's result as seen.
@@ -33,6 +34,9 @@ pub struct HookArgs {
 /// `config` is the global `--config` / `TDE_CONFIG`, read only to decide whether a
 /// snapshot is wanted.
 pub fn run(args: &HookArgs, config: Option<&Path>) -> ExitCode {
+    if args.agent == crate::hook_tde::AGENT {
+        return crate::hook_tde::run(&args.event);
+    }
     if let Err(e) = record(args, config) {
         eprintln!("tde hook {} {}: {e:#}", args.agent, args.event);
     }
@@ -40,9 +44,10 @@ pub fn run(args: &HookArgs, config: Option<&Path>) -> ExitCode {
 }
 
 fn record(args: &HookArgs, config: Option<&Path>) -> anyhow::Result<()> {
-    let log = EventLog::new(&tde_store::state_dir()?);
+    let state = tde_store::state_dir()?;
+    let log = EventLog::new(&state);
     if args.agent == "rex" {
-        return rex_stream(&log);
+        return rex_stream(&log, &state);
     }
     // A hook always pipes a payload; at a terminal there is none to wait for.
     let text = if io::stdin().is_terminal() {
@@ -171,11 +176,13 @@ fn snapshot_wanted(env: Option<&OsStr>, config: Option<&Path>) -> bool {
     Config::load_from(&path).is_ok_and(|c| c.worktree.snapshot_dir(&path).is_some())
 }
 
-fn rex_stream(log: &EventLog) -> anyhow::Result<()> {
+/// Write the agents' events from a `rex events --json` pipe, while this pipe is
+/// the one writer ([`rex::OneWriter`]): a daemon that follows Rex writes them from
+/// its own stream, and this pipe takes over whenever the daemon lets go.
+fn rex_stream(log: &EventLog, state: &Path) -> anyhow::Result<()> {
+    let mut writer = rex::OneWriter::new(state);
     for line in io::stdin().lock().lines() {
-        if let Some(e) = rex::parse_line(&line?, unix_now()) {
-            log.append(&e)?;
-        }
+        writer.record(log, &line?, unix_now())?;
     }
     Ok(())
 }

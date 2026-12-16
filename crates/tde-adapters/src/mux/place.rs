@@ -23,6 +23,26 @@ pub struct Float {
     /// The window's width in columns, when known. Below [`NARROW_BELOW`] the layer
     /// fills the window.
     pub cols: Option<u16>,
+    /// Whether it takes focus. Off, for an action opened on its own
+    /// ([`tde_core::custom_actions::Prepared::focus`]): a tmux split with `-d` and
+    /// a tmux window in place of a popup (a popup always takes the client), a Rex
+    /// block with `focus: false`. zellij has no way to open a pane
+    /// unfocused, and refuses one.
+    pub focus: bool,
+}
+
+impl Default for Float {
+    /// Nothing to run yet, taking focus as every surface tde opens does: what a
+    /// literal fills in with `..Float::default()`.
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            command: Vec::new(),
+            cwd: None,
+            cols: None,
+            focus: true,
+        }
+    }
 }
 
 /// A layer's size and position, as percentages of the window.
@@ -78,6 +98,9 @@ pub fn tmux_argv(argv: &[String]) -> Vec<String> {
 /// the client that shows it. `pane` is the pane tde runs in, when known, so the popup
 /// opens over that pane's client.
 pub fn tmux_popup(f: &Float, pane: Option<&str>) -> Vec<String> {
+    if !f.focus {
+        return tmux_window(f, pane);
+    }
     let mut a: Vec<String> = ["display-popup", "-E"].map(str::to_owned).into();
     if let Some(p) = pane {
         a.extend(["-t".to_owned(), p.to_owned()]);
@@ -101,11 +124,29 @@ pub fn tmux_popup(f: &Float, pane: Option<&str>) -> Vec<String> {
 /// in, when known), on its right, focused, closing with its command.
 pub fn tmux_split(f: &Float, pane: Option<&str>) -> Vec<String> {
     let mut a: Vec<String> = ["split-window", "-h"].map(str::to_owned).into();
+    if !f.focus {
+        a.push("-d".to_owned());
+    }
     if let Some(p) = pane {
         a.extend(["-t".to_owned(), p.to_owned()]);
     }
     if let Some(c) = &f.cwd {
         // tmux expands formats in the directory.
+        a.extend(["-c".to_owned(), tmux_literal(c)]);
+    }
+    a.extend(tmux_argv(&f.command));
+    a
+}
+
+/// The arguments of `tmux new-window` for `f` in the background (`-d`): what a
+/// popup that must not take focus opens as, after the window of `pane` (`-a`).
+pub fn tmux_window(f: &Float, pane: Option<&str>) -> Vec<String> {
+    let mut a: Vec<String> = ["new-window", "-d"].map(str::to_owned).into();
+    if let Some(p) = pane {
+        a.extend(["-a".to_owned(), "-t".to_owned(), p.to_owned()]);
+    }
+    a.extend(["-n".to_owned(), f.title.clone()]);
+    if let Some(c) = &f.cwd {
         a.extend(["-c".to_owned(), tmux_literal(c)]);
     }
     a.extend(tmux_argv(&f.command));
@@ -146,7 +187,7 @@ pub fn rex_split(f: &Float, session: &str, anchor: &str) -> String {
         "direction": "horizontal",
         "side": "after",
         "ratio": 0.5,
-        "focus": true,
+        "focus": f.focus,
         "layout": { "block": {
             "flavor": "com.superlogical.terminal.shell",
             "label": f.title,
@@ -191,7 +232,7 @@ pub fn rex_layer(f: &Float, session: &str) -> String {
     json!({
         "session_id": session,
         "bounds": [frac(s.x()), frac(s.y()), frac(s.w), frac(s.h)],
-        "focus": true,
+        "focus": f.focus,
         "layout": { "block": {
             "flavor": "com.superlogical.terminal.shell",
             "label": f.title,
@@ -279,6 +320,7 @@ mod tests {
                 .into(),
             cwd: Some("/path/to/project".to_owned()),
             cols,
+            ..Float::default()
         }
     }
 
@@ -422,5 +464,21 @@ mod tests {
         ]);
         assert_eq!(zellij_window_cols(&panes), Some(80));
         assert_eq!(zellij_window_cols(&json!([])), None);
+    }
+
+    #[test]
+    fn a_layer_or_split_without_focus_leaves_focus_where_it_is() {
+        let f = Float {
+            focus: false,
+            ..float(Some(120))
+        };
+        for json in [rex_layer(&f, "s1"), rex_split(&f, "s1", "b1")] {
+            let v: serde_json::Value = serde_json::from_str(&json).expect("json");
+            assert_eq!(v["focus"], false, "{json}");
+        }
+        let split = tmux_split(&f, Some("%3"));
+        assert_eq!(split[..3], ["split-window", "-h", "-d"]);
+        let window = tmux_popup(&f, Some("%3"));
+        assert_eq!(window[..5], ["new-window", "-d", "-a", "-t", "%3"]);
     }
 }

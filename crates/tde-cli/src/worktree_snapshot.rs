@@ -326,7 +326,11 @@ impl Session<'_> {
 fn is_state(s: &Signal) -> bool {
     !matches!(
         s,
-        Signal::Viewed | Signal::Tool | Signal::Todos { .. } | Signal::Task { .. }
+        Signal::Viewed
+            | Signal::Tool
+            | Signal::Todos { .. }
+            | Signal::Task { .. }
+            | Signal::Notice { .. }
     )
 }
 
@@ -341,7 +345,9 @@ fn state_word(s: &Signal) -> &'static str {
         Signal::Done => "done",
         Signal::Idle => "idle",
         Signal::SessionEnd => "ended",
-        Signal::Viewed | Signal::Todos { .. } | Signal::Task { .. } => "seen",
+        Signal::Viewed | Signal::Todos { .. } | Signal::Task { .. } | Signal::Notice { .. } => {
+            "seen"
+        }
     }
 }
 

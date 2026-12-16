@@ -19,9 +19,10 @@ use tde_adapters::action_facts::{LiveFacts, SampleFacts, ssh_config_path};
 use tde_adapters::mux::{self, Env};
 use tde_adapters::{Adapter as _, Fake, SystemRunner};
 use tde_core::custom_actions::binds::{Scope, Surface};
+use tde_core::custom_actions::suggest::Suggestion;
 use tde_core::custom_actions::{Context, Facts, Prepared, Var, Via, find};
 use tde_core::{
-    Attach, Config, Detail, EntityKind, Graph, Item, ItemId, MuxActions, Profile, Switched,
+    Attach, Config, Detail, EntityKind, Graph, HostId, Item, ItemId, MuxActions, Profile, Switched,
 };
 use tde_tui::custom::{context_of, pane_context};
 use tde_tui::{Entries, RecordingMux};
@@ -32,8 +33,29 @@ use crate::{nav, unix_now};
 pub struct RunArgs {
     /// The action: its `name` in `actions:`. Without one, lists every action and
     /// whether it applies to the target.
-    #[arg(value_name = "NAME")]
+    #[arg(value_name = "NAME", conflicts_with = "suggested")]
     name: Option<String>,
+    /// Run the suggested action instead: the newest whose `on` event happened, on
+    /// the row it happened on. The newest when this runs: what the status bar showed
+    /// beside `!` a moment ago, unless a newer event came in since.
+    #[arg(long, conflicts_with = "target")]
+    suggested: bool,
+    /// With `--suggested`: drop the suggestion without running it.
+    #[arg(
+        long,
+        requires = "suggested",
+        conflicts_with_all = ["print", "here", "beside", "no_focus"]
+    )]
+    dismiss: bool,
+    /// Open it without taking focus: a split or window in the background. What an
+    /// `auto: true` action opens with.
+    #[arg(long)]
+    no_focus: bool,
+    /// The pane it opens beside, when not the pane you are in: a tmux pane id
+    /// (`%3`) or a pane's id from `tde nav`. What `prefix a !` passes with
+    /// `--suggested`, whose target is the suggestion's own row.
+    #[arg(long, value_name = "PANE")]
+    beside: Option<String>,
     /// What it runs on: `@pane`, the pane you are in (the default); a session or
     /// agent, by name (`api` or `@api`); or a tmux pane id (`%3`). Outside a
     /// multiplexer, `@pane` is this directory.
@@ -95,19 +117,35 @@ struct Aim {
 pub fn run(config_path: &Path, args: &RunArgs) -> Result<ExitCode> {
     let config = Config::load_from(config_path)?;
     let set = sets(&args.set)?;
-    let target = args.target.as_deref().unwrap_or("@pane");
+    let mut acting_on = None;
+    let (target, name) = if args.suggested {
+        let Some(s) = suggested(&config, args)? else {
+            return Ok(ExitCode::FAILURE);
+        };
+        if args.dismiss {
+            crate::emit(&format!("dismissed {} on {}\n", s.action, s.shown))?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        let picked = (s.target.as_str().to_owned(), Some(s.action.clone()));
+        acting_on = Some(s);
+        picked
+    } else {
+        let target = args.target.as_deref().unwrap_or("@pane").to_owned();
+        (target, args.name.clone())
+    };
+    let target = target.as_str();
     let mut aim = if args.fake {
         sample(target)?
     } else {
-        local(&config, target)?
+        local(&config, target, args.beside.as_deref())?
     };
-    let change = match &args.name {
+    let change = match &name {
         Some(n) => find(&config.actions, n).is_ok_and(|a| a.needs_change()),
         None => config.actions.iter().any(|a| a.needs_change()),
     };
     aim.cx.values.extend(set);
     aim.cx.probe(aim.facts.as_ref(), change);
-    let Some(name) = &args.name else {
+    let Some(name) = &name else {
         return list(&config, &aim);
     };
     let def = match find(&config.actions, name) {
@@ -117,13 +155,14 @@ pub fn run(config_path: &Path, args: &RunArgs) -> Result<ExitCode> {
             return Ok(ExitCode::FAILURE);
         }
     };
-    let prepared = match def.prepare(&aim.cx) {
+    let mut prepared = match def.prepare(&aim.cx) {
         Ok(p) => p,
         Err(why) => {
             eprintln!("tde run {name}: not for {}: {why}", aim.shown);
             return Ok(ExitCode::FAILURE);
         }
     };
+    prepared.focus = !args.no_focus;
     if args.print {
         if let Some(note) = on_rex(&prepared) {
             eprintln!("{note}");
@@ -134,7 +173,32 @@ pub fn run(config_path: &Path, args: &RunArgs) -> Result<ExitCode> {
     if args.here && !aim.fake {
         aim.opener = Opener::Here;
     }
-    open(&prepared, aim)
+    // A suggestion is acted on once it opened, or just before this process hands
+    // the terminal over to it, which never returns: one that failed is offered again.
+    let acting_on = acting_on.filter(|_| !aim.fake);
+    open(&prepared, aim, &mut || {
+        if let Some(s) = &acting_on {
+            crate::suggest::mark_seen(s);
+        }
+    })
+}
+
+/// `--suggested`: the newest suggestion, or `None` with the reason said. With
+/// `--dismiss` it is remembered as seen at once; otherwise once it opens.
+fn suggested(config: &Config, args: &RunArgs) -> Result<Option<Suggestion>> {
+    let newest = if args.fake {
+        crate::suggest::sample(&config.actions).into_iter().next()
+    } else {
+        crate::suggest::newest(config)?
+    };
+    let Some(s) = newest else {
+        eprintln!("tde run --suggested: nothing is suggested now");
+        return Ok(None);
+    };
+    if args.dismiss && !args.fake {
+        crate::suggest::mark_seen(&s);
+    }
+    Ok(Some(s))
 }
 
 /// Every action, and whether it applies to the target or why not.
@@ -178,19 +242,20 @@ fn on_rex(p: &Prepared) -> Option<String> {
     ))
 }
 
-fn open(p: &Prepared, aim: Aim) -> Result<ExitCode> {
+/// Open `p`. `opened` is called once it is open, and on the paths that run it in
+/// this terminal (`--here`, a tmux popup's), which never return, just before.
+fn open(p: &Prepared, aim: Aim, opened: &mut dyn FnMut()) -> Result<ExitCode> {
     // A row on another Rex server opens there, whatever opens actions here: never
     // in this terminal.
     if !aim.fake
-        && let Some(opened) = tde_adapters::mux::rex::open_action(&SystemRunner, p)
+        && let Some(done) = tde_adapters::mux::rex::open_action(&SystemRunner, p)
     {
-        opened.map_err(|e| anyhow::anyhow!("tde run {}: {e}", p.name))?;
+        done.map_err(|e| anyhow::anyhow!("tde run {}: {e}", p.name))?;
+        opened();
         return Ok(ExitCode::SUCCESS);
     }
-    match aim.opener {
-        Opener::Here => {
-            crate::attach::finish(Switched::Attach(Attach::in_dir(&p.argv, p.cwd.as_deref())))
-        }
+    let switched = match aim.opener {
+        Opener::Here => Switched::Attach(Attach::in_dir(&p.argv, p.cwd.as_deref())),
         Opener::Mux(mut m) => {
             let switched = m
                 .open(p)
@@ -199,9 +264,21 @@ fn open(p: &Prepared, aim: Aim) -> Result<ExitCode> {
                 crate::emit(&format!("{} (sample data: nothing opened)\n", recorded(p)))?;
                 return Ok(ExitCode::SUCCESS);
             }
-            crate::attach::finish(switched)
+            switched
         }
-    }
+    };
+    hand_over(switched, opened, crate::attach::finish)
+}
+
+/// Call `opened`, then `finish` with `switched`: before, since `finish` may exec
+/// the action in this process and never return.
+fn hand_over(
+    switched: Switched,
+    opened: &mut dyn FnMut(),
+    finish: impl FnOnce(Switched) -> Result<ExitCode>,
+) -> Result<ExitCode> {
+    opened();
+    finish(switched)
 }
 
 /// What the recording multiplexer was asked, as its call reads.
@@ -228,8 +305,9 @@ fn sample(target: &str) -> Result<Aim> {
     })
 }
 
-/// This machine's target, read as `tde cmd` reads it.
-fn local(config: &Config, target: &str) -> Result<Aim> {
+/// This machine's target, read as `tde cmd` reads it. `beside` (`--beside`) is the
+/// pane it opens beside when that is not the pane tde runs in.
+fn local(config: &Config, target: &str, beside: Option<&str>) -> Result<Aim> {
     let mut env = Env::from_process();
     if target.starts_with('%') {
         // The pane a tmux binding names: the one it acts on, and splits beside.
@@ -242,6 +320,9 @@ fn local(config: &Config, target: &str) -> Result<Aim> {
         mux: kind,
         host,
     } = crate::read_local(config, env.clone(), true, &mut |w| warnings.push(w))?;
+    if let Some(pane) = beside {
+        place_beside(&mut env, &host, pane);
+    }
     match nav::statuses() {
         Ok(s) => nav::add_agents(&mut items, &host, &s, unix_now(), nav::timeouts(config)),
         Err(e) => warnings.push(format!("{e:#}")),
@@ -272,6 +353,33 @@ fn local(config: &Config, target: &str) -> Result<Aim> {
     })
 }
 
+/// Point `env` at `pane`, so a split or layer opens beside it: a tmux pane id
+/// (`%3`), or a pane's item id on this host `host` (`pane:<host>:tmux/%3`,
+/// `pane:<host>:rex/<session>/<block>`). A pane of another host, a Rex block of a
+/// session tde is not in, or any other form, leaves `env` as it is: the action
+/// opens beside tde's own pane.
+fn place_beside(env: &mut Env, host: &HostId, pane: &str) {
+    if pane.starts_with('%') {
+        env.tmux_pane = Some(pane.to_owned());
+        return;
+    }
+    let local = format!("pane:{host}:");
+    let Some(key) = pane.strip_prefix(&local) else {
+        return;
+    };
+    if let Some(p) = key.strip_prefix("tmux/") {
+        env.tmux_pane = Some(p.to_owned());
+    } else if let Some((session, block)) = key.strip_prefix("rex/").and_then(|k| k.split_once('/'))
+    {
+        // Only a block of the Rex session tde is in: another session's is not
+        // where this one draws, and outside Rex there is none to draw in.
+        if env.rex_session.as_deref() == Some(session) {
+            env.rex_session = Some(session.to_owned());
+            env.rex_block = Some(block.to_owned());
+        }
+    }
+}
+
 /// [`resolve`] on this machine, where `own` is the pane tde runs in. With no pane
 /// (no multiplexer, or not in one of its panes), `@pane` and a pane id are this
 /// directory, `cwd`. Any other failure is an error: a pane that is there but cannot
@@ -300,7 +408,7 @@ fn resolve_or_here(
 /// The context of `target` among `items`: `@pane` or a pane id (`%3`) through
 /// `pane`, which names the pane's item; anything else a session or agent row by
 /// name.
-fn resolve(
+pub(crate) fn resolve(
     items: &[Item],
     local: &tde_core::HostId,
     target: &str,
@@ -407,7 +515,26 @@ pub(crate) fn launch(
     target: &str,
     fake: bool,
 ) -> Result<String, String> {
+    launch_with(config_path, name, target, fake, true, None)
+}
+
+/// [`launch`], taking focus or not (`--no-focus`), beside the pane `beside`
+/// (`--beside`) when given.
+pub(crate) fn launch_with(
+    config_path: &Path,
+    name: &str,
+    target: &str,
+    fake: bool,
+    focus: bool,
+    beside: Option<&str>,
+) -> Result<String, String> {
     let mut args = vec!["run", name, "--target", target];
+    if !focus {
+        args.push("--no-focus");
+    }
+    if let Some(pane) = beside {
+        args.extend(["--beside", pane]);
+    }
     if fake {
         args.push("--fake");
     }
@@ -446,6 +573,16 @@ pub(crate) fn launch(
     cmd.spawn()
         .map(|_| format!("opening {name}"))
         .map_err(|e| format!("tde run {name}: {e}"))
+}
+
+/// Write `problem` with `name` on `target` to the actions log in `state`: where a
+/// surface that opened an action on its own says what went wrong, since it has no
+/// line of its own to say it on.
+pub(crate) fn log_problem(state: &Path, name: &str, target: &str, problem: &str) {
+    use std::io::Write as _;
+    if let Some((mut file, _)) = action_log(state, name, target) {
+        let _ = writeln!(file, "{problem}");
+    }
 }
 
 /// The name of the actions log, in tde's state directory.
@@ -495,6 +632,60 @@ mod tests {
             ["a", "c", "b"],
             "b left the portal's menu"
         );
+    }
+
+    #[test]
+    fn an_action_opens_beside_the_pane_it_is_told_on_this_host_only() {
+        let host = HostId::new("host-a");
+        let beside = |session: Option<&str>, pane: &str| {
+            let mut env = Env {
+                tmux_pane: Some("%1".into()),
+                rex_session: session.map(str::to_owned),
+                ..Env::default()
+            };
+            place_beside(&mut env, &host, pane);
+            (env.tmux_pane, env.rex_session, env.rex_block)
+        };
+        assert_eq!(beside(None, "%7").0.as_deref(), Some("%7"));
+        assert_eq!(beside(None, "pane:host-a:tmux/%3").0.as_deref(), Some("%3"));
+        let (_, session, block) = beside(Some("s1"), "pane:host-a:rex/s1/b2");
+        assert_eq!(
+            (session.as_deref(), block.as_deref()),
+            (Some("s1"), Some("b2"))
+        );
+        assert_eq!(
+            beside(None, "pane:host-b:tmux/%3").0.as_deref(),
+            Some("%1"),
+            "another host's pane: unchanged"
+        );
+        let (_, session, block) = beside(None, "pane:host-a:rex/s1/b2");
+        assert_eq!((session, block), (None, None), "tde in no Rex session");
+        let (_, session, block) = beside(Some("s9"), "pane:host-a:rex/s1/b2");
+        assert_eq!(
+            (session.as_deref(), block),
+            (Some("s9"), None),
+            "another session"
+        );
+        assert_eq!(
+            beside(None, "pane:host-a:zellij/4").0.as_deref(),
+            Some("%1")
+        );
+    }
+
+    #[test]
+    fn a_suggestion_is_marked_before_this_process_hands_over_to_it() {
+        let marked = std::cell::Cell::new(false);
+        let code = hand_over(
+            Switched::Attach(Attach::in_dir(&["tuicr".to_owned()], None)),
+            &mut || marked.set(true),
+            |_| {
+                // `finish` execs here and never returns: the mark must be in.
+                assert!(marked.get(), "marked before the exec");
+                Ok(ExitCode::SUCCESS)
+            },
+        )
+        .expect("handed over");
+        assert_eq!(code, ExitCode::SUCCESS);
     }
 
     #[test]

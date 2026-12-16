@@ -1880,6 +1880,7 @@ impl NavDriver {
             crate::nav::NavRequest::Jump(t)
             | crate::nav::NavRequest::Go(t)
             | crate::nav::NavRequest::Run { target: t, .. } => t.name.clone(),
+            crate::nav::NavRequest::Suggested(sug) => sug.shown.clone(),
             crate::nav::NavRequest::Peek | crate::nav::NavRequest::Close(_) => String::new(),
         };
         let result = match verdict.refusal(&who) {
@@ -1922,6 +1923,7 @@ impl NavDriver {
             }
             NavRequest::Peek => self.toggle_peek(),
             NavRequest::Run { name, target } => self.source.run_action(name, &target.id).map(drop),
+            NavRequest::Suggested(sug) => self.source.run_suggested(sug).map(drop),
             NavRequest::Close(list) => {
                 // Each one in turn; one that fails does not stop the rest.
                 let mut failed = Vec::new();

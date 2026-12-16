@@ -2,17 +2,17 @@
 //!
 //! ```text
 //! ╭─ tde · configure ─────────╮╭─ 4 · agent hooks ──────────────╮╭─ PREVIEW ───────────────╮
-//! │ SECTIONS · 4 of 9         ││ AGENT HOOKS · status for ...   ││ WILL WRITE · shown again │
+//! │ SECTIONS · 4 of 10        ││ AGENT HOOKS · status for ...   ││ WILL WRITE · shown again │
 //! │                           ││                                ││                          │
 //! │ ✓ multiplexer        tmux ││ TDE reads agent state from ... ││ ~/.config/tde/config.yaml│
 //! │▌◔ agent hooks         now ││▌[x] claude    ~/.claude/...    ││ + layout: ...            │
 //! │ ○ keys           prefix a ││ space toggle  ⏎ next  b back   ││ at the end:              │
-//! │                           ││  NOR  step 4 of 9              ││  w write  p print  n skip│
+//! │                           ││  NOR  step 4 of 10             ││  w write  p print  n skip│
 //! ╰───────────────────────────╯╰────────────────────────────────╯╰──────────────────────────╯
 //! ```
 //!
 //! At 120 columns and wider the three panes sit side by side. Narrower, the section
-//! list goes: a one-line strip of its marks (`3/9 layout ✓✓◔○○○○○○`) heads the
+//! list goes: a one-line strip of its marks (`3/10 layout ✓✓◔○○○○○○○`) heads the
 //! questions instead, and under 80 columns the preview moves under them. Every color is a theme
 //! token; the theme section adds a swatch drawn with the theme its answers make.
 
@@ -914,6 +914,7 @@ fn help(look: &Look, area: Rect, buf: &mut Buffer) {
         ("⏎", "next section"),
         ("b", "back a section; answers are kept"),
         ("1-9", "go to that section"),
+        ("0", "review and write"),
         ("Tab", "the section list"),
         ("C-d C-u", "scroll the preview"),
         ("w p n", "at the end: write, print the YAML, skip"),

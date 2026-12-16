@@ -108,6 +108,14 @@ pub enum Signal {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         deleted: bool,
     },
+    /// Something happened in the pane that an action may be suggested on
+    /// (`tde hook tde mr.opened`): `mr.opened`, `pipeline.failed` or
+    /// `plan.changed`. Not a state of any agent: the state machine skips it, and a
+    /// build without it skips the line.
+    Notice {
+        /// The event's name, as `on:` writes it.
+        event: String,
+    },
 }
 
 /// How far an agent's todo is.

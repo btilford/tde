@@ -37,8 +37,12 @@ use std::process::ExitCode;
 use anyhow::{Context as _, Result};
 use clap::{Args, ValueEnum};
 use serde_json::{Map, Value};
-use tde_adapters::runner::on_path;
+use tde_adapters::mux::{self, KeyTable};
+use tde_adapters::runner::{BoundedRunner, Runner as _, find_on_path, on_path};
 use tde_core::config_example::SCHEMA_URL;
+use tde_core::custom_actions::binds::{bindings, menu_reads};
+use tde_core::custom_actions::presets::{self, Preset};
+use tde_core::custom_actions::{ActionDef, ActionKey, Open, rex_name};
 use tde_core::theme::ANSI_NAMES;
 use tde_core::{Config, Theme};
 use tde_tui::configure::{self as form, Answer, Answers, Form, Kind, Opt, Outcome, Question};
@@ -68,12 +72,15 @@ pub enum Section {
     Theme,
     /// Your groups (`groups:`), matched by directory.
     Groups,
+    /// Presets for `actions:`, for the tools on the PATH, with the keys tmux binds
+    /// them to.
+    Actions,
     /// Filling idle capacity. Nothing to set yet.
     Dispatch,
 }
 
 impl Section {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Multiplexer,
         Self::Hosts,
         Self::Layout,
@@ -81,6 +88,7 @@ impl Section {
         Self::Keys,
         Self::Theme,
         Self::Groups,
+        Self::Actions,
         Self::Dispatch,
     ];
 
@@ -93,6 +101,7 @@ impl Section {
             Self::Keys => "keys",
             Self::Theme => "theme",
             Self::Groups => "groups",
+            Self::Actions => "actions",
             Self::Dispatch => "dispatch",
         }
     }
@@ -200,6 +209,79 @@ struct Ctx<'a> {
     home: Option<&'a Path>,
     /// Which programs are on the PATH.
     found: fn(&str) -> bool,
+    /// The presets for `actions:` whose tools are on the PATH.
+    presets: Vec<&'static Preset>,
+    /// tmux's prefix table, where configure runs in tmux.
+    binds: TmuxBinds,
+}
+
+/// One bind of tmux's prefix table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PrefixBind {
+    /// The key after the prefix (tmux lists `C-b P`).
+    key: String,
+    /// The tmux command it runs.
+    command: String,
+}
+
+/// tmux's prefix table, as the actions section reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TmuxBinds {
+    /// Not run in tmux: no keys to import.
+    Outside,
+    /// The binds, no mouse.
+    Read(Vec<PrefixBind>),
+    /// tmux did not list them: why.
+    Failed(String),
+}
+
+impl TmuxBinds {
+    fn list(&self) -> &[PrefixBind] {
+        match self {
+            Self::Read(b) => b,
+            Self::Outside | Self::Failed(_) => &[],
+        }
+    }
+}
+
+/// The presets whose tools are on this process's PATH. A probe (`gh extension
+/// list`) runs only when its program is there, and gets a few seconds.
+fn presets_here() -> Vec<&'static Preset> {
+    let path = std::env::var_os("PATH");
+    let runner = BoundedRunner::within(std::time::Duration::from_secs(5));
+    presets::available(
+        |p| find_on_path(p, path.as_deref()).is_some(),
+        |argv| {
+            let (program, args) = argv.split_first()?;
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            runner.stdout(program, &args).ok()
+        },
+    )
+}
+
+/// The prefix table of the tmux this runs in.
+fn binds_here() -> TmuxBinds {
+    match crate::env_mux() {
+        Ok(Some(m)) if m.kind() == tde_core::MuxKind::Tmux => prefix_binds(m.as_ref()),
+        Ok(_) => TmuxBinds::Outside,
+        Err(e) => TmuxBinds::Failed(e.to_string()),
+    }
+}
+
+/// A multiplexer's prefix-table binds, no mouse.
+fn prefix_binds(m: &dyn mux::Mux) -> TmuxBinds {
+    match m.bindings() {
+        Ok(all) => TmuxBinds::Read(
+            all.into_iter()
+                .filter(|b| b.table == KeyTable::Prefix && !b.is_mouse())
+                .map(|b| PrefixBind {
+                    key: tde_tui::keymenu::after_prefix(&b.keys, false),
+                    command: b.command,
+                })
+                .collect(),
+        ),
+        Err(e) => TmuxBinds::Failed(format!("{} key bindings not read: {e}", m.kind())),
+    }
 }
 
 /// Whether the terminal is big enough for the full-screen form.
@@ -239,12 +321,24 @@ fn configure(path: &Path, opts: Options<'_>) -> Result<ExitCode> {
         }
     };
     let full_screen = terminal && !opts.plain && !opts.yes && fits();
+    // Only the actions section looks for the tools and reads tmux's keys.
+    let asks_actions = opts.section.is_none_or(|s| s == Section::Actions);
     let ctx = Ctx {
         first_run: old.as_deref().is_none_or(|t| t == Config::example()),
         asked: terminal,
         full_screen,
         home: opts.home,
         found: on_path,
+        presets: if asks_actions {
+            presets_here()
+        } else {
+            Vec::new()
+        },
+        binds: if asks_actions {
+            binds_here()
+        } else {
+            TmuxBinds::Outside
+        },
     };
     let questions = form_of(opts.section, &draft, &ctx);
 
@@ -435,6 +529,20 @@ fn sample(args: &ConfigureArgs, config_path: &Path) -> Result<ExitCode> {
         full_screen: true,
         home: None,
         found: |p| matches!(p, "tmux" | "claude" | "opencode" | "hermes"),
+        presets: presets::available(
+            |p| matches!(p, "tuicr" | "lazygit" | "gh"),
+            |_| Some("gh dash\tdlvhdr/gh-dash\tv4.0.0\n".to_owned()),
+        ),
+        binds: TmuxBinds::Read(vec![
+            PrefixBind {
+                key: "P".to_owned(),
+                command: "display-popup -E -w 90% -h 90% tuicr".to_owned(),
+            },
+            PrefixBind {
+                key: "G".to_owned(),
+                command: "display-popup -E -w 90% -h 90% \"gh dash\"".to_owned(),
+            },
+        ]),
     };
     let questions = form_of(args.section, &draft, &ctx);
     let live = Live {
@@ -631,11 +739,15 @@ enum Q {
     Theme(&'static str),
     /// New entries for `groups`.
     Groups,
+    /// The presets to add under `actions:`.
+    Actions,
+    /// Whether an added preset takes the key tmux binds its tool to.
+    ActionKeys,
 }
 
 impl Q {
     /// Every question but the theme tokens.
-    const FIXED: [Self; 11] = [
+    const FIXED: [Self; 13] = [
         Self::DefaultMux,
         Self::NavStart,
         Self::LayoutContext,
@@ -647,6 +759,8 @@ impl Q {
         Self::KeysSub,
         Self::Icons,
         Self::Groups,
+        Self::Actions,
+        Self::ActionKeys,
     ];
 
     /// Its id in the form.
@@ -664,6 +778,8 @@ impl Q {
             Self::Icons => "icons".to_owned(),
             Self::Theme(token) => format!("theme.{token}"),
             Self::Groups => "groups".to_owned(),
+            Self::Actions => "actions".to_owned(),
+            Self::ActionKeys => "actions.keys".to_owned(),
         }
     }
 
@@ -689,7 +805,12 @@ impl Q {
             Self::KeysPrefix => vec!["keys", "prefix"],
             Self::Icons => icons_segs(draft).to_vec(),
             Self::Theme(token) => std::iter::once("theme").chain(token.split('.')).collect(),
-            Self::LayoutContext | Self::Hooks | Self::KeysSub | Self::Groups => return None,
+            Self::LayoutContext
+            | Self::Hooks
+            | Self::KeysSub
+            | Self::Groups
+            | Self::Actions
+            | Self::ActionKeys => return None,
         })
     }
 }
@@ -703,6 +824,139 @@ fn group_exists(draft: &Draft, name: &str) -> bool {
             g.iter()
                 .any(|g| g.get("name").and_then(Value::as_str) == Some(name))
         })
+}
+
+/// The presets on the PATH that `actions:` has no action of: none of the same name
+/// (also with `-` read as `_`, as Rex names them), and none whose `run` runs the same
+/// tool ([`Preset::runs_tool`]).
+fn offered(draft: &Draft, ctx: &Ctx<'_>) -> Vec<&'static Preset> {
+    let have: Vec<(String, String)> = draft
+        .get(&["actions"])
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|a| {
+                    let field = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+                    (rex_name(&field("name")), field("run"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ctx.presets
+        .iter()
+        .copied()
+        .filter(|p| {
+            !have
+                .iter()
+                .any(|(name, run)| *name == rex_name(p.name()) || p.runs_tool(run))
+        })
+        .collect()
+}
+
+/// The tmux bind that opens `p`'s tool: the first in the prefix table.
+fn tmux_bind<'b>(p: &Preset, binds: &'b [PrefixBind]) -> Option<&'b PrefixBind> {
+    binds.iter().find(|b| p.opened_by_bind(&b.command))
+}
+
+/// How `key`, one of your actions' keys, is pressed: `prefix a x P`, with tde's
+/// sub-prefix as the export binds it: the first of `keys.nav_toggle`'s two keys,
+/// read by [`sub_prefix`]. A draft without `keys.nav_toggle` has the default's.
+/// A one-key nav toggle has no sub-prefix, and the export binds no action keys.
+fn chord(draft: &Draft, key: &str) -> String {
+    let nav: Vec<String> = draft
+        .get(&["keys", "nav_toggle"])
+        .and_then(Value::as_array)
+        .map_or_else(
+            || tde_core::keys::KeysConfig::default().nav_toggle,
+            |a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            },
+        );
+    match sub_prefix(std::slice::from_ref(&nav)) {
+        Some(sub) => format!("prefix {sub} x {key}"),
+        None => format!("x {key}, not bound: keys.nav_toggle has no sub-prefix"),
+    }
+}
+
+/// Why `def` cannot join `have`'s actions: a key another action, or `keys:`, holds,
+/// or a name too close to one there. `None` when it can.
+fn clash(have: &Config, def: &ActionDef) -> Option<String> {
+    let mut all = have.actions.clone();
+    all.push(def.clone());
+    tde_core::custom_actions::validate(&all)
+        .err()
+        .or_else(|| bindings(&have.keys, &all).err())
+        .map(|(_, why)| why)
+}
+
+/// Why `key` cannot be a preset's: the portal's actions menu reads it, or it clashes
+/// ([`clash`]). `None` when it is free.
+fn key_taken(have: &Config, def: &ActionDef, key: &ActionKey) -> Option<String> {
+    if menu_reads(key.key()) {
+        return Some(format!(
+            "{} is a letter the portal's actions menu reads itself",
+            key.as_str()
+        ));
+    }
+    let mut keyed = def.clone();
+    keyed.key = Some(key.clone());
+    clash(have, &keyed)
+}
+
+/// `p`'s action as it would join the draft's: with tmux's key for it when `bind` is
+/// given and the key is free, else its own key when that is free, else none. Each
+/// key not taken is said.
+fn preset_action(
+    draft: &Draft,
+    p: &Preset,
+    bind: Option<&PrefixBind>,
+) -> Result<(ActionDef, Vec<String>), String> {
+    let have: Config = serde_json::from_value(draft.json.clone()).map_err(|e| e.to_string())?;
+    let mut def = p.action.clone();
+    let own = def.key.take();
+    let mut said = Vec::new();
+    if let Some(b) = bind {
+        let why = match ActionKey::parse(&b.key) {
+            Ok(key) => match key_taken(&have, &def, &key) {
+                None => {
+                    def.key = Some(key);
+                    return Ok((def, said));
+                }
+                Some(why) => why,
+            },
+            Err(e) => e,
+        };
+        said.push(format!(
+            "{}: tmux's prefix {} not taken: {why}",
+            p.name(),
+            b.key
+        ));
+    }
+    if let Some(k) = own {
+        match key_taken(&have, &def, &k) {
+            None => def.key = Some(k),
+            Some(why) => said.push(format!(
+                "{}: {} not taken: {why}; added with no key",
+                p.name(),
+                chord(draft, k.as_str())
+            )),
+        }
+    }
+    Ok((def, said))
+}
+
+/// An action as configure appends it: `open` left out when it is the default.
+fn action_item(def: &ActionDef) -> Result<Value, String> {
+    let mut v = serde_json::to_value(def).map_err(|e| e.to_string())?;
+    if def.open == Open::default()
+        && let Value::Object(m) = &mut v
+    {
+        m.remove("open");
+    }
+    Ok(v)
 }
 
 /// A choice of these values, defaulting to the current one (or to nothing, when it
@@ -1046,6 +1300,90 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
                 .help("A name, then its directories (for example ~/work)"),
             );
         }
+        Section::Actions => {
+            out.title = "ACTIONS · your tools on the row you picked".to_owned();
+            match &ctx.binds {
+                TmuxBinds::Outside => out.intro.push(
+                    "Not in tmux: tmux's keys are not read, so none is imported. Run it \
+                     inside tmux for that."
+                        .to_owned(),
+                ),
+                TmuxBinds::Failed(e) => out.intro.push(format!("tmux's keys not read: {e}.")),
+                TmuxBinds::Read(_) => {}
+            }
+            let offered = offered(draft, ctx);
+            if offered.is_empty() {
+                let all: Vec<String> = presets::all()
+                    .iter()
+                    .map(|p| p.requires.join(" + "))
+                    .collect();
+                out.intro.push(format!(
+                    "Presets for {}: none of them is on PATH, or `actions:` has it already. \
+                     Nothing to add.",
+                    all.join(", ")
+                ));
+            } else {
+                out.intro.push(format!(
+                    "Presets for the tools found on PATH. Each one you check is added under \
+                     `actions:`, to edit there; `tde run <name>` or its key (`{}`) runs it.",
+                    chord(draft, "<key>")
+                ));
+                let items = offered
+                    .iter()
+                    .map(|p| {
+                        let mut note = p.action.run.as_str().to_owned();
+                        if let Some(k) = &p.action.key {
+                            note = format!("{note}, {}", chord(draft, k.as_str()));
+                        }
+                        if let Some(n) = &p.note {
+                            note = format!("{note}; {n}");
+                        }
+                        Opt::new(p.name(), note)
+                    })
+                    .collect();
+                out.questions.push(
+                    Question::new(
+                        Q::Actions.id(),
+                        "Add these actions:",
+                        Kind::Checks { items },
+                        Answer::Checks(Vec::new()),
+                    )
+                    .short("")
+                    .help("Presets to add; none by default"),
+                );
+                let bound: Vec<String> = offered
+                    .iter()
+                    .filter_map(|p| {
+                        tmux_bind(p, ctx.binds.list())
+                            .map(|b| format!("prefix {} {} ({})", b.key, p.name(), b.command))
+                    })
+                    .collect();
+                if !bound.is_empty() {
+                    out.intro
+                        .push(format!("tmux binds some of them: {}.", bound.join("; ")));
+                    out.questions.push(
+                        Question::new(
+                            Q::ActionKeys.id(),
+                            "tmux keys",
+                            Kind::YesNo,
+                            Answer::Yes(true),
+                        )
+                        .short("tmux keys")
+                        .quiet_at(Answer::Yes(true))
+                        .help(format!(
+                            "Give each one added tmux's key for it (prefix P becomes {})",
+                            chord(draft, "P")
+                        )),
+                    );
+                }
+                out.outro.push(
+                    "A key another action or `keys.global` holds, or one the actions menu \
+                     reads, is not taken: the action keeps its own key, or none, and \
+                     configure says which."
+                        .to_owned(),
+                );
+            }
+        }
         Section::Dispatch => {
             out.title = "DISPATCH · filling idle capacity".to_owned();
             out.intro.push(
@@ -1205,6 +1543,52 @@ fn apply(draft: &mut Draft, s: &form::Section, answers: &Answers, ctx: &Ctx<'_>)
                     }
                 }
             }
+            (Q::Actions, Answer::Checks(names)) => {
+                // Without a terminal nobody chose: none added, whatever was given.
+                if !ctx.asked {
+                    continue;
+                }
+                let tmux_keys =
+                    !matches!(answers.get(&Q::ActionKeys.id()), Some(Answer::Yes(false)));
+                for p in offered(draft, ctx)
+                    .into_iter()
+                    .filter(|p| names.iter().any(|n| n == p.name()))
+                {
+                    let bind = if tmux_keys {
+                        tmux_bind(p, ctx.binds.list())
+                    } else {
+                        None
+                    };
+                    // Against the draft as the presets before this one left it, so a
+                    // key one of them just took counts.
+                    let added = preset_action(draft, p, bind).and_then(|(def, said)| {
+                        let item = action_item(&def)?;
+                        draft
+                            .append(&["actions"], &[item])
+                            .map_err(|m| m.to_string())?;
+                        Ok((def, said))
+                    });
+                    match added {
+                        Ok((def, said)) => {
+                            let key = def
+                                .key
+                                .as_ref()
+                                .map(|k| format!(" ({})", chord(draft, k.as_str())))
+                                .unwrap_or_default();
+                            out.notes.push(Note {
+                                text: format!("actions: added {}{key}", p.name()),
+                                refused: false,
+                            });
+                            // Said as a refusal, so the full-screen form shows it too.
+                            for s in said {
+                                out.refuse(s);
+                            }
+                        }
+                        Err(m) => out.refuse(format!("actions: {} not added: {m}", p.name())),
+                    }
+                }
+            }
+            (Q::ActionKeys, Answer::Yes(_)) => {}
             // A color back at `default`: the token's line goes.
             (Q::Theme(_), Answer::Color(None)) => {
                 if let Some(segs) = which.key(draft) {
@@ -1268,6 +1652,12 @@ fn plain_section(
     }
     let mut answers = Answers::new();
     for q in s.questions.iter().filter(|q| !q.full_screen_only) {
+        // tmux's keys only matter for a preset checked.
+        if q.id == Q::ActionKeys.id()
+            && !matches!(answers.get(&Q::Actions.id()), Some(Answer::Checks(on)) if !on.is_empty())
+        {
+            continue;
+        }
         let prompt = if q.help.is_empty() { &q.label } else { &q.help };
         let a = match (&q.kind, &q.default) {
             (Kind::Choice { options }, d) => {
@@ -1292,19 +1682,14 @@ fn plain_section(
                 Answer::Text(ask.text(prompt, default)?)
             }
             (Kind::Checks { items }, _) => {
+                let (what, nobody) = checks_wording(&q.id, items);
                 if ask.input.is_none() {
-                    println!(
-                        "No terminal: none installed. Run `tde setup <agent>` for the agents you \
-                         use."
-                    );
+                    println!("{nobody}");
                     continue;
                 }
                 let mut on = Vec::new();
                 for i in items {
-                    if ask.yes_no(
-                        &format!("{} ({}): install its hooks?", i.value, i.note),
-                        false,
-                    )? {
+                    if ask.yes_no(&format!("{} ({}): {what}", i.value, i.note), false)? {
                         on.push(i.value.clone());
                     }
                 }
@@ -1323,6 +1708,23 @@ fn plain_section(
         println!("{p}");
     }
     Ok(applied.hooks)
+}
+
+/// A checks question on the line prompt: what each item asks, and what is said when
+/// nobody can answer.
+fn checks_wording(id: &str, items: &[Opt]) -> (&'static str, String) {
+    if Q::from_id(id) == Some(Q::Hooks) {
+        return (
+            "install its hooks?",
+            "No terminal: none installed. Run `tde setup <agent>` for the agents you use."
+                .to_owned(),
+        );
+    }
+    let names: Vec<&str> = items.iter().map(|i| i.value.as_str()).collect();
+    (
+        "add it?",
+        format!("No terminal: none added of {}.", names.join(", ")),
+    )
 }
 
 /// New groups on the line prompt: a name, then its directories, until an empty name.
@@ -1694,9 +2096,10 @@ fn inline(v: &Value) -> String {
     }
 }
 
-/// A map's entries with the one that names it (`name`, `surface`) first.
+/// A map's entries with the one that names it (`name`, `surface`) first, then an
+/// action's in the order the docs write them (`run`, `when`, `open`, `key`, `on`).
 fn leading(m: &Map<String, Value>) -> impl Iterator<Item = (&String, &Value)> {
-    const FIRST: [&str; 2] = ["name", "surface"];
+    const FIRST: [&str; 7] = ["name", "surface", "run", "when", "open", "key", "on"];
     FIRST
         .iter()
         .filter_map(|k| m.get_key_value(*k))
@@ -1759,6 +2162,8 @@ mod tests {
             full_screen: false,
             home: Some(Path::new("/path/to/home")),
             found: |_| false,
+            presets: Vec::new(),
+            binds: TmuxBinds::Outside,
         }
     }
 
@@ -2312,5 +2717,313 @@ mod tests {
         let s = build(Section::Layout, &draft, &ctx(true, false));
         assert_eq!(s.questions[0].id, "nav.start");
         assert_eq!(s.questions[0].default, Answer::Pick("full".to_owned()));
+    }
+
+    /// tmux's prefix table as `list-keys -T prefix` prints it, read through the
+    /// adapter: the dotfiles' popups for tuicr and `gh dash`, and two others.
+    fn tmux_binds() -> TmuxBinds {
+        use tde_adapters::mux::Tmux;
+        use tde_adapters::{CommandOutput, FixtureRunner};
+        let key = |a: &[&str]| format!("tmux {}", a.join(" "));
+        let prefix = concat!(
+            "bind-key    -T prefix P       display-popup -E -h \"85%\" -w \"90%\" tuicr\n",
+            "bind-key    -T prefix G       display-popup -E -d \"#{pane_current_path}\" -h \"85%\" -w \"90%\" \"gh dash\"\n",
+            "bind-key    -T prefix c       new-window\n",
+            "bind-key    -T prefix l       display-popup -E \"echo lazygit\"\n",
+        );
+        let runner = FixtureRunner::new()
+            .with(
+                &key(&["show-options", "-gv", "prefix"]),
+                CommandOutput::ok("C-b\n"),
+            )
+            .with(&key(&["list-keys", "-T", "root"]), CommandOutput::ok(""))
+            .with(
+                &key(&["list-keys", "-T", "prefix"]),
+                CommandOutput::ok(prefix),
+            );
+        let tmux = Tmux::new(
+            runner,
+            tde_core::HostId::new("my-host"),
+            tde_core::Profile::Personal,
+            tde_adapters::mux::Env::default(),
+        );
+        prefix_binds(&tmux)
+    }
+
+    /// A ctx with tuicr, lazygit and `gh dash` on the PATH, and the tmux binds above.
+    fn actions_ctx(asked: bool) -> Ctx<'static> {
+        Ctx {
+            presets: presets::all()
+                .iter()
+                .filter(|p| matches!(p.name(), "tuicr" | "lazygit" | "gh-dash"))
+                .collect(),
+            binds: tmux_binds(),
+            ..ctx(asked, false)
+        }
+    }
+
+    /// The actions section over `text`, every question answered from `a` as the line
+    /// prompt would, then applied: the draft and the notes.
+    fn actions_on(text: &str, ctx: &Ctx<'_>, a: &str) -> (Draft, Vec<String>) {
+        let mut draft =
+            Draft::new(text.to_owned(), Path::new("/path/to/config.yaml")).expect("loads");
+        let s = build(Section::Actions, &draft, ctx);
+        let mut given = Answers::new();
+        let mut ask = answers(a);
+        for q in &s.questions {
+            let got = match &q.kind {
+                Kind::Checks { items } => {
+                    let mut on = Vec::new();
+                    for i in items {
+                        if ask.yes_no(&i.value, false).expect("answer") {
+                            on.push(i.value.clone());
+                        }
+                    }
+                    Answer::Checks(on)
+                }
+                Kind::YesNo => Answer::Yes(ask.yes_no(&q.label, true).expect("answer")),
+                other => panic!("{other:?}"),
+            };
+            given.insert(q.id.clone(), got);
+        }
+        let applied = apply(&mut draft, &s, &given, ctx);
+        (draft, applied.notes.into_iter().map(|n| n.text).collect())
+    }
+
+    fn checks(s: &form::Section) -> Vec<(String, String)> {
+        let Kind::Checks { items } = &s.questions[0].kind else {
+            panic!("{:?}", s.questions);
+        };
+        items
+            .iter()
+            .map(|i| (i.value.clone(), i.note.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn tmux_prefix_binds_are_read_with_the_key_after_the_prefix() {
+        let TmuxBinds::Read(b) = tmux_binds() else {
+            panic!("binds");
+        };
+        assert_eq!(b.len(), 4);
+        assert_eq!(b[0].key, "P");
+        assert!(b[1].command.contains("gh dash"), "{b:?}");
+    }
+
+    #[test]
+    fn presets_on_the_path_are_offered_unless_actions_has_them() {
+        let ctx = actions_ctx(true);
+        let draft = Draft::new(Config::example(), Path::new("x")).expect("loads");
+        let s = build(Section::Actions, &draft, &ctx);
+        let names: Vec<String> = checks(&s).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["tuicr", "lazygit", "gh-dash"]);
+        assert_eq!(checks(&s)[1].1, "lazygit -p {worktree}, prefix a x g");
+        assert_eq!(s.questions[0].default, Answer::Checks(Vec::new()));
+        // `echo lazygit` does not open lazygit.
+        let intro = s.intro.join("\n");
+        assert!(
+            intro.contains("prefix P tuicr") && intro.contains("prefix G gh-dash"),
+            "{intro}"
+        );
+        assert!(!intro.contains("prefix l"), "{intro}");
+        // Already under `actions:`: by name (`_` for `-` too), or by an action that
+        // runs the same tool under another name.
+        let have = "actions:\n  - name: gh_dash\n    run: gh dash\n  - name: review\n    \
+                    run: tuicr --theme dark\n  - name: prs\n    run: gh pr list\n";
+        let draft = Draft::new(have.to_owned(), Path::new("x")).expect("loads");
+        let s = build(Section::Actions, &draft, &ctx);
+        assert_eq!(
+            checks(&s),
+            [(
+                "lazygit".to_owned(),
+                "lazygit -p {worktree}, prefix a x g".to_owned()
+            )]
+        );
+        // No tmux bind for lazygit: no question about tmux's keys.
+        assert_eq!(s.questions.len(), 1);
+        // Nothing on the PATH: nothing to ask; outside tmux it says so.
+        let s = build(Section::Actions, &draft, &super::tests::ctx(true, false));
+        assert!(s.questions.is_empty());
+        let intro = s.intro.join("\n");
+        assert!(intro.contains("Nothing to add"), "{intro}");
+        assert!(intro.contains("Not in tmux"), "{intro}");
+    }
+
+    #[test]
+    fn the_keys_said_follow_the_configured_sub_prefix() {
+        let text = Config::example().replace("nav_toggle: [\"a n\"]", "nav_toggle: [\"g n\"]");
+        assert_ne!(text, Config::example(), "the example sets nav_toggle");
+        let draft = Draft::new(text.clone(), Path::new("x")).expect("loads");
+        let s = build(Section::Actions, &draft, &actions_ctx(true));
+        assert_eq!(checks(&s)[1].1, "lazygit -p {worktree}, prefix g x g");
+        let (_, notes) = actions_on(&text, &actions_ctx(true), "y\nn\nn\ny\n");
+        assert_eq!(notes, ["actions: added tuicr (prefix g x P)"]);
+    }
+
+    #[test]
+    fn the_keys_said_use_the_default_sub_prefix_without_a_nav_toggle() {
+        let text = "actions:\n  - name: lazygit\n    run: lazygit\n    key: g\n";
+        let draft = Draft::new(text.to_owned(), Path::new("x")).expect("loads");
+        assert_eq!(chord(&draft, "g"), "prefix a x g");
+        let mut bare = draft;
+        bare.json["keys"]
+            .as_object_mut()
+            .expect("keys")
+            .remove("nav_toggle");
+        assert_eq!(chord(&bare, "g"), "prefix a x g");
+        let one =
+            Draft::new("keys:\n  nav_toggle: [\"N\"]\n".to_owned(), Path::new("x")).expect("loads");
+        assert_eq!(
+            chord(&one, "g"),
+            "x g, not bound: keys.nav_toggle has no sub-prefix"
+        );
+    }
+
+    #[test]
+    fn plannotator_says_it_needs_a_plan() {
+        let ctx = Ctx {
+            presets: presets::all()
+                .iter()
+                .filter(|p| p.name() == "plannotator")
+                .collect(),
+            ..actions_ctx(true)
+        };
+        let draft = Draft::new(Config::example(), Path::new("x")).expect("loads");
+        let note = &checks(&build(Section::Actions, &draft, &ctx))[0].1;
+        assert!(note.contains("--set plan="), "{note}");
+    }
+
+    #[test]
+    fn checked_presets_are_appended_with_tmux_keys_and_the_rest_of_the_file_stays() {
+        let example = Config::example();
+        // tuicr yes, lazygit no, gh-dash yes; tmux's keys yes.
+        let (draft, notes) = actions_on(&example, &actions_ctx(true), "y\nn\ny\ny\n");
+        assert_eq!(
+            notes,
+            [
+                "actions: added tuicr (prefix a x P)",
+                "actions: added gh-dash (prefix a x G)"
+            ]
+        );
+        let c = Config::parse(&draft.text, Path::new("x")).expect("loads");
+        let names: Vec<&str> = c.actions.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["tuicr", "gh-dash"]);
+        let diff: Vec<String> = unified_diff(&example, &draft.text, "f")
+            .lines()
+            .filter(|l| l.starts_with(['+', '-']) && !l.starts_with("+++") && !l.starts_with("---"))
+            .map(str::to_owned)
+            .collect();
+        // `open` is left out: popup is the default.
+        assert_eq!(
+            diff,
+            [
+                "-actions: []",
+                "+actions:",
+                "+  - name: \"tuicr\"",
+                "+    run: \"tuicr\"",
+                "+    when: {in: \"repo\"}",
+                "+    key: \"P\"",
+                "+  - name: \"gh-dash\"",
+                "+    run: \"gh dash\"",
+                "+    key: \"G\"",
+            ]
+        );
+        // tmux's keys no: each keeps its own.
+        let (draft, _) = actions_on(&example, &actions_ctx(true), "y\nn\nn\nn\n");
+        let c = Config::parse(&draft.text, Path::new("x")).expect("loads");
+        assert_eq!(c.actions[0].key.as_ref().map(ActionKey::as_str), Some("t"));
+    }
+
+    #[test]
+    fn a_key_another_action_holds_is_skipped_and_said() {
+        // P is yours already; so is t, tuicr's own key.
+        let text = "actions:\n  - name: mine\n    run: x\n    key: P\n  - name: other\n    run: y\n    key: t\n";
+        let (draft, notes) = actions_on(text, &actions_ctx(true), "y\nn\nn\ny\n");
+        let c = Config::parse(&draft.text, Path::new("x")).expect("loads");
+        assert_eq!(c.actions.len(), 3);
+        assert_eq!(c.actions[2].name, "tuicr");
+        assert_eq!(c.actions[2].key, None);
+        assert!(!draft.text.contains("override"), "{}", draft.text);
+        assert_eq!(notes[0], "actions: added tuicr");
+        assert!(
+            notes[1].starts_with("tuicr: tmux's prefix P not taken: ")
+                && notes[1].contains("\"mine\""),
+            "{notes:?}"
+        );
+        assert!(
+            notes[2].starts_with("tuicr: prefix a x t not taken: ")
+                && notes[2].ends_with("added with no key"),
+            "{notes:?}"
+        );
+        // A key under keys.global counts too: G is gh-dash's in tmux.
+        let text = "keys:\n  global: {G: mine}\nactions:\n  - name: mine\n    run: x\n";
+        let (draft, notes) = actions_on(text, &actions_ctx(true), "n\nn\ny\ny\n");
+        let c = Config::parse(&draft.text, Path::new("x")).expect("loads");
+        assert_eq!(c.actions[1].key.as_ref().map(ActionKey::as_str), Some("d"));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.starts_with("gh-dash: tmux's prefix G not taken")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_tmux_key_the_actions_menu_reads_is_not_imported() {
+        // `prefix e` opens tuicr, but `e` is the menu's $EDITOR.
+        let ctx = Ctx {
+            binds: TmuxBinds::Read(vec![PrefixBind {
+                key: "e".to_owned(),
+                command: "display-popup -E tuicr".to_owned(),
+            }]),
+            ..actions_ctx(true)
+        };
+        let (draft, notes) = actions_on(&Config::example(), &ctx, "y\nn\nn\ny\n");
+        let c = Config::parse(&draft.text, Path::new("x")).expect("loads");
+        assert_eq!(c.actions[0].key.as_ref().map(ActionKey::as_str), Some("t"));
+        assert_eq!(
+            notes,
+            [
+                "actions: added tuicr (prefix a x t)",
+                "tuicr: tmux's prefix e not taken: e is a letter the portal's actions menu \
+                 reads itself"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_line_prompt_asks_about_tmux_keys_only_with_a_preset_checked() {
+        let ctx = actions_ctx(true);
+        let example = Config::example();
+        let mut draft = Draft::new(example.clone(), Path::new("x")).expect("loads");
+        let s = build(Section::Actions, &draft, &ctx);
+        assert_eq!(s.questions.len(), 2);
+        // Three noes and the input ends: a fourth question would quit.
+        let mut ask = answers("n\nn\nn\n");
+        assert_eq!(
+            plain_section(&mut ask, &mut draft, &s, &ctx),
+            Ok(Vec::new())
+        );
+        assert_eq!(draft.text, example);
+        let mut ask = answers("y\nn\nn\n");
+        assert_eq!(
+            plain_section(&mut ask, &mut draft, &s, &ctx),
+            Err(Stop::Quit)
+        );
+    }
+
+    #[test]
+    fn with_no_terminal_no_preset_is_added() {
+        let example = Config::example();
+        let ctx = actions_ctx(false);
+        let mut draft = Draft::new(example.clone(), Path::new("x")).expect("loads");
+        let s = build(Section::Actions, &draft, &ctx);
+        let mut ask = Ask { input: None };
+        plain_section(&mut ask, &mut draft, &s, &ctx).expect("no quit");
+        assert_eq!(draft.text, example);
+        let mut answers = Answers::new();
+        answers.insert(Q::Actions.id(), Answer::Checks(vec!["tuicr".to_owned()]));
+        apply(&mut draft, &s, &answers, &ctx);
+        assert_eq!(draft.text, example);
     }
 }

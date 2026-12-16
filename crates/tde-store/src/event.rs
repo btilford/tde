@@ -163,11 +163,17 @@ impl Panes {
     /// The innermost pane as `<mux>:<id>`: the one the agent actually draws in.
     /// Rex wraps the others, so tmux and zellij win when nested inside it.
     pub fn key(&self) -> Option<String> {
-        self.tmux
-            .as_ref()
-            .map(|p| format!("tmux:{p}"))
-            .or_else(|| self.zellij.as_ref().map(|p| format!("zellij:{p}")))
-            .or_else(|| self.rex.as_ref().map(|p| format!("rex:{p}")))
+        use crate::suggested::{LogKey, LogMux};
+        [
+            (LogMux::Tmux, &self.tmux),
+            (LogMux::Zellij, &self.zellij),
+            (LogMux::Rex, &self.rex),
+        ]
+        .into_iter()
+        .find_map(|(mux, pane)| {
+            let pane = pane.clone()?;
+            Some(LogKey::Pane { mux, pane }.to_string())
+        })
     }
 }
 

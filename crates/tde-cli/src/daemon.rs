@@ -60,12 +60,16 @@ mod unix {
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::sync::{Condvar, Mutex, PoisonError, Weak};
     use std::time::Instant;
 
     use anyhow::{Context, Result};
+    use tde_adapters::mux::events::{Note, Sink, Source};
     use tde_adapters::mux::poll::{MuxPoller, Tree, read_tree};
+    use tde_adapters::mux::rex_control;
     use tde_adapters::mux::tmux::Tmux;
+    use tde_adapters::mux::tmux_control::Control;
     use tde_adapters::mux::{self, Env, Rex};
     use tde_adapters::tickets::{Held, TicketWork};
     use tde_adapters::{AdapterError, BoundedRunner};
@@ -84,12 +88,37 @@ mod unix {
     /// How long `--ensure` waits for a new daemon to answer.
     const START_WAIT: Duration = Duration::from_secs(5);
 
-    /// How often the watcher looks at the event log.
+    /// How often the event log is looked at when it cannot be watched (no
+    /// inotify, FSEvents or ReadDirectoryChangesW for it).
     const WATCH_EVERY: Duration = Duration::from_secs(1);
 
+    /// How often the event log is looked at while it is watched, in case the watch
+    /// missed a change.
+    const WATCH_SAFETY: Duration = Duration::from_secs(60);
+
     /// How often a multiplexer server is read while someone asks for it or follows
-    /// `panes`: the time to live of its poller.
+    /// `panes` and it has no event source up: the time to live of its poller.
     pub(crate) const PANES_EVERY: Duration = panes::DAEMON_EVERY;
+
+    /// How long after an event the tree is read: one change sends a few at once (a
+    /// split: the layout, the active pane, the subscription).
+    const DEBOUNCE: Duration = Duration::from_millis(50);
+
+    /// The longest a burst of events holds its read back: a stream that never
+    /// pauses for [`DEBOUNCE`] (titles animating in several Rex blocks) is still
+    /// read this often.
+    const DEBOUNCE_MAX: Duration = Duration::from_millis(150);
+
+    /// How long after a safety re-read finds a change an event may still announce
+    /// it before the change counts as missed: tmux's once-a-second check, and a
+    /// little more.
+    const MISSED_GRACE: Duration = Duration::from_millis(1500);
+
+    /// The first wait before an event source is connected again; it doubles up to
+    /// [`RECONNECT_MAX`] while connecting fails.
+    const RECONNECT_MIN: Duration = Duration::from_secs(1);
+    /// The longest wait before an event source is connected again.
+    const RECONNECT_MAX: Duration = Duration::from_secs(30);
 
     /// A multiplexer nobody asked about for this long, and nobody follows, is no
     /// longer read.
@@ -117,6 +146,8 @@ mod unix {
             );
             return Ok(ExitCode::SUCCESS);
         }
+        // It serves every client, and switches none.
+        tde_adapters::mux::serve_no_client();
         if args.detached {
             // A new session: no controlling terminal, out of the caller's job control.
             nix::unistd::setsid().context("setsid")?;
@@ -134,20 +165,31 @@ mod unix {
         let pushes = server.pushes();
         let log = EventLog::new(&state);
         crate::push::take_queued(&log, &pushes, crate::unix_now());
-        let muxes = Arc::new(Muxes::new(hub.clone()));
+        // Read once: a change to `tickets.sources` or `daemon` takes a daemon
+        // restart.
+        let config = Config::load_from(config_path)?;
+        let muxes = Arc::new(Muxes::new(
+            hub.clone(),
+            config.daemon.reread(),
+            AgentTap::new(log.clone(), &state),
+        ));
         {
             let hub = hub.clone();
             let pushes = pushes.clone();
-            std::thread::spawn(move || watch_events(&log, &hub, &pushes));
+            let muxes = Arc::clone(&muxes);
+            std::thread::spawn(move || {
+                watch_events(&log, &pushes, WATCH_SAFETY, || {
+                    hub.notify(Topic::Agents);
+                    muxes.refold();
+                });
+            });
         }
         {
             let muxes = Arc::clone(&muxes);
             std::thread::spawn(move || muxes.watch());
         }
-        // Read once: a change to `tickets.sources` takes a daemon restart. The one
-        // ticket cache of every surface: each source runs here, once per id and
-        // `cache_ttl`, and a run that changes what a surface shows is announced.
-        let config = Config::load_from(config_path)?;
+        // The one ticket cache of every surface: each source runs here, once per id
+        // and `cache_ttl`, and a run that changes what a surface shows is announced.
         // Where a source runs for a client that does not say where it runs: the
         // config file's directory, never the daemon's own (`/`).
         let config_dir = std::path::absolute(config_path)?
@@ -236,13 +278,13 @@ mod unix {
         if r.at == 0 {
             let _ = writeln!(
                 out,
-                "panes: none read yet, re-read every {}s while asked for",
+                "panes: none read yet; read on events, else every {}s, while asked for",
                 PANES_EVERY.as_secs()
             );
         } else {
             let _ = writeln!(
                 out,
-                "panes: read {}s ago, re-read every {}s while asked for",
+                "panes: current as of {}s ago; read on events, else every {}s, while asked for",
                 (now - r.at).max(0),
                 PANES_EVERY.as_secs()
             );
@@ -306,10 +348,25 @@ mod unix {
             let asked = p
                 .asked
                 .map_or_else(String::new, |s| format!(", asked {s}s ago"));
+            let how = match (&p.events, &p.down) {
+                (Some(source), _) => format!("on {source} events, re-read every {}ms", p.every_ms),
+                (None, Some(why)) => {
+                    format!(
+                        "polled every {}ms (warning: events down: {why})",
+                        p.every_ms
+                    )
+                }
+                (None, None) => format!("polled every {}ms", p.every_ms),
+            };
+            let missed = if p.missed > 0 {
+                format!(", {} change(s) no event announced", p.missed)
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 out,
-                "  {mux}{on}: {read}, every {}ms{asked}, made {}s ago",
-                p.every_ms, p.age
+                "  {mux}{on}: {read}, {how}{missed}{asked}, made {}s ago",
+                p.age
             );
         }
         out
@@ -354,6 +411,75 @@ mod unix {
         max: usize,
         /// Held only to find, add or drop a poller, never across a read.
         pollers: Mutex<Vec<Arc<Watched>>>,
+        /// Starts a server's event source ([`connect_source`]; none in tests unless
+        /// a test gives one): `None` from it means the multiplexer has none.
+        connect: Option<ConnectFn>,
+        /// The safety re-read of a server whose event source is up: an event it
+        /// missed costs at most this (`daemon.reread`).
+        reread: Duration,
+        /// Rung by an event source, so the watcher reads at once.
+        wake: Arc<Wake>,
+    }
+
+    /// How a poller's event source is started ([`connect_source`]); a test's
+    /// stand-in. Shared by every poller's follow thread.
+    type ConnectFn = Arc<ConnectFnInner>;
+
+    /// The watcher's bell: an event source rings it, the watcher waits on it.
+    #[derive(Default)]
+    struct Wake {
+        rung: Mutex<bool>,
+        bell: Condvar,
+    }
+
+    impl Wake {
+        fn ring(&self) {
+            *lock(&self.rung) = true;
+            self.bell.notify_all();
+        }
+
+        /// Wait until rung or `most` has passed.
+        fn wait(&self, most: Duration) {
+            let rung = lock(&self.rung);
+            let (mut rung, _) = self
+                .bell
+                .wait_timeout_while(rung, most, |r| !*r)
+                .unwrap_or_else(PoisonError::into_inner);
+            *rung = false;
+        }
+    }
+
+    /// Where a server's event source is.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    enum LinkState {
+        /// None: the multiplexer has none (zellij), or none was tried yet. Polled.
+        #[default]
+        None,
+        /// Down, and why: polled at [`PANES_EVERY`] while it is connected again.
+        Down(String),
+        /// Up, and what it is: read on its events and the safety re-read only.
+        Up(String),
+    }
+
+    /// A poller's event source as the poller sees it: up or down, what came that is
+    /// not read yet, and what the safety re-reads found.
+    #[derive(Debug, Default)]
+    struct Link {
+        state: LinkState,
+        /// The first event not read yet: the next read must start after it.
+        dirty: Option<Instant>,
+        /// The last event not read yet: the read waits until none came for
+        /// [`DEBOUNCE`].
+        last: Option<Instant>,
+        /// The read an event asked for failed: read on the poller's own clock (its
+        /// back-off) until one succeeds, rather than wait for the safety re-read.
+        retry: bool,
+        /// A safety re-read found a change no event had announced yet: an event
+        /// may still be on its way (tmux checks titles and commands every second).
+        /// Counted as missed once [`MISSED_GRACE`] passes with no event.
+        unannounced: Option<Instant>,
+        /// Safety re-reads that found a change no event announced.
+        missed: u64,
     }
 
     type ReadFn = Box<dyn Fn(MuxKind, Option<&str>) -> Result<Tree, AdapterError> + Send + Sync>;
@@ -384,6 +510,15 @@ mod unix {
         /// What the last read gave, as the wire sends it. Locked only to store or
         /// clone it, never across a read.
         view: Mutex<View>,
+        /// Its event source. Locked only to look or mark, never across a read; never
+        /// while `view` is held.
+        link: Mutex<Link>,
+    }
+
+    impl Watched {
+        fn up(&self) -> bool {
+            matches!(lock(&self.link).state, LinkState::Up(_))
+        }
     }
 
     #[derive(Debug, Clone, Default, PartialEq)]
@@ -399,7 +534,7 @@ mod unix {
     }
 
     impl Muxes {
-        fn new(hub: Hub) -> Self {
+        fn new(hub: Hub, reread: Duration, tap: AgentTap) -> Self {
             let env = Env::from_process();
             let host = crate::lineage::local_host();
             let infer = crate::lineage::Infer::new(host.clone(), env.clone());
@@ -409,6 +544,16 @@ mod unix {
             });
             let mut muxes = Self::with(hub, &env, read, fold_agents);
             muxes.infer = Box::new(move |kind, server, new| infer.sessions(kind, server, new));
+            let cache = env.rex_cache.clone();
+            let own_rex = muxes.own[panes::kind_index(MuxKind::Rex)].clone();
+            let tap = Arc::new(tap);
+            muxes.connect = Some(Arc::new(move |kind, server, sink| {
+                // The agents' events come on the stream of the Rex server the hooks'
+                // `rex events` pipe would read: this daemon's own.
+                let tap = (kind == MuxKind::Rex && server == own_rex.as_deref()).then(|| tap.tap());
+                connect_source(kind, server, cache.as_deref(), sink, tap)
+            }));
+            muxes.reread = reread;
             muxes
         }
 
@@ -423,6 +568,9 @@ mod unix {
                 idle: PANES_IDLE,
                 max: MAX_POLLERS,
                 pollers: Mutex::new(Vec::new()),
+                connect: None,
+                reread: tde_core::DaemonConfig::DEFAULT_REREAD,
+                wake: Arc::new(Wake::default()),
             }
         }
 
@@ -458,9 +606,24 @@ mod unix {
                 asked: Mutex::new(Some(now)),
                 refreshing: Mutex::new(()),
                 view: Mutex::new(View::default()),
+                link: Mutex::new(Link::default()),
             });
             pollers.push(Arc::clone(&w));
+            self.start_link(&w);
             (w, None)
+        }
+
+        /// Start `w`'s event source in a thread of its own, if its multiplexer has
+        /// one. The thread holds `w` weakly: when `w` is dropped, it stops it.
+        fn start_link(&self, w: &Arc<Watched>) {
+            let Some(connect) = self.connect.clone() else {
+                return;
+            };
+            let weak = Arc::downgrade(w);
+            let wake = Arc::clone(&self.wake);
+            let _ = std::thread::Builder::new()
+                .name("mux-events".to_owned())
+                .spawn(move || follow(&weak, connect.as_ref(), &wake));
         }
 
         /// The poller of this daemon's own server of `kind`, which must have been
@@ -488,29 +651,106 @@ mod unix {
             pollers.clone()
         }
 
-        /// Re-read, every [`PANES_EVERY`], each poller asked about in the last
-        /// [`PANES_IDLE`], or asked about once and followed now, and announce `panes`
-        /// when what it read changed. The others are dropped.
+        /// Keep each poller asked about in the last [`PANES_IDLE`], or asked about
+        /// once and followed now, current, and announce `panes` when what it read
+        /// changed. The others are dropped. A server whose event source is up is read
+        /// when it reports a change, and every `reread`; any other is read every
+        /// [`PANES_EVERY`].
         fn watch(&self) {
             loop {
-                // Twice per interval, so a read falls due at most half an interval late.
-                std::thread::sleep(PANES_EVERY / 2);
+                // Twice per interval, so a poll falls due at most half an interval
+                // late; at once when an event source rings.
+                self.wake.wait(PANES_EVERY / 2);
                 for w in self.keep_wanted(self.hub.follows(Topic::Panes)) {
-                    self.refresh(&w);
+                    self.tend(&w);
                 }
+            }
+        }
+
+        /// Read `w` if it is due: on an event (once [`DEBOUNCE`] has passed, so a
+        /// burst is one read), on the safety re-read, or as a poll when its event
+        /// source is not up.
+        fn tend(&self, w: &Watched) {
+            let (up, dirty) = {
+                let link = lock(&w.link);
+                (matches!(link.state, LinkState::Up(_)), link.dirty)
+            };
+            if !up {
+                self.refresh(w);
+                return;
+            }
+            if let Some(first) = dirty {
+                // A burst (a split is several events) is one read: wait until no
+                // event came for the debounce.
+                loop {
+                    let last = lock(&w.link).last.unwrap_or(first);
+                    let Some(left) = DEBOUNCE.checked_sub(last.elapsed()) else {
+                        break;
+                    };
+                    let Some(cap) = DEBOUNCE_MAX.checked_sub(first.elapsed()) else {
+                        break;
+                    };
+                    std::thread::sleep(left.min(cap));
+                }
+                {
+                    let mut link = lock(&w.link);
+                    link.dirty = None;
+                    link.last = None;
+                    // The change the safety re-read found was announced after all.
+                    link.unannounced = None;
+                }
+                if self.read(w, Some(first)).failed {
+                    lock(&w.link).retry = true;
+                }
+                return;
+            }
+            {
+                let mut link = lock(&w.link);
+                if link
+                    .unannounced
+                    .is_some_and(|t| t.elapsed() >= MISSED_GRACE)
+                {
+                    link.unannounced = None;
+                    link.missed += 1;
+                }
+            }
+            if lock(&w.link).retry {
+                let o = self.read(w, None);
+                if o.fresh && !o.failed {
+                    lock(&w.link).retry = false;
+                }
+                return;
+            }
+            let due = lock(&w.view)
+                .stored
+                .is_none_or(|t| t.elapsed() >= self.reread);
+            if due && self.read(w, Some(Instant::now())).moved {
+                // The tree changed in a way an event announces, and none has yet.
+                lock(&w.link).unannounced.get_or_insert_with(Instant::now);
             }
         }
 
         /// Read `w` if its last read is due, keep what it gave, and announce `panes`
         /// if that differs from before.
         fn refresh(&self, w: &Watched) {
+            let _ = self.read(w, None);
+        }
+
+        /// Read `w`: with `since`, unless a read started after it; else if its last
+        /// read is older than its time to live. Keep what it gave, and announce
+        /// `panes` if that differs from before.
+        fn read(&self, w: &Watched, since: Option<Instant>) -> ReadOutcome {
             // Held until the view is stored: a caller due for a read that waits here
             // finds this read's view once it gets in.
             let _refreshing = lock(&w.refreshing);
             let named = if w.own { None } else { w.server.as_deref() };
-            let polled = w.poller.get(|| (self.read)(w.kind, named));
+            let read = || (self.read)(w.kind, named);
+            let polled = match since {
+                Some(t) => w.poller.get_after(t, read),
+                None => w.poller.get(read),
+            };
             if !polled.fresh {
-                return;
+                return ReadOutcome::default();
             }
             let last = lock(&w.view).clone();
             let mut view = View {
@@ -561,11 +801,59 @@ mod unix {
             }
             let changed = (&last.sessions, &last.warnings, &last.error)
                 != (&view.sessions, &view.warnings, &view.error);
+            let outcome = ReadOutcome {
+                fresh: true,
+                moved: view.error.is_none() && evented(&last.sessions) != evented(&view.sessions),
+                failed: view.error.is_some(),
+            };
             view.stored = Some(Instant::now());
             *lock(&w.view) = view;
             if changed {
                 self.hub.notify(Topic::Panes);
             }
+            outcome
+        }
+
+        /// Put the agents in the panes of every view again, with no read of a
+        /// multiplexer, and announce `panes` if one changed: the event log changed.
+        fn refold(&self) {
+            let mut changed = false;
+            for w in self.pollers() {
+                // As a read does: a read in flight folded the log before this
+                // change and would store over this fold.
+                let _refreshing = lock(&w.refreshing);
+                let (stored, mut sessions) = {
+                    let view = lock(&w.view);
+                    (view.stored.is_some(), view.sessions.clone())
+                };
+                if !stored {
+                    continue;
+                }
+                // Folded without the view held: it reads the event log.
+                let before = sessions.clone();
+                (self.fold)(&mut sessions);
+                if sessions != before {
+                    lock(&w.view).sessions = sessions;
+                    changed = true;
+                }
+            }
+            if changed {
+                self.hub.notify(Topic::Panes);
+            }
+        }
+
+        /// `w`'s view as served: while its event source is up and no change waits
+        /// to be read, it is current now, whenever it was read.
+        fn served(&self, w: &Watched) -> View {
+            let current = {
+                let link = lock(&w.link);
+                matches!(link.state, LinkState::Up(_)) && link.dirty.is_none()
+            };
+            let mut view = lock(&w.view).clone();
+            if current && view.stored.is_some() && view.error.is_none() {
+                view.at = crate::unix_now();
+            }
+            view
         }
 
         /// What `kind` on `server` (`None`: this daemon's own) holds now for a
@@ -579,6 +867,15 @@ mod unix {
             // one: the watcher stops reading a multiplexer nobody asks about, so what
             // it stored then ages even while it is still "recent" by the clock.
             let (w, before) = self.ask(kind, server);
+            // An event source that is up keeps it current; past the safety re-read
+            // (missed by a watcher that stopped), read it first.
+            if w.up()
+                && lock(&w.view)
+                    .stored
+                    .is_some_and(|t| t.elapsed() < self.reread)
+            {
+                return self.served(&w);
+            }
             let kept_current = before.is_some_and(|t| t.elapsed() < self.idle);
             {
                 let view = lock(&w.view);
@@ -648,7 +945,7 @@ mod unix {
                 pollers: self.records(),
             };
             for w in pollers {
-                let view = lock(&w.view).clone();
+                let view = self.served(&w);
                 if let Some(e) = view.error {
                     reply
                         .warnings
@@ -667,14 +964,29 @@ mod unix {
             let mut out: Vec<PollerRecord> = self
                 .pollers()
                 .iter()
-                .map(|w| PollerRecord {
-                    mux: w.kind.into(),
-                    server: w.server.clone(),
-                    age: secs(w.made.elapsed()),
-                    read: w.poller.age().map(secs),
-                    asked: lock(&w.asked).map(|t| secs(t.elapsed())),
-                    every_ms: u64::try_from((PANES_EVERY * w.poller.backoff()).as_millis())
-                        .unwrap_or(u64::MAX),
+                .map(|w| {
+                    let link = lock(&w.link);
+                    let every = match link.state {
+                        LinkState::Up(_) => self.reread,
+                        _ => PANES_EVERY * w.poller.backoff(),
+                    };
+                    PollerRecord {
+                        mux: w.kind.into(),
+                        server: w.server.clone(),
+                        age: secs(w.made.elapsed()),
+                        read: w.poller.age().map(secs),
+                        asked: lock(&w.asked).map(|t| secs(t.elapsed())),
+                        every_ms: u64::try_from(every.as_millis()).unwrap_or(u64::MAX),
+                        events: match &link.state {
+                            LinkState::Up(what) => Some(what.clone()),
+                            _ => None,
+                        },
+                        down: match &link.state {
+                            LinkState::Down(why) => Some(why.clone()),
+                            _ => None,
+                        },
+                        missed: link.missed,
+                    }
                 })
                 .collect();
             out.sort_by(|a, b| {
@@ -726,6 +1038,171 @@ mod unix {
         }
         Some(server.to_owned())
     }
+
+    /// What one read of a poller found.
+    #[derive(Debug, Clone, Copy, Default)]
+    struct ReadOutcome {
+        /// A read ran: not the last answer served again.
+        fresh: bool,
+        /// It differs in what the event sources announce ([`evented`]).
+        moved: bool,
+        /// The read failed, or timed out in part: the tree before stands.
+        failed: bool,
+    }
+
+    /// `sessions` without what no event announces: a session's last activity (any
+    /// output moves it, and the control client takes no output) and the agents
+    /// (folded from the event log, not the multiplexer). What is left changing with
+    /// no event is a missed event.
+    fn evented(sessions: &[MuxSession]) -> Vec<MuxSession> {
+        let mut out = sessions.to_vec();
+        for s in &mut out {
+            s.changed_at = None;
+            for p in s.windows.iter_mut().flat_map(|w| w.panes.iter_mut()) {
+                p.agent = None;
+            }
+        }
+        out
+    }
+
+    /// The event source of `kind` on `server`, started: tmux's control client
+    /// ([`Control`]), Rex's control API or `rex events` ([`rex_control`], its events
+    /// also to `tap`). `None`: the multiplexer has none (zellij), and is polled.
+    fn connect_source(
+        kind: MuxKind,
+        server: Option<&str>,
+        rex_cache: Option<&Path>,
+        sink: Sink,
+        tap: Option<rex_control::Tap>,
+    ) -> Option<Result<Box<dyn Source>, String>> {
+        match kind {
+            MuxKind::Tmux => {
+                let socket = server?;
+                Some(Control::connect(socket, sink).map(|c| Box::new(c) as Box<dyn Source>))
+            }
+            MuxKind::Rex => Some(
+                rex_control::connect(server, rex_cache, sink, tap)
+                    .map(|e| Box::new(e) as Box<dyn Source>),
+            ),
+            MuxKind::Zellij => None,
+        }
+    }
+
+    /// Where the daemon writes the agents' events from its own Rex server's stream,
+    /// as `tde hook rex events` does from a `rex events` pipe, while it is the one
+    /// writer ([`tde_store::rex::OneWriter`]).
+    pub(crate) struct AgentTap {
+        log: EventLog,
+        writer: Mutex<tde_store::rex::OneWriter>,
+    }
+
+    impl AgentTap {
+        fn new(log: EventLog, state: &Path) -> Self {
+            Self {
+                log,
+                writer: Mutex::new(tde_store::rex::OneWriter::new(state)),
+            }
+        }
+
+        /// Write the event in `line`, if it is one and this is the writer.
+        fn line(&self, line: &str) {
+            let _ = lock(&self.writer).record(&self.log, line, crate::unix_now());
+        }
+
+        /// A tap of this for one Rex event source: when the source ends (its tap is
+        /// dropped with it), the daemon stops being the writer, so a hook pipe
+        /// writes instead.
+        fn tap(self: &Arc<Self>) -> rex_control::Tap {
+            /// Lets go of the writer's lock when the source's tap is dropped.
+            struct Release(Arc<AgentTap>);
+            impl Drop for Release {
+                fn drop(&mut self) {
+                    lock(&self.0.writer).release();
+                }
+            }
+            // Claimed as the stream starts: a hook pipe that starts later reads on
+            // without writing.
+            let _ = lock(&self.writer).may_write();
+            let held = Release(Arc::clone(self));
+            Box::new(move |line: &str| held.0.line(line))
+        }
+    }
+
+    /// Keep `w`'s event source running while `w` lives: connect, mark `w` changed
+    /// on each event (and on connecting: the full read), and when it drops, mark it
+    /// down (polled) and connect again after a back-off.
+    fn follow(weak: &Weak<Watched>, connect: &ConnectFnInner, wake: &Wake) {
+        let set = |state: LinkState| {
+            if let Some(w) = weak.upgrade() {
+                let mut link = lock(&w.link);
+                if matches!(state, LinkState::Up(_)) {
+                    // The full read on connecting starts after now: a change left
+                    // unread from before the source dropped was polled meanwhile,
+                    // and a poll since must not stand in for this read.
+                    let now = Instant::now();
+                    link.dirty = Some(now);
+                    link.last = Some(now);
+                }
+                link.state = state;
+            }
+            wake.ring();
+        };
+        let mut backoff = RECONNECT_MIN;
+        loop {
+            let Some((kind, server)) = weak.upgrade().map(|w| (w.kind, w.server.clone())) else {
+                return;
+            };
+            let (tx, rx) = mpsc::channel();
+            match connect(kind, server.as_deref(), tx) {
+                None => return,
+                Some(Err(why)) => set(LinkState::Down(why)),
+                Some(Ok(source)) => {
+                    backoff = RECONNECT_MIN;
+                    set(LinkState::Up(source.describe().to_owned()));
+                    let why = loop {
+                        match rx.recv_timeout(Duration::from_secs(1)) {
+                            Ok(Note::Changed(_)) => {
+                                let Some(w) = weak.upgrade() else {
+                                    return;
+                                };
+                                let now = Instant::now();
+                                let mut link = lock(&w.link);
+                                link.dirty.get_or_insert(now);
+                                link.last = Some(now);
+                                drop(link);
+                                wake.ring();
+                            }
+                            Ok(Note::Gone(why)) => break why,
+                            Err(RecvTimeoutError::Timeout) => {
+                                if weak.strong_count() == 0 {
+                                    return;
+                                }
+                            }
+                            Err(RecvTimeoutError::Disconnected) => {
+                                break "the event source ended".to_owned();
+                            }
+                        }
+                    };
+                    drop(source);
+                    set(LinkState::Down(why));
+                }
+            }
+            let until = Instant::now() + backoff;
+            while let Some(left) = until.checked_duration_since(Instant::now()) {
+                if weak.strong_count() == 0 {
+                    return;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(250)));
+            }
+            backoff = (backoff * 2).min(RECONNECT_MAX);
+        }
+    }
+
+    /// [`ConnectFn`]'s function: the source of a multiplexer kind on a server
+    /// (`None`: the daemon's own), sending to the sink; `None` when it has none.
+    type ConnectFnInner = dyn Fn(MuxKind, Option<&str>, Sink) -> Option<Result<Box<dyn Source>, String>>
+        + Send
+        + Sync;
 
     fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -786,22 +1263,66 @@ mod unix {
             .map(drop)
     }
 
-    /// Announce `agents` whenever the event log's files change: their count, sizes
-    /// or modification times. Hooks only append, so this sees every new event. Take
-    /// the pushes `tde push --no-daemon` queued there on the same beat; those are
-    /// announced by their own topics, not as `agents`.
-    fn watch_events(log: &EventLog, hub: &Hub, pushes: &Pushes) {
+    /// Call `changed` (announce `agents`) whenever the event log's files change:
+    /// their count, sizes or modification times. Hooks only append, so this sees
+    /// every new event. Take the pushes `tde push --no-daemon` queued there on the
+    /// same beat; those are announced by their own topics, not as `agents`.
+    ///
+    /// The directory is watched ([`notify`]: inotify, FSEvents, ReadDirectoryChangesW),
+    /// not its files: a watch on a file follows its inode, and the next day's file
+    /// is new. A watch event only says "look": the files' signature decides, so
+    /// events merged or repeated by the platform cost one look. A look also runs
+    /// every `safety`, in case a watch missed one; where the directory cannot be
+    /// watched, every [`WATCH_EVERY`], as before.
+    fn watch_events(log: &EventLog, pushes: &Pushes, safety: Duration, changed: impl Fn()) {
         let dir = log.dir();
         let mut last = events_signature(dir);
+        let (tx, rx) = mpsc::channel();
+        let watching = private_dir(dir).and_then(|()| {
+            let mut w = notify::recommended_watcher(move |e| {
+                let _ = tx.send(e);
+            })
+            .map_err(|e| e.to_string())?;
+            notify::Watcher::watch(&mut w, dir, notify::RecursiveMode::NonRecursive)
+                .map_err(|e| e.to_string())?;
+            Ok(w)
+        });
+        let every = match &watching {
+            Ok(_) => safety,
+            Err(e) => {
+                eprintln!(
+                    "tde daemon: cannot watch {}: {e}; looking every {}s",
+                    dir.display(),
+                    WATCH_EVERY.as_secs()
+                );
+                WATCH_EVERY
+            }
+        };
         loop {
-            std::thread::sleep(WATCH_EVERY);
+            if let Err(mpsc::RecvTimeoutError::Disconnected) = rx.recv_timeout(every) {
+                // No watcher (it failed): look on the clock alone.
+                std::thread::sleep(every);
+            }
+            // A write is often several events (modify, then metadata): one look.
+            std::thread::sleep(DEBOUNCE);
+            while rx.try_recv().is_ok() {}
             crate::push::take_queued(log, pushes, crate::unix_now());
             let now = events_signature(dir);
             if now != last {
                 last = now;
-                hub.notify(Topic::Agents);
+                changed();
             }
         }
+    }
+
+    /// Make `dir` if missing, owner-only, as the event log makes it.
+    fn private_dir(dir: &Path) -> Result<(), String> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| e.to_string())
     }
 
     fn events_signature(dir: &Path) -> Vec<(PathBuf, u64, Option<SystemTime>)> {
@@ -1136,6 +1657,8 @@ mod unix {
 
     #[cfg(test)]
     mod tests {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
         use super::*;
 
         /// Agents in every state, each in a pane of its own: the daemon's `get
@@ -1429,6 +1952,295 @@ mod unix {
                     ..Tree::default()
                 })
             })
+        }
+
+        /// An append to the event log is announced at once, not on a one-second
+        /// clock: the directory is watched.
+        #[test]
+        fn an_event_log_append_is_announced_at_once() {
+            let state = std::env::temp_dir().join(format!("tde-watch-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&state);
+            let log = EventLog::new(&state);
+            let pushes = Pushes::new(Hub::new());
+            let seen = Arc::new(AtomicUsize::new(0));
+            {
+                let (log, seen) = (log.clone(), Arc::clone(&seen));
+                // A safety look far off: only the watch can see the append in time.
+                std::thread::spawn(move || {
+                    watch_events(&log, &pushes, Duration::from_secs(600), || {
+                        seen.fetch_add(1, AtomicOrdering::SeqCst);
+                    });
+                });
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            let before = seen.load(AtomicOrdering::SeqCst);
+            let start = Instant::now();
+            fs::write(log.dir().join("2026-12-14.jsonl"), "{}\n").expect("append");
+            while seen.load(AtomicOrdering::SeqCst) == before {
+                assert!(start.elapsed() < Duration::from_secs(2), "never announced");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                start.elapsed() < Duration::from_millis(500),
+                "{:?}",
+                start.elapsed()
+            );
+            let _ = fs::remove_dir_all(&state);
+        }
+
+        /// A stand-in event source: the test sends its notes through the sink it
+        /// was given.
+        struct FakeSource;
+
+        impl Source for FakeSource {
+            fn describe(&self) -> &'static str {
+                "fake events"
+            }
+        }
+
+        /// An event source that connects (or fails while `fail` is set) and hands
+        /// its sink to the test.
+        fn fake_events(sink: &Arc<Mutex<Option<Sink>>>, fail: &Arc<Mutex<bool>>) -> ConnectFn {
+            let sink = Arc::clone(sink);
+            let fail = Arc::clone(fail);
+            Arc::new(move |_, _, tx| {
+                if *lock(&fail) {
+                    return Some(Err("no fake server".to_owned()));
+                }
+                *lock(&sink) = Some(tx);
+                Some(Ok(Box::new(FakeSource) as Box<dyn Source>))
+            })
+        }
+
+        /// A read that counts itself and gives `sessions` sessions: a test changes
+        /// the tree by changing that number.
+        fn counted_read(reads: &Arc<AtomicUsize>, sessions: &Arc<AtomicUsize>) -> ReadFn {
+            use tde_core::{Detail, EntityKind, Item, ItemId};
+            let (reads, sessions) = (Arc::clone(reads), Arc::clone(sessions));
+            Box::new(move |_, _| {
+                reads.fetch_add(1, AtomicOrdering::SeqCst);
+                let host = HostId::new("host-a");
+                let items = (0..sessions.load(AtomicOrdering::SeqCst))
+                    .map(|n| {
+                        Item::new(
+                            ItemId::on_host(EntityKind::Session, &host, &format!("tmux/s{n}")),
+                            format!("s{n}"),
+                            host.clone(),
+                            Profile::Personal,
+                            Detail::Session {
+                                mux: "tmux".into(),
+                                attached: false,
+                                key: Some(format!("${n}")),
+                                server_started: None,
+                            },
+                        )
+                    })
+                    .collect();
+                Ok(Tree {
+                    items,
+                    ..Tree::default()
+                })
+            })
+        }
+
+        /// Muxes on a fake event source, with its watcher running.
+        struct Evented {
+            muxes: Arc<Muxes>,
+            sink: Arc<Mutex<Option<Sink>>>,
+            fail: Arc<Mutex<bool>>,
+            reads: Arc<AtomicUsize>,
+            sessions: Arc<AtomicUsize>,
+        }
+
+        impl Evented {
+            fn start(reread: Duration) -> Self {
+                let sink = Arc::new(Mutex::new(None));
+                let fail = Arc::new(Mutex::new(false));
+                let reads = Arc::new(AtomicUsize::new(0));
+                let sessions = Arc::new(AtomicUsize::new(1));
+                let mut muxes = Muxes::with(
+                    Hub::new(),
+                    &Env::default(),
+                    counted_read(&reads, &sessions),
+                    |_| {},
+                );
+                muxes.connect = Some(fake_events(&sink, &fail));
+                muxes.reread = reread;
+                let muxes = Arc::new(muxes);
+                {
+                    let muxes = Arc::clone(&muxes);
+                    std::thread::spawn(move || muxes.watch());
+                }
+                let e = Self {
+                    muxes,
+                    sink,
+                    fail,
+                    reads,
+                    sessions,
+                };
+                e.muxes.view(MuxKind::Tmux, Some("/path/to/tmux-1000/a"));
+                e.until("the source is up", |r| r.events.is_some());
+                e
+            }
+
+            fn record(&self) -> PollerRecord {
+                self.muxes.records().pop().expect("a poller")
+            }
+
+            /// Wait up to 5 seconds for `ok` of the poller's record.
+            fn until(&self, what: &str, ok: impl Fn(&PollerRecord) -> bool) -> Duration {
+                let start = Instant::now();
+                while !ok(&self.record()) {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(5),
+                        "{what}: {:?}",
+                        self.record()
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                start.elapsed()
+            }
+
+            fn note(&self, note: Note) {
+                lock(&self.sink)
+                    .as_ref()
+                    .expect("connected")
+                    .send(note)
+                    .expect("the source listens");
+            }
+
+            fn reads(&self) -> usize {
+                self.reads.load(AtomicOrdering::SeqCst)
+            }
+
+            fn sessions_held(&self) -> usize {
+                self.muxes.held().sessions.len()
+            }
+        }
+
+        /// With its event source up, an idle server is read once (the full read on
+        /// connecting) and then not again until the safety re-read, however often a
+        /// surface asks; and it is served as current.
+        #[test]
+        fn an_idle_server_with_events_is_not_polled() {
+            let e = Evented::start(Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(300));
+            let settled = e.reads();
+            for _ in 0..20 {
+                let v = e.muxes.view(MuxKind::Tmux, Some("/path/to/tmux-1000/a"));
+                assert!(crate::unix_now() - v.at <= 1, "served as current: {v:?}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert_eq!(e.reads(), settled, "no read past the events in 2 seconds");
+            assert!(settled <= 2, "{settled} reads");
+            assert_eq!(e.record().every_ms, 60_000);
+        }
+
+        /// An event is read at once (after the debounce), and a burst is one read.
+        #[test]
+        fn an_event_is_read_within_200_ms() {
+            let e = Evented::start(Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(300));
+            let before = e.reads();
+            e.sessions.store(2, AtomicOrdering::SeqCst);
+            for _ in 0..5 {
+                e.note(Note::Changed("%window-add".into()));
+            }
+            let start = Instant::now();
+            while e.sessions_held() != 2 {
+                assert!(start.elapsed() < Duration::from_secs(2), "never read");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(
+                start.elapsed() < Duration::from_millis(200),
+                "{:?}",
+                start.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(e.reads(), before + 1, "a burst is one read");
+            assert_eq!(e.record().missed, 0);
+        }
+
+        /// Events that never pause for the debounce (titles animating in several
+        /// Rex blocks) still let a read through within [`DEBOUNCE_MAX`].
+        #[test]
+        fn an_endless_burst_is_still_read() {
+            let e = Evented::start(Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(300));
+            e.sessions.store(2, AtomicOrdering::SeqCst);
+            let start = Instant::now();
+            while e.sessions_held() != 2 {
+                assert!(start.elapsed() < Duration::from_secs(2), "never read");
+                e.note(Note::Changed("title_changed".into()));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                start.elapsed() < Duration::from_millis(300),
+                "{:?}",
+                start.elapsed()
+            );
+        }
+
+        /// The safety re-read finds a change no event announced, and counts it.
+        #[test]
+        fn the_safety_reread_counts_a_missed_change() {
+            let e = Evented::start(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(100));
+            e.sessions.store(3, AtomicOrdering::SeqCst);
+            let took = e.until("the re-read", |r| r.missed == 1);
+            assert!(took < Duration::from_secs(3), "{took:?}");
+            assert_eq!(e.sessions_held(), 3);
+        }
+
+        /// A change the safety re-read finds just before its event comes (a title
+        /// tmux checks once a second) is not missed.
+        #[test]
+        fn a_late_event_is_not_missed() {
+            let e = Evented::start(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(100));
+            e.sessions.store(3, AtomicOrdering::SeqCst);
+            e.until("the re-read", |_| e.sessions_held() == 3);
+            e.note(Note::Changed("%subscription-changed".into()));
+            std::thread::sleep(MISSED_GRACE + Duration::from_millis(500));
+            assert_eq!(e.record().missed, 0);
+        }
+
+        /// A source that drops is polled meanwhile, with a warning, and connected
+        /// again after the back-off, with a full read.
+        #[test]
+        fn a_dropped_source_is_polled_until_it_reconnects() {
+            let e = Evented::start(Duration::from_secs(60));
+            *lock(&e.fail) = true;
+            e.note(Note::Gone("the server went away".into()));
+            e.until("down", |r| r.events.is_none() && r.down.is_some());
+            let down = e.reads();
+            std::thread::sleep(PANES_EVERY * 2 + Duration::from_millis(200));
+            assert!(e.reads() > down, "polled while down");
+            assert_eq!(e.record().every_ms, 1000);
+            // Changed after the last poll: the full read on connecting finds it.
+            e.sessions.store(4, AtomicOrdering::SeqCst);
+            *lock(&e.fail) = false;
+            e.until("up again", |r| r.events.is_some() && r.down.is_none());
+            let start = Instant::now();
+            while e.sessions_held() != 4 {
+                // Nothing announced the change: only a full read on reconnecting,
+                // or the poll before it, finds it.
+                assert!(start.elapsed() < Duration::from_secs(3), "no full read");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// A poller dropped (idle, evicted) stops its event source.
+        #[test]
+        fn a_dropped_poller_stops_its_source() {
+            let e = Evented::start(Duration::from_secs(60));
+            let sink = lock(&e.sink).clone().expect("connected");
+            lock(&e.muxes.pollers).clear();
+            let start = Instant::now();
+            while sink.send(Note::Changed("x".into())).is_ok() {
+                assert!(start.elapsed() < Duration::from_secs(3), "still listening");
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
 
         /// One poller per (multiplexer, server): each reads its own server, named to

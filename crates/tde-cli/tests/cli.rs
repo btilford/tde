@@ -40,6 +40,8 @@ fn spawn(program: impl AsRef<std::ffi::OsStr>) -> Command {
         dir
     });
     cmd.env("XDG_RUNTIME_DIR", run);
+    // A surface starts a daemon when none answers: never in a test.
+    cmd.env("TDE_DAEMON_AUTOSTART", "0");
     // A tmux server passes the environment of the client that started it to every
     // pane, and some panes run tde (a nav, a status line): never on the user's
     // home, config or state (`tde.db`, the event log). Commands that start tde
@@ -1336,7 +1338,16 @@ fn keys_export_prints_bind_lines_for_each_mux() {
     let dir = scratch("keys-export");
     let p = dir.join("config.yaml");
     let tmux = stdout(&tde_with(&p, &["keys", "export", "tmux"]));
-    assert!(tmux.contains("bind-key C-s if-shell -F"), "{tmux}");
+    assert!(tmux.contains("bind-key C-s run-shell -C"), "{tmux}");
+    assert!(
+        tmux.contains("'tde portal --client #{client_name}'"),
+        "{tmux}"
+    );
+    // tmux's session picker without tde's control session.
+    assert!(
+        tmux.contains("bind-key s choose-tree -Zs -f '#{?@tde-control,0,1}'"),
+        "{tmux}"
+    );
     let rex = stdout(&tde_with(&p, &["keys", "export", "rex"]));
     assert!(
         rex.contains("rex.bind(\"ctrl+b>ctrl+s\", \"tde_portal\")"),
@@ -3537,11 +3548,15 @@ fn exported_popup_conditions_pick_the_size_in_real_tmux() {
         &dir.join("config.yaml"),
         &["keys", "export", "tmux"],
     ));
+    // A surface's popup runs through `run-shell -C`, so its quotes are escaped once.
     let mut conds: Vec<&str> = out
-        .match_indices("if-shell -F \"")
-        .map(|(at, m)| {
+        .match_indices("if-shell -F ")
+        .filter_map(|(at, m)| {
             let rest = &out[at + m.len()..];
-            &rest[..rest.find('"').expect("closing quote")]
+            let rest = rest
+                .strip_prefix("\\\"")
+                .or_else(|| rest.strip_prefix('"'))?;
+            Some(&rest[..rest.find(['"', '\\']).expect("closing quote")])
         })
         // The which-key's replay tests its own option, not the width.
         .filter(|c| c.contains("client_width"))
@@ -3964,7 +3979,10 @@ fn keys_export_prints_a_bind_line_for_each_view_with_a_key() {
         .lines()
         .find(|l| l.starts_with("bind-key A "))
         .unwrap_or_else(|| panic!("{tmux}"));
-    assert!(line.contains("'tde portal --view agents'"), "{line}");
+    assert!(
+        line.contains("'tde portal --view agents --client #{client_name}'"),
+        "{line}"
+    );
     assert!(!tmux.contains("--view plain"), "{tmux}");
     let rex = stdout(&tde_with(&p, &["keys", "export", "rex"]));
     assert!(
@@ -6633,6 +6651,11 @@ mod configure {
             .env("TDE_STATE_DIR", home.join("state"))
             .env_remove("TDE_CONFIG")
             .env_remove("CLAUDE_CONFIG_DIR");
+        // The actions section probes the PATH (`gh extension list`): an empty one
+        // here, never the developer's. A test that wants tools passes its own.
+        let empty = home.join("empty-bin");
+        fs::create_dir_all(&empty).expect("mkdir");
+        cmd.env("PATH", &empty);
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -6697,6 +6720,7 @@ mod configure {
             "keys",
             "theme",
             "groups",
+            "actions",
             "dispatch",
         ] {
             assert!(out.contains(&format!(" {s} ──")), "{s}: {out}");
@@ -6743,6 +6767,86 @@ mod configure {
             stdout(&o)
         );
         assert_eq!(fs::read_to_string(&path).expect("written"), example());
+    }
+
+    /// A scratch `bin` with these programs, each a script that prints `out`.
+    #[cfg(unix)]
+    fn fake_bin(dir: &Path, programs: &[(&str, &str)]) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bin_dir = dir.join("bin");
+        fs::create_dir_all(&bin_dir).expect("mkdir");
+        for (name, out) in programs {
+            let p = bin_dir.join(name);
+            fs::write(&p, format!("#!/bin/sh\nprintf '{out}'\n")).expect("write");
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        bin_dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn actions_offer_the_presets_on_the_path_and_add_none_without_a_terminal() {
+        let dir = scratch("configure-actions");
+        let path = dir.join("config.yaml");
+        fs::write(&path, example()).expect("write");
+        // tuicr, lazygit, and gh with the dash extension.
+        let bin_dir = fake_bin(
+            &dir,
+            &[
+                ("tuicr", ""),
+                ("lazygit", ""),
+                (
+                    "gh",
+                    "gh act\\tnektos/gh-act\\tv1\\ngh dash\\tdlvhdr/gh-dash\\tv4\\n",
+                ),
+            ],
+        );
+        let o = run_with(&path, &["actions", "--dry-run"], &[("PATH", &bin_dir)]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let out = stdout(&o);
+        assert!(out.contains(" actions ──"), "{out}");
+        assert!(
+            out.contains("No terminal: none added of tuicr, lazygit, gh-dash."),
+            "{out}"
+        );
+        assert!(out.contains("nothing to change"), "{out}");
+        // Not run in tmux (the test clears TMUX): no keys to import, and it says so.
+        assert!(out.contains("Not in tmux"), "{out}");
+        let o = run_with(&path, &["actions", "--yes"], &[("PATH", &bin_dir)]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&path).expect("read"), example());
+        assert_eq!(backups(&dir), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gh_dash_needs_the_extension_and_an_action_you_have_is_not_offered() {
+        let dir = scratch("configure-actions-have");
+        let path = dir.join("config.yaml");
+        let mine = "actions:\n  - name: tuicr\n    run: tuicr\n";
+        fs::write(&path, mine).expect("write");
+        let bin_dir = fake_bin(
+            &dir,
+            &[
+                ("tuicr", ""),
+                ("lazydocker", ""),
+                ("gh", "gh act\\tnektos/gh-act\\tv1\\n"),
+            ],
+        );
+        let o = run_with(&path, &["actions", "--dry-run"], &[("PATH", &bin_dir)]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let out = stdout(&o);
+        assert!(
+            out.contains("No terminal: none added of lazydocker."),
+            "{out}"
+        );
+        assert_eq!(fs::read_to_string(&path).expect("read"), mine);
+        // Nothing on the PATH: nothing to add.
+        let empty = dir.join("empty");
+        fs::create_dir_all(&empty).expect("mkdir");
+        let o = run_with(&path, &["actions", "--dry-run"], &[("PATH", &empty)]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(stdout(&o).contains("Nothing to add."), "{}", stdout(&o));
     }
 
     #[test]
@@ -6939,7 +7043,7 @@ mod configure {
             return;
         };
         // A terminal that fits it gets the full-screen form; q leaves it.
-        t.wait_for("%0", "SECTIONS · 1 of 9");
+        t.wait_for("%0", "SECTIONS · 1 of 10");
         press(&t, &["q"]);
         let screen = t.wait_for("%0", "tde-exit=0");
         assert!(screen.contains("quit: nothing written"), "{screen}");
@@ -7252,10 +7356,13 @@ fn keys_export_binds_prefix_a_d_to_the_dashboard_and_reports_a_clash() {
         .find(|l| l.starts_with("bind-key -T tde-nav d "))
         .unwrap_or_else(|| panic!("no dash bind: {out}"));
     assert!(
-        line.contains("display-popup -E") && line.contains("'tde dash'"),
+        line.contains("display-popup -E") && line.contains("'tde dash --client #{client_name}'"),
         "{line}"
     );
-    assert!(line.contains("'tde dash --full'"), "{line}");
+    assert!(
+        line.contains("'tde dash --full --client #{client_name}'"),
+        "{line}"
+    );
     let o = export("rex");
     assert!(
         stdout(&o).contains(r#"rex.bind("ctrl+b>a>d", "tde_dash")"#),
@@ -8113,7 +8220,7 @@ fn keys_export_adds_prefix_a_a_beside_the_nav_toggle() {
     // One `a` bind, the nav's; the attention key is the second key in its table.
     assert_eq!(out.matches("switch-client -T tde-nav").count(), 1, "{out}");
     assert!(out.contains("bind-key -T tde-nav n run-shell"), "{out}");
-    assert!(out.contains("bind-key -T tde-nav a if-shell"), "{out}");
+    assert!(out.contains("bind-key -T tde-nav a run-shell -C"), "{out}");
     assert!(out.contains("tde portal --attention"), "{out}");
     assert!(
         export("rex").contains(r#"rex.bind("ctrl+b>a>a", "tde_attention")"#),
@@ -8122,7 +8229,7 @@ fn keys_export_adds_prefix_a_a_beside_the_nav_toggle() {
     );
     // Its own key, or none.
     fs::write(&p, "keys:\n  attention: [X]\n").expect("write");
-    assert!(export("tmux").contains("bind-key X if-shell"));
+    assert!(export("tmux").contains("bind-key X run-shell -C"));
     fs::write(&p, "keys:\n  attention: []\n").expect("write");
     assert!(!export("tmux").contains("--attention"));
     // The same keys as the nav toggle, or a key another bind uses, are refused.
@@ -8435,7 +8542,7 @@ fn status_never_sets_the_multiplexer_status_line() {
              for a in \"$@\"; do printf '%s\\n' \"$a\" >> '{log}'; done\n\
              echo -- >> '{log}'\n\
              case \"$1 $2\" in\n\
-             \"list-sessions -F\") echo '$1|~|1|~|1700000000|~|1699990000|~|work';;\n\
+             \"list-sessions -F\") echo '$1|~|1|~|1700000000|~|1699990000|~||~|work';;\n\
              \"list-windows -a\") echo '@1|~|1|~|$1|~|main';;\n\
              \"list-panes -a\") echo '%2|~|@1|~||~||~||~||~|0|~|4242|~|zsh|~|{work}';;\n\
              \"list-panes -s\") echo '1|~|1|~|%2';;\n\
@@ -10787,4 +10894,155 @@ fn a_bind_on_a_tde_key_is_refused_unless_it_overrides() {
         err.contains("config.yaml:3:8: keys.global.g: no action named \"nosuch\""),
         "{err}"
     );
+}
+
+#[test]
+fn hook_tde_writes_an_event_an_action_can_be_on_and_refuses_others() {
+    let dir = scratch("hook-tde-notice");
+    let state = dir.to_str().expect("utf-8");
+    let o = tde_piped(
+        &["hook", "tde", "pipeline.failed"],
+        "",
+        &[("TDE_STATE_DIR", state), ("TMUX_PANE", "%4")],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let log = read_events(&dir);
+    assert!(
+        log.contains(r#""type":"notice","event":"pipeline.failed""#),
+        "{log}"
+    );
+    assert!(log.contains(r#""tmux":"%4""#), "{log}");
+    let o = tde_piped(
+        &["hook", "tde", "pipeline.fail"],
+        "",
+        &[("TDE_STATE_DIR", state)],
+    );
+    assert_eq!(o.status.code(), Some(2), "a typo is seen");
+    assert!(stderr(&o).contains("mr.opened, pipeline.failed, plan.changed"));
+    assert_eq!(read_events(&dir).lines().count(), 1);
+}
+
+/// A config with an action on `agent.done`, for the sample's finished agent.
+fn suggest_config(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    let path = dir.join("config.yaml");
+    fs::write(
+        &path,
+        "actions:\n  - name: review\n    run: tuicr\n    on: [agent.done]\n    open: split\n",
+    )
+    .expect("write config");
+    path
+}
+
+#[test]
+fn the_status_bar_shows_the_suggested_action_in_its_line_and_json() {
+    let config = suggest_config("status-suggested");
+    let p = config.to_str().expect("utf-8");
+    let o = tde(&["--config", p, "status", "--json", "--fake"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
+    assert_eq!(v["suggestion"]["action"], "review", "{v}");
+    assert_eq!(v["suggestion"]["event"], "agent.done", "{v}");
+    let o = tde(&[
+        "--config", p, "status", "--line", "--fake", "--width", "220",
+    ]);
+    assert!(
+        stdout(&o).contains("! review · agent.done · "),
+        "{}",
+        stdout(&o)
+    );
+    // No action on an event: no segment, and null in the JSON.
+    let o = tde(&["status", "--json", "--fake"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
+    assert!(v["suggestion"].is_null(), "{v}");
+}
+
+#[test]
+fn run_suggested_opens_the_newest_suggestion_or_drops_it() {
+    let config = suggest_config("run-suggested");
+    let p = config.to_str().expect("utf-8");
+    let o = tde(&["--config", p, "run", "--suggested", "--fake"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("open split review"), "{}", stdout(&o));
+    assert!(!stdout(&o).contains("focus off"), "{}", stdout(&o));
+    let o = tde(&["--config", p, "run", "--suggested", "--no-focus", "--fake"]);
+    assert!(
+        stdout(&o).contains("open split review (focus off)"),
+        "{}",
+        stdout(&o)
+    );
+    let o = tde(&[
+        "--config",
+        p,
+        "run",
+        "--suggested",
+        "--beside",
+        "%3",
+        "--fake",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    // Its target is the suggestion's own row: never one given.
+    let o = tde(&[
+        "--config",
+        p,
+        "run",
+        "--suggested",
+        "--target",
+        "%3",
+        "--fake",
+    ]);
+    assert!(!o.status.success());
+    let o = tde(&["--config", p, "run", "--suggested", "--dismiss", "--fake"]);
+    assert!(
+        stdout(&o).starts_with("dismissed review on "),
+        "{}",
+        stdout(&o)
+    );
+    // Dismissing opens nothing: where or how it would open is refused.
+    for flag in [
+        &["--beside", "%3"][..],
+        &["--no-focus"],
+        &["--here"],
+        &["--print"],
+    ] {
+        let mut args = vec!["--config", p, "run", "--suggested", "--dismiss", "--fake"];
+        args.extend_from_slice(flag);
+        let o = tde(&args);
+        assert_eq!(o.status.code(), Some(2), "{flag:?}: {}", stderr(&o));
+        assert!(stderr(&o).contains("cannot be used with"), "{}", stderr(&o));
+    }
+    let o = tde(&["run", "--suggested", "--fake"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("nothing is suggested"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+/// One-shot commands read for themselves: none starts a daemon, even where
+/// surfaces would (no `TDE_DAEMON_AUTOSTART=0`).
+#[test]
+fn one_shot_commands_never_start_a_daemon() {
+    let dir = scratch("one-shot-no-daemon");
+    let state = dir.join("state");
+    for args in [
+        &["status", "--json"][..],
+        &["status", "--line"][..],
+        &["snapshot", "--json"][..],
+    ] {
+        let o = bin()
+            .args(args)
+            .env_remove("TDE_CONFIG")
+            .env_remove("TDE_DAEMON_AUTOSTART")
+            .env("TDE_STATE_DIR", &state)
+            .output()
+            .expect("run tde");
+        assert!(o.status.code().is_some(), "{o:?}");
+        assert!(
+            !state.join("daemon.log").exists(),
+            "tde {} started a daemon",
+            args.join(" ")
+        );
+    }
 }

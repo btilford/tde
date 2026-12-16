@@ -5,7 +5,7 @@
       "description": "One custom action, an entry of `actions:`.",
       "properties": {
         "auto": {
-          "description": "Open on its `on` events without asking. Needs `on`.",
+          "description": "Open on its `on` events without asking, once, beside the event's pane and\nwithout taking focus; at most once per row every five minutes. In zellij,\nwhich cannot open a pane without focus, it is only suggested. Needs `on`.",
           "type": "boolean"
         },
         "bind": {
@@ -37,7 +37,7 @@
           "type": "string"
         },
         "on": {
-          "description": "Events it is suggested on: `agent.done`, `mr.opened`, `pipeline.failed`,\n`plan.changed`. Read and checked; the suggestions come in a later release.",
+          "description": "Events it is suggested on: `agent.done`, `mr.opened`, `pipeline.failed`,\n`plan.changed`. The nav and the status bar offer it on one key (`!`, and\n`prefix a !`) when one happens in a pane it applies to.",
           "items": {
             "$ref": "#/$defs/Event"
           },
@@ -337,6 +337,20 @@
       ],
       "description": "`default`, `dim` (default foreground, dim), `inverse` (for `bg.selected`: reverse video), one of the 16 ANSI color names, `color0` to `color255` (a 256-color palette slot), or a quoted \"#rrggbb\"."
     },
+    "DaemonConfig": {
+      "additionalProperties": false,
+      "description": "`daemon:` in the config file.",
+      "properties": {
+        "reread": {
+          "default": 60,
+          "description": "Seconds between the daemon's safety re-reads of a multiplexer server it\nfollows by events (tmux control mode, Rex's control API): a change no event\nannounced shows within this. `60` (the default); at least `5`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "DefaultMux": {
       "description": "The config's `default_mux`: the multiplexer to use when tde runs inside none\n(decision 12), or `none` to use no multiplexer there.",
       "oneOf": [
@@ -433,7 +447,7 @@
       "type": "object"
     },
     "Event": {
-      "description": "An event an action is suggested on (`on:`). Read and checked now; the\nsuggestion it drives comes with the hook event log's surfaces.",
+      "description": "An event an action is suggested on (`on:`), as the hook event log records it\n(decision 25): `agent.done` is an agent's finished turn, the others come from\n`tde hook tde <event>`.",
       "oneOf": [
         {
           "const": "agent.done",
@@ -2711,6 +2725,13 @@
         "$ref": "#/$defs/BookmarkDef"
       },
       "type": "array"
+    },
+    "daemon": {
+      "$ref": "#/$defs/DaemonConfig",
+      "default": {
+        "reread": 60
+      },
+      "description": "The daemon: `daemon.reread`, the seconds between its safety re-reads of a\nmultiplexer it follows by events."
     },
     "default_mux": {
       "$ref": "#/$defs/DefaultMux",

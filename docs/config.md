@@ -89,6 +89,7 @@ in this order; with one, only that one, as often as you like.
 | `keys` | The preset, the multiplexer prefix, and tde's sub-prefix (the `a` in `a n`, `a a`, `a c`, `a d`) | `keys.preset`, `keys.prefix`, `keys.nav_toggle`, `keys.attention`, `keys.context_toggle`, `keys.dash` |
 | `theme` | The icon set; full screen, also every `theme:` color, with a swatch | `icons` (or `icons.set` when `icons` is a map), `theme.<token>` |
 | `groups` | New groups, each a name and its directories | appends to `groups` |
+| `actions` | Which [presets](actions.md#presets) to add, for the tools on the PATH that `actions:` lacks (none checked by default); whether each takes the key tmux binds the tool to (only when run inside tmux) | appends to `actions` |
 | `dispatch` | Nothing yet: filling idle capacity (decision 48) arrives with the dashboard's Dispatch tab | nothing |
 
 ### Full screen or a line prompt
@@ -106,7 +107,7 @@ is added only when it is not `C-b`, the preset only when it is not `vi`), and fo
 theme the colors the answers need (`ANSI 16`; `256 colors` once one is `color16` or
 above; `custom RGB` once one is `#rrggbb`) and the icon set. Hosts and dispatch say
 `nothing yet`. Under 120 columns the section list goes: a one-line strip of its marks
-(`3/9 layout ✓✓◔○○○○○○`) heads the questions instead, and under 80 the preview moves
+(`3/10 layout ✓✓◔○○○○○○○`) heads the questions instead, and under 80 the preview moves
 below the questions.
 
 The preview is drafted on a worker, so the form draws and takes keys at once. Until
@@ -121,12 +122,12 @@ again.
 | `j` `k` | the row |
 | `g` `G` | the first or last row |
 | `h` `l` | the previous or next value (a choice, on or off, a color; `default` unsets a color) |
-| `space` | check an agent's hooks, or the next value |
+| `space` | check an agent's hooks or a preset, or the next value |
 | `i` `e` | type a value: a key, a color (`color0` to `color255`, `"#rrggbb"`) |
 | `a` | add a group: its name, then its directories |
 | `x` `d` | remove a group added |
 | `⏎` | the next section |
-| `b` | back a section; `1` to `9` go to that section, `Tab` opens the section list |
+| `b` | back a section; `1` to `9` go to that section, `0` to review and write, `Tab` opens the section list |
 | `C-d` `C-u` | scroll the preview |
 | `w` `p` `n` | at "review and write": write (and install the hooks), print the YAML, skip |
 | `q`, `C-c` | quit: nothing written, nothing installed |
@@ -155,8 +156,9 @@ below).
 On the line prompt Enter keeps the answer in brackets (the current value). `q` at a
 choice, or Ctrl-D at any question, quits with nothing written.
 
-`tde configure --fake` opens the form on sample data (a first install, tmux on the
-PATH, the config behind a stow link) and writes nothing: what the screenshots show.
+`tde configure --fake` opens the form on sample data (a first install, tmux, tuicr,
+lazygit and `gh dash` on the PATH, tmux keys for tuicr and `gh dash`, the config behind
+a stow link) and writes nothing: what the screenshots show.
 Only its look comes from your config (`--config` or `TDE_CONFIG`): the theme and icons,
 so a theme such as a `bg.focus` fill can be seen on the form.
 
@@ -204,8 +206,9 @@ How it behaves:
   every question keeps the current value, so `--yes` changes nothing you set. That
   includes `default_mux` on a first run: the documented default stays, whatever is on
   the PATH, because nobody was asked. A choice whose current value is not one of its
-  options stops the run with an error instead. Agent hooks are never installed without
-  a terminal.
+  options stops the run with an error instead. Agent hooks are never installed, and no
+  preset is added, without a terminal: the actions section lists the presets it would
+  offer and adds none.
 - **A symlink** (stow) is never replaced. It says where the link points, shows the diff,
   then offers `w` write through the link (and install the listed hooks), `p` print the
   YAML (to copy into your dotfiles yourself; no hooks), or `n` skip both. `--yes` writes
@@ -535,6 +538,7 @@ Every tde key from a pane sits behind one sub-prefix, `prefix a` (the first key 
 | `d` | the dashboard (`keys.dash`) |
 | `o` | observe a service: asks which, then `tde observe` ([observe.md](observe.md#from-a-pane-prefix-a-o)) |
 | `x` | then an action's `key`: `tde run <name>` on the pane ([actions.md](actions.md)); shown once an action has a `key`. In tmux the which-key opens again, listing them |
+| `!` | the suggested action, on its own row (`tde run --suggested`, [actions.md](actions.md#suggestions-on-and-auto)) |
 | `a` | the next item that needs you (`keys.attention`) |
 | `b` | back to the nav after a go (`tde nav --back`) |
 | `?` | every key, searchable ([the key menu](#the-key-menu-tde-keys---menu), `tde keys --menu`) |
@@ -581,9 +585,11 @@ rex.action({
 ```
 
 `prefix a o` runs the action `tde_observe` the same way, printed after its bind: the
-same float, `label = "tde · observe"`, running `{ "tde", "observe" }`.
+same float, `label = "tde · observe"`, running `{ "tde", "observe" }`. `prefix a !`
+runs `tde_suggested`: the same float, `label = "tde · suggested"`, running
+`{ "tde", "run", "--suggested", "--here" }`.
 
-`p`, `'`, `:`, `o`, `x` and `?` are the sub-prefix's own: a two-key `keys.attention`,
+`p`, `'`, `:`, `o`, `x`, `!` and `?` are the sub-prefix's own: a two-key `keys.attention`,
 `keys.dash` or `keys.context_toggle` that starts with the sub-prefix may not use them.
 
 **Upgrading: `x` is new.** It is reserved for [actions](actions.md) whether or not
@@ -652,7 +658,7 @@ Off a terminal (piped, say), `tde keys --menu` prints the `tde keys` list instea
 ### The dashboard key
 
 `tde keys export` prints `prefix a d` for the [dashboard](dash.md) (`keys.dash`,
-default `a d`). In tmux it opens `tde dash` in a popup the size the portal's float
+default `a d`). In tmux it opens `tde dash --client '#{client_name}'` in a popup the size the portal's float
 gets (80% x 70%), and `tde dash --full`, the phone layout, over the whole window below
 60 columns. In Rex it binds the action `tde_dash`, which your `keys.lua` defines beside
 `tde_portal`. It shares the `a` key table with `prefix a n` and `prefix a a`: in tmux
@@ -714,6 +720,36 @@ command, such as plain `tde` to look it up on the agent's PATH. Looking at a res
 hook event log (one place, with done-unseen), so the nav, the portal and the context
 sidebar agree. A stalled agent that moves again is working again. Idle agents still go
 quiet after 15 minutes; a working one never does, it stalls instead.
+
+### The client a surface follows
+
+A surface acts for the client that opened it: a switch from the portal, the dashboard
+or the nav moves that client, not whichever one tmux would pick. The binds `tde keys
+export tmux` prints pass it: the portal and dashboard popups run through `run-shell -C`,
+which puts `#{client_name}` into their command as `--client` (tmux expands no format in
+a popup's own command), and the nav's binds pass `--client '#{client_name}'`. In Rex,
+pass `ctx.client_id` from each action that runs a tde surface (`tde_portal`,
+`tde_dash`, `tde_nav`, `tde_context`): `tde portal --float --client ` .. `ctx.client_id`.
+In a popup, a surface takes focus from its client too: which session it is on, and
+the pane it shows. A surface started without `--client` in a popup or `run-shell` acts for
+the client tmux names there, or the most recently active one of its own session; never
+for tde's control client. When it picks among several clients it says so, as
+`tde: acting for <client>, the most recently active of <N> clients`, on that client's
+status line and in tmux's message log (`show-messages`). Pass `--client` to choose.
+
+### The session picker
+
+The daemon follows tmux through a control client in a session of tde's own, `_tde`
+([daemon.md](daemon.md#tmux-one-control-client-per-server-in-_tde)). Every tde surface
+hides it; tmux's own picker does not. `tde keys export tmux` therefore also prints
+
+```tmux
+bind-key s choose-tree -Zs -f '#{?@tde-control,0,1}'
+```
+
+tmux's default `prefix s` with a filter that leaves out sessions marked `@tde-control`
+(it is left out when the export binds `prefix s` itself). Other pickers take the same
+filter: `tmux list-sessions -f '#{?@tde-control,0,1}'` for a sesh or sessionizer script.
 
 ### Collisions
 
@@ -922,7 +958,9 @@ and one action per letter (`tde_jump_a`, and `tde_jump_upper_a` for `A`), define
 pressed the key (`tde jump a --client '#{client_name}'`), so the switch goes to that
 client when several are attached.
 
-The tmux lines pick the popup size with `if-shell` on `client_width`, because tmux does
+The portal's lines run through `run-shell -C`, which expands `#{client_name}` into
+`tde portal --client` (see [The client a surface follows](#the-client-a-surface-follows)).
+They pick the popup size with `if-shell` on `client_width`, because tmux does
 not expand formats in `display-popup -w` and `-h`. The test is numeric,
 `if-shell -F "#{e|<|:#{client_width},60}"`: tmux's plain `#{<:...}` compares strings, so
 `#{<:100,60}` is true and a 100-column client would get the whole-window popup. Copy the
@@ -942,7 +980,8 @@ rex.action({
   name = "tde_portal_agents",
   title = "tde portal: agents",
   run = function(ctx)
-    -- run `tde portal --float --view agents` here
+    -- run `tde portal --float --view agents --client ` .. ctx.client_id here,
+    -- so the portal follows the client that pressed the key
   end,
 })
 ```
@@ -1024,6 +1063,19 @@ with their agents, cards and last output) or `condensed` (one row per session, w
 `--dense` gives). `tde configure` asks it (decision 44). `z` switches either way once it
 is open; `--dense` opens it condensed and `--no-dense` full, whatever `nav.start` says.
 The phone's `--full` is never condensed. The nav `prefix a n` opens reads it too.
+
+## Daemon
+
+`daemon.reread` (default `60`, at least `5`) is the seconds between the daemon's safety
+re-reads of a multiplexer server it follows by events (tmux control mode, Rex's control
+API): a change no event announced shows within this, and is counted as missed in
+`tde daemon status`. A server whose events are down is polled about once a second
+whatever this says. See [daemon.md](daemon.md#the-multiplexer-cache).
+
+```yaml
+daemon:
+  reread: 60
+```
 
 ## MCP
 

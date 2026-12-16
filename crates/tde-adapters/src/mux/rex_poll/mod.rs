@@ -178,6 +178,14 @@ impl RexPoller {
         }
     }
 
+    /// The process, title or directory of `blocks` changed: their cached answers
+    /// are dropped, so the next read asks Rex.
+    pub fn blocks_changed(&self, blocks: &[&str]) {
+        if let Some(c) = &self.cache {
+            c.forget_blocks(blocks);
+        }
+    }
+
     /// Why this process read Rex without sharing its reads, if it did since last
     /// asked: the cache could not be locked (its directory cannot be written).
     pub fn take_unshared(&self) -> Option<String> {

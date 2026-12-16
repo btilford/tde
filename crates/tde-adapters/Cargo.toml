@@ -22,5 +22,10 @@ toml.workspace = true
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+# `openpty` for the tmux control-mode tests' user clients: tests only, so release
+# builds do not carry the feature.
+nix = { workspace = true, features = ["term"] }
+
 [lints]
 workspace = true

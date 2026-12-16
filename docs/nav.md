@@ -105,6 +105,12 @@ row has the bar (`▌`) in the first column and is drawn bold.
   refresh tries again; a git that takes longer leaves its session unplaced until
   it answers.
 
+## Suggested actions
+
+An action with `on:` whose event just happened in a pane ([suggestions](actions.md#suggestions-on-and-auto))
+is offered first in the footer, `! review api`. `!` runs it on that row, wherever the
+cursor is, and focus stays on the nav. `nothing suggested` when there is none.
+
 ## Closing
 
 `x` closes the row under the cursor: an agent's pane, a pane, or on a session's
