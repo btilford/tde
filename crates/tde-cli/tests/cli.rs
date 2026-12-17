@@ -5059,7 +5059,9 @@ fn a_bookmark_made_in_the_portal_lands_in_the_state_file_and_is_never_the_config
     let Some(t) = PrivateTmux::start_sized("bmsave", &cmd, 130) else {
         return;
     };
-    t.wait_for("%0", "All");
+    // The portal draws before its sources load, and `m` on an empty list does
+    // nothing: wait until the session row is selected and previewed.
+    t.wait_for("%0", "SESSION · ");
     t.tmux(&["send-keys", "-t", "%0", "Escape"]);
     // Escape and the next key in one read parse as Alt-m: wait for normal mode.
     t.wait_for("%0", "NORMAL");
