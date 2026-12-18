@@ -1372,7 +1372,7 @@ fn toggle(args: &NavArgs, config: &Config, config_path: &Path) -> Result<ExitCod
             if !navs_in(&tmux, w)?.is_empty() {
                 continue;
             }
-            open_nav(&tmux, w, args, config, config_path)
+            open_nav(&tmux, w, args, config, config_path, true)
         };
         match done {
             Ok(()) => {}
@@ -1407,7 +1407,8 @@ fn fill(mux: &str, args: &NavArgs, config: &Config, config_path: &Path) -> Resul
     let failed = fill_windows(
         &here,
         |w| Ok(!navs_in(&here, w)?.is_empty()),
-        |w| open_nav(&here, w, args, config, config_path),
+        // Never the focus: the user may be typing in that window.
+        |w| open_nav(&here, w, args, config, config_path, false),
     )?;
     for (w, e) in &failed {
         eprintln!("{FILL}: {w}: {e:#}");
@@ -1483,13 +1484,15 @@ fn close_navs(
 }
 
 /// Open a nav in `window`: in its layout's slot when a layout applied there has
-/// one, else a pane of its own on `--side`.
+/// one, else a pane of its own on `--side`, given the focus when `focus` (a toggle
+/// the user pressed), never for `--fill`.
 fn open_nav(
     tmux: &split::Here,
     window: &str,
     args: &NavArgs,
     config: &Config,
     config_path: &Path,
+    focus: bool,
 ) -> Result<()> {
     use crate::split::Panes as _;
     let here = crate::layout::layouts_here(tmux, window)?;
@@ -1518,7 +1521,7 @@ fn open_nav(
     let at = split::Split {
         side,
         size: tde_core::layout::Surface::Nav.default_size(),
-        detached: false,
+        detached: !focus,
     };
     tmux.open(window, at, &argv, MARK, "1")?;
     for w in crate::layout::restore_sizes(tmux, window, &here, &config.layouts)? {

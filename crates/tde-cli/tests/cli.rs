@@ -8017,6 +8017,9 @@ fn nav_fill_keeps_one_nav_in_every_window_and_a_closed_one_closed() {
     wait(4);
     t.tmux(&["run-shell", &fill]);
     wait(7);
+    // The user's pane keeps the focus: --fill never takes it.
+    let active = t.tmux(&["display-message", "-p", "-t", "%0", "#{pane_active}"]);
+    assert_eq!(active.trim(), "1", "{}", t.tmux(&["list-panes", "-a"]));
     let control = t.tmux(&["list-panes", "-s", "-t", "_tde", "-F", "#{pane_id}"]);
     assert_eq!(control.lines().count(), 1, "{control}");
     // Again: every window was seen, nothing changes.
@@ -8050,12 +8053,32 @@ fn nav_fill_keeps_one_nav_in_every_window_and_a_closed_one_closed() {
     wait(7);
     t.tmux(&["run-shell", &fill]);
     wait(8);
+    // A window no fill has seen yet: the toggle must leave it alone.
+    let other = t
+        .tmux(&[
+            "new-window",
+            "-d",
+            "-t",
+            "=second:",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "sleep 60",
+        ])
+        .trim()
+        .to_owned();
+    wait(9);
     // The toggle opens the closed one again, in its own window alone.
     t.tmux(&[
         "run-shell",
         &format!("TMUX_PANE={user} {}", tde("nav --toggle")),
     ]);
-    wait(9);
+    wait(10);
+    let left = t.tmux(&["list-panes", "-t", &other, "-F", "#{pane_id}"]);
+    assert_eq!(left.lines().count(), 1, "{left}");
+    // The toggled window is seen: the next fill gives only the new window a nav.
+    t.tmux(&["run-shell", &fill]);
+    wait(11);
     let first = t.tmux(&["list-panes", "-t", "%0", "-F", "#{pane_id}"]);
     assert_eq!(
         first.lines().count(),
@@ -8142,8 +8165,12 @@ fn the_daemon_keeps_a_nav_in_every_window() {
         .trim()
         .to_owned();
     wait(&w);
-    // Still one nav in the first window.
+    // Settled: still one nav in each, none in tde's control session.
+    std::thread::sleep(std::time::Duration::from_secs(1));
     assert_eq!(navs("%0"), 1);
+    assert_eq!(navs(&w), 1);
+    let control = t.tmux(&["list-panes", "-s", "-t", "_tde", "-F", "#{@tde-nav}"]);
+    assert!(!control.lines().any(|l| l == "1"), "{control}");
 }
 
 /// Review M2, R5 and R6: a pane running `tde nav` by hand, even one carrying a mark

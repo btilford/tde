@@ -556,7 +556,7 @@ mod unix {
                 st.running = true;
             }
             let me = Arc::clone(self);
-            let _ = std::thread::Builder::new()
+            let spawned = std::thread::Builder::new()
                 .name("nav-fill".to_owned())
                 .spawn(move || {
                     loop {
@@ -571,6 +571,11 @@ mod unix {
                         me.run(next);
                     }
                 });
+            if let Err(e) = spawned {
+                // Not stuck on a run that never started: the next kick tries again.
+                lock(&self.state).running = false;
+                eprintln!("tde daemon: nav --fill: {e}");
+            }
         }
 
         fn run(&self, kind: MuxKind) {

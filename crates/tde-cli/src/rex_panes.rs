@@ -274,10 +274,9 @@ impl Panes for RexPanes {
             let Some(session) = str_at(s, &["session_id"]) else {
                 continue;
             };
-            // A session that cannot be viewed (it just ended) is passed over.
-            let Ok(view) = self.view(&session) else {
-                continue;
-            };
+            // A session that cannot be viewed fails the list: a partial one would
+            // prune that session's seen windows and reopen a nav the user closed.
+            let view = self.view(&session)?;
             out.extend(window_ids(&view).map(|w| format!("{session} {w}")));
         }
         Ok(out)
@@ -289,13 +288,24 @@ impl Panes for RexPanes {
         Ok(read_seen()?.iter().any(|w| w == window))
     }
 
+    /// An append: a line under the size of a pipe buffer is written whole, so two
+    /// processes marking at once lose neither.
     fn set_seen(&self, window: &str) -> Result<()> {
-        let mut seen = read_seen()?;
-        if !seen.iter().any(|w| w == window) {
-            seen.push(window.to_owned());
-            write_seen(&seen)?;
+        use std::io::Write as _;
+        if read_seen()?.iter().any(|w| w == window) {
+            return Ok(());
         }
-        Ok(())
+        let path = seen_path()?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        f.write_all(format!("{window}\n").as_bytes())
+            .with_context(|| format!("writing {}", path.display()))
     }
 
     fn prune_seen(&self, live: &[String]) -> Result<()> {
@@ -646,14 +656,15 @@ fn read_seen() -> Result<Vec<String>> {
     }
 }
 
+/// Replace the file with `seen` through a rename, so a reader never sees it half
+/// written.
 fn write_seen(seen: &[String]) -> Result<()> {
     let path = seen_path()?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut text = seen.join("\n");
     text.push('\n');
-    std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))
 }
 
 fn window_in<'a>(view: &'a Value, id: &str) -> Option<&'a Value> {
