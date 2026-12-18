@@ -279,6 +279,59 @@ pub(crate) trait Panes {
     fn keeps(&self, _surface: Surface) -> bool {
         true
     }
+    /// Every window of every session, each once, never one of tde's own control
+    /// session: where `nav.every_window` keeps a nav.
+    fn all_windows(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    /// Whether `nav.every_window` has seen `window`: given it a nav, or found one,
+    /// or `tde nav --toggle` acted there. A seen window never gets another
+    /// automatically, so a nav closed in it stays closed.
+    fn seen(&self, window: &str) -> Result<bool> {
+        let _ = window;
+        Ok(false)
+    }
+    /// Mark `window` seen ([`Panes::seen`]).
+    fn set_seen(&self, window: &str) -> Result<()> {
+        let _ = window;
+        Ok(())
+    }
+    /// Forget the seen windows not in `live`, where the mark outlives its window.
+    fn prune_seen(&self, live: &[String]) -> Result<()> {
+        let _ = live;
+        Ok(())
+    }
+}
+
+/// The tmux window option that marks a window [`Panes::seen`].
+pub(crate) const SEEN: &str = "@tde-nav-seen";
+
+/// `list-windows -a` rows made with [`with_control`], tde's control session's left
+/// out and the two fields in front stripped.
+fn user_rows(list: &str) -> String {
+    use tde_adapters::mux::tmux_control::CONTROL_SESSION;
+    let mut out = String::new();
+    for line in list.lines() {
+        let mut f = line.splitn(3, '\t');
+        let (Some(mark), Some(name), Some(rest)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        if mark == "1" || name == CONTROL_SESSION {
+            continue;
+        }
+        out.push_str(rest);
+        out.push('\n');
+    }
+    out
+}
+
+/// `format` for `list-windows -a`, with the control session's mark and the
+/// session name in front, for [`user_rows`].
+fn with_control(format: &str) -> String {
+    format!(
+        "#{{{}}}\t#{{session_name}}\t{format}",
+        tde_adapters::mux::tmux_control::CONTROL_OPTION
+    )
 }
 
 impl Panes for Tmux {
@@ -287,13 +340,32 @@ impl Panes for Tmux {
     }
 
     fn other_sessions_windows(&self, window: &str) -> Result<Vec<String>> {
-        let list = self.run(&[
-            "list-windows",
-            "-a",
-            "-F",
-            "#{session_id}\t#{window_active}\t#{window_id}",
-        ])?;
-        Ok(other_sessions_windows_of(&list, window))
+        // Never tde's control session: a nav there is a pane nobody sees.
+        let format = with_control("#{session_id}\t#{window_active}\t#{window_id}");
+        let list = self.run(&["list-windows", "-a", "-F", &format])?;
+        Ok(other_sessions_windows_of(&user_rows(&list), window))
+    }
+
+    fn all_windows(&self) -> Result<Vec<String>> {
+        let list = self.run(&["list-windows", "-a", "-F", &with_control("#{window_id}")])?;
+        let mut out: Vec<String> = Vec::new();
+        // Grouped sessions share windows: each once.
+        for id in user_rows(&list).lines() {
+            if !id.is_empty() && !out.iter().any(|w| w == id) {
+                out.push(id.to_owned());
+            }
+        }
+        Ok(out)
+    }
+
+    fn seen(&self, window: &str) -> Result<bool> {
+        let v = self.run(&["show-options", "-wqv", "-t", window, SEEN])?;
+        Ok(v.trim() == "1")
+    }
+
+    fn set_seen(&self, window: &str) -> Result<()> {
+        self.run(&["set-option", "-w", "-t", window, SEEN, "1"])?;
+        Ok(())
     }
 
     fn window_size(&self, window: &str) -> Result<(u16, u16)> {
@@ -404,6 +476,46 @@ impl Panes for Here {
             Self::Tmux(t) => t.keeps(surface),
             Self::Rex(r) => r.keeps(surface),
         }
+    }
+
+    fn all_windows(&self) -> Result<Vec<String>> {
+        match self {
+            Self::Tmux(t) => t.all_windows(),
+            Self::Rex(r) => r.all_windows(),
+        }
+    }
+
+    fn seen(&self, window: &str) -> Result<bool> {
+        match self {
+            Self::Tmux(t) => t.seen(window),
+            Self::Rex(r) => r.seen(window),
+        }
+    }
+
+    fn set_seen(&self, window: &str) -> Result<()> {
+        match self {
+            Self::Tmux(t) => t.set_seen(window),
+            Self::Rex(r) => r.set_seen(window),
+        }
+    }
+
+    fn prune_seen(&self, live: &[String]) -> Result<()> {
+        match self {
+            Self::Tmux(t) => t.prune_seen(live),
+            Self::Rex(r) => r.prune_seen(live),
+        }
+    }
+}
+
+/// The multiplexer `name` names (`tmux` or `rex`), with no window of its own: for
+/// `tde nav --fill`, which the daemon runs, from inside a multiplexer or not, and
+/// which acts on every window. The server is the one `env` names, as the
+/// daemon's own reads find it.
+pub(crate) fn mux_here(name: &str, env: &Env) -> Option<Here> {
+    match name {
+        "tmux" => Some(Here::Tmux(Tmux::current())),
+        "rex" => Some(Here::Rex(Box::new(RexPanes::current(env)))),
+        _ => None,
     }
 }
 
@@ -542,6 +654,15 @@ mod tests {
         assert_eq!(super::other_sessions_windows_of(list, "@1"), ["@3"]);
         assert_eq!(super::other_sessions_windows_of(list, "@3"), ["@2"]);
         assert!(super::other_sessions_windows_of("", "@1").is_empty());
+    }
+
+    /// tde's control session is no user's: its windows are left out by its mark,
+    /// and by its name where the mark is not set.
+    #[test]
+    fn the_control_session_is_left_out_of_window_lists() {
+        let list = "\tapi\t@1\n1\t_tde\t@2\n\t_tde\t@3\n\tweb\t@4\n";
+        assert_eq!(super::user_rows(list), "@1\n@4\n");
+        assert!(super::with_control("#{window_id}").starts_with("#{@tde-control}\t"));
     }
 
     use super::*;

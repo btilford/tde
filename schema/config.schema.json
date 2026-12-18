@@ -1329,6 +1329,11 @@
       "additionalProperties": false,
       "description": "The `nav` section of the config.",
       "properties": {
+        "every_window": {
+          "default": false,
+          "description": "Keep a nav in every window (Rex: tab): the daemon opens one in each window\nit has not seen before, where the nav would open with `tde nav --toggle`.\nA nav closed in a window stays closed there until `tde nav --toggle` opens it\nagain; with this on, the toggle acts on its own window only. Off by default.",
+          "type": "boolean"
+        },
         "share": {
           "$ref": "#/$defs/NavShare",
           "default": "all",
@@ -2829,6 +2834,7 @@
     "nav": {
       "$ref": "#/$defs/NavConfig",
       "default": {
+        "every_window": false,
         "share": "all",
         "start": "full",
         "status_line": "auto"

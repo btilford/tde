@@ -249,6 +249,11 @@ mouse: true
 # The nav: `nav.share`, whether the navs in every session act as one, and
 # `nav.start`, whether it opens full or condensed.
 nav:
+  # Keep a nav in every window (Rex: tab): the daemon opens one in each window
+  # it has not seen before, where the nav would open with `tde nav --toggle`.
+  # A nav closed in a window stays closed there until `tde nav --toggle` opens it
+  # again; with this on, the toggle acts on its own window only. Off by default.
+  every_window: false
   # Whether the navs in every session share their lens, folds, filter and
   # cursor, so they act as one nav: `all` (the default) or `none`.
   # Values: all, none

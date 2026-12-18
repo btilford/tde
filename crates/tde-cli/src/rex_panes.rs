@@ -262,6 +262,51 @@ impl Panes for RexPanes {
         RexPanes::other_sessions_windows(self, window)
     }
 
+    fn all_windows(&self) -> Result<Vec<String>> {
+        let list = self.json(&["ls", "--json"])?;
+        let mut out = Vec::new();
+        for s in list
+            .get("sessions")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            let Some(session) = str_at(s, &["session_id"]) else {
+                continue;
+            };
+            // A session that cannot be viewed (it just ended) is passed over.
+            let Ok(view) = self.view(&session) else {
+                continue;
+            };
+            out.extend(window_ids(&view).map(|w| format!("{session} {w}")));
+        }
+        Ok(out)
+    }
+
+    /// Rex has no window options: the seen windows are lines of a file in the
+    /// state dir ([`SEEN_FILE`]).
+    fn seen(&self, window: &str) -> Result<bool> {
+        Ok(read_seen()?.iter().any(|w| w == window))
+    }
+
+    fn set_seen(&self, window: &str) -> Result<()> {
+        let mut seen = read_seen()?;
+        if !seen.iter().any(|w| w == window) {
+            seen.push(window.to_owned());
+            write_seen(&seen)?;
+        }
+        Ok(())
+    }
+
+    fn prune_seen(&self, live: &[String]) -> Result<()> {
+        let seen = read_seen()?;
+        let kept: Vec<String> = seen.iter().filter(|w| live.contains(w)).cloned().collect();
+        if kept.len() != seen.len() {
+            write_seen(&kept)?;
+        }
+        Ok(())
+    }
+
     /// Not the status bar: the Rex app gives a block at least about 5 rows, so a
     /// 1-row bar would be a band of empty rows.
     fn keeps(&self, surface: Surface) -> bool {
@@ -571,6 +616,46 @@ fn labeled(window: &Value, mark: &str, word: &str) -> Vec<Marked> {
 }
 
 /// The window `id` of a session's view.
+/// The ids of a session view's windows.
+fn window_ids(view: &Value) -> impl Iterator<Item = String> + '_ {
+    view.get("windows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|w| str_at(w, &["window_id"]))
+}
+
+/// The state file of the Rex windows `nav.every_window` has seen, one
+/// `<session id> <window id>` a line.
+const SEEN_FILE: &str = "nav-seen-rex";
+
+fn seen_path() -> Result<PathBuf> {
+    Ok(tde_store::state_dir()?.join(SEEN_FILE))
+}
+
+fn read_seen() -> Result<Vec<String>> {
+    let path = seen_path()?;
+    match std::fs::read_to_string(&path) {
+        Ok(s) => Ok(s
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+fn write_seen(seen: &[String]) -> Result<()> {
+    let path = seen_path()?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let mut text = seen.join("\n");
+    text.push('\n');
+    std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+}
+
 fn window_in<'a>(view: &'a Value, id: &str) -> Option<&'a Value> {
     view.get("windows")?
         .as_array()?

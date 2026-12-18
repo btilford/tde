@@ -38,6 +38,11 @@ pub struct NavConfig {
     /// `--full`) full, whatever this says. Asked by `tde configure` (decision 44);
     /// the default is decision 42's.
     pub start: NavStart,
+    /// Keep a nav in every window (Rex: tab): the daemon opens one in each window
+    /// it has not seen before, where the nav would open with `tde nav --toggle`.
+    /// A nav closed in a window stays closed there until `tde nav --toggle` opens it
+    /// again; with this on, the toggle acts on its own window only. Off by default.
+    pub every_window: bool,
 }
 
 /// `nav.start`.

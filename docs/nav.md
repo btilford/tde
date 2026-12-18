@@ -311,6 +311,34 @@ toggle.
 `nav.share: none` in the config gives each nav its own state, and the toggle acts in
 its own window alone, as before. `--fake` never shares.
 
+## A nav in every window
+
+`nav.every_window: true` keeps a nav in every window of every session (Rex: every tab),
+without a toggle:
+
+```yaml
+nav:
+  every_window: true
+```
+
+- **The daemon places them.** When it reads a window it has not seen before, including
+  every window on its first read, it runs `tde nav --fill`, which opens a nav where
+  `tde nav --toggle` would: in a layout's slot, else a pane of its own on the left.
+  No nav looks for windows itself, so twenty windows cost the multiplexer what one nav
+  does: every nav reads the daemon, which reads the multiplexer once.
+- **A window is handled once.** A window that gets a nav, or has one already, is
+  marked seen (tmux: the window option `@tde-nav-seen`; Rex: `nav-seen-rex` in the state
+  dir), and `--fill` never touches it again. Close a nav and it stays closed.
+- **The toggle acts in its own window** while this is on: `prefix a n` closes or opens
+  this window's nav, whatever `nav.share` says, and the window counts as seen.
+- **What it costs.** Measured on Linux, idle, release build: one window, about 0.4% of
+  one core for the nav and the daemon together; twenty windows, about 4%, with tmux's
+  own server at about 3%. The cost grows with the number of navs, not with the number
+  of tmux reads: the daemon reads tmux once for all of them.
+- **tde's own control session** (`_tde`) never gets one.
+- The daemon must be running: any nav or surface starts it, or `tde daemon --ensure`.
+  It reads the option when it starts, so restart it after changing it.
+
 ## The status line
 
 In Rex the nav carries the [status line](status.md) just above its footer: a layout

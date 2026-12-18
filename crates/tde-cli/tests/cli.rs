@@ -7962,6 +7962,190 @@ fn nav_toggle_opens_and_closes_the_nav_in_every_session() {
     wait(2);
 }
 
+/// `nav.every_window`: `tde nav --fill tmux` (what the daemon runs when a window
+/// appears) opens one nav in every window of every session, never in tde's own
+/// control session, and leaves a window it has seen alone: a nav closed there stays
+/// closed, until `--toggle` in that window, which acts there alone.
+#[cfg(unix)]
+#[test]
+fn nav_fill_keeps_one_nav_in_every_window_and_a_closed_one_closed() {
+    let dir = scratch("nav-fill");
+    let Some(t) = PrivateTmux::start_sized("navfill", "sleep 60", 120) else {
+        return;
+    };
+    t.tmux(&["new-window", "-d", "sleep 60"]);
+    t.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "second",
+        "-x",
+        "120",
+        "-y",
+        "30",
+        "sleep 60",
+    ]);
+    // tde's control session, as the daemon's control client makes it.
+    t.tmux(&["new-session", "-d", "-s", "_tde", "sleep 60"]);
+    t.tmux(&["set-option", "-t", "_tde", "@tde-control", "1"]);
+    std::fs::write(dir.join("every.yaml"), "nav:\n  every_window: true\n").expect("config");
+    let home = dir.display();
+    let tde = |args: &str| {
+        format!(
+            "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+             XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state \
+             TDE_CONFIG={home}/every.yaml XDG_RUNTIME_DIR={home}/run {} {args}",
+            env!("CARGO_BIN_EXE_tde")
+        )
+    };
+    let fill = tde("nav --fill tmux");
+    let all = || {
+        t.tmux(&["list-panes", "-a", "-F", "#{pane_id}"])
+            .lines()
+            .count()
+    };
+    let wait = |want: usize| {
+        for _ in 0..50 {
+            if all() == want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(all(), want, "{}", t.tmux(&["list-panes", "-a"]));
+    };
+    // Three user windows and `_tde`'s one: each user window gets a nav.
+    wait(4);
+    t.tmux(&["run-shell", &fill]);
+    wait(7);
+    let control = t.tmux(&["list-panes", "-s", "-t", "_tde", "-F", "#{pane_id}"]);
+    assert_eq!(control.lines().count(), 1, "{control}");
+    // Again: every window was seen, nothing changes.
+    t.tmux(&["run-shell", &fill]);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    wait(7);
+    // The user closes the nav of the first window; it stays closed.
+    let navs = t.tmux(&["list-panes", "-t", "%0", "-F", "#{pane_id} #{@tde-nav}"]);
+    let (nav, user) = {
+        let rows: Vec<&str> = navs.lines().collect();
+        let nav = rows
+            .iter()
+            .find(|l| l.ends_with(" 1"))
+            .unwrap_or_else(|| panic!("{navs}"));
+        let user = rows
+            .iter()
+            .find(|l| !l.ends_with(" 1"))
+            .unwrap_or_else(|| panic!("{navs}"));
+        (
+            nav.split(' ').next().expect("id").to_owned(),
+            user.split(' ').next().expect("id").to_owned(),
+        )
+    };
+    t.tmux(&["kill-pane", "-t", &nav]);
+    wait(6);
+    t.tmux(&["run-shell", &fill]);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    wait(6);
+    // A new window gets one.
+    t.tmux(&["new-window", "-d", "-t", "=second:", "sleep 60"]);
+    wait(7);
+    t.tmux(&["run-shell", &fill]);
+    wait(8);
+    // The toggle opens the closed one again, in its own window alone.
+    t.tmux(&[
+        "run-shell",
+        &format!("TMUX_PANE={user} {}", tde("nav --toggle")),
+    ]);
+    wait(9);
+    let first = t.tmux(&["list-panes", "-t", "%0", "-F", "#{pane_id}"]);
+    assert_eq!(
+        first.lines().count(),
+        2,
+        "{first}\n{}",
+        t.tmux(&[
+            "list-panes",
+            "-a",
+            "-F",
+            "#{session_name} #{window_id} #{pane_id} #{@tde-nav} #{pane_current_command}"
+        ])
+    );
+}
+
+/// `nav.every_window` end to end: the daemon, with no surface asking it anything,
+/// opens a nav in every window of its tmux server, and in a window made after it
+/// started.
+#[cfg(unix)]
+#[test]
+fn the_daemon_keeps_a_nav_in_every_window() {
+    let dir = scratch("nav-every-daemon");
+    let Some(t) = PrivateTmux::start_sized("navday", "sleep 60", 120) else {
+        return;
+    };
+    std::fs::write(dir.join("every.yaml"), "nav:\n  every_window: true\n").expect("config");
+    let mut daemon = bin()
+        .args([
+            "--config",
+            dir.join("every.yaml").to_str().expect("utf-8"),
+            "daemon",
+        ])
+        .env("HOME", &dir)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .env("XDG_RUNTIME_DIR", dir.join("run"))
+        .env("TMUX", t.tmux_var())
+        .env_remove("TMUX_PANE")
+        .env_remove("REX_SESSION")
+        .env_remove("REX_BLOCK")
+        .env_remove("REX_SERVER")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("daemon");
+    struct Stop<'a>(&'a mut std::process::Child);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _stop = Stop(&mut daemon);
+    let navs = |window: &str| {
+        t.tmux(&["list-panes", "-t", window, "-F", "#{@tde-nav}"])
+            .lines()
+            .filter(|l| *l == "1")
+            .count()
+    };
+    let wait = |window: &str| {
+        for _ in 0..100 {
+            if navs(window) == 1 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("no nav in {window}: {}", t.tmux(&["list-panes", "-a"]));
+    };
+    wait("%0");
+    let session = t
+        .tmux(&["display-message", "-p", "-t", "%0", "#{session_id}"])
+        .trim()
+        .to_owned();
+    let w = t
+        .tmux(&[
+            "new-window",
+            "-d",
+            "-t",
+            &format!("{session}:"),
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "sleep 60",
+        ])
+        .trim()
+        .to_owned();
+    wait(&w);
+    // Still one nav in the first window.
+    assert_eq!(navs("%0"), 1);
+}
+
 /// Review M2, R5 and R6: a pane running `tde nav` by hand, even one carrying a mark
 /// an older tde left, is never closed by `--toggle`; and the nav clears a mark on
 /// its pane when it exits.

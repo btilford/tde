@@ -1064,6 +1064,10 @@ with their agents, cards and last output) or `condensed` (one row per session, w
 is open; `--dense` opens it condensed and `--no-dense` full, whatever `nav.start` says.
 The phone's `--full` is never condensed. The nav `prefix a n` opens reads it too.
 
+`nav.every_window` (off by default) keeps a nav in every window: the daemon opens one in
+each window it has not seen, and a nav you close stays closed. With it on, `prefix a n`
+acts in its own window only. See [nav.md](nav.md#a-nav-in-every-window).
+
 ## Daemon
 
 `daemon.reread` (default `60`, at least `5`) is the seconds between the daemon's safety
