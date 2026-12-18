@@ -536,14 +536,7 @@ mod tests {
     }
 
     fn pane(cwd: &str, command: &str) -> Detail {
-        Detail::Pane {
-            cwd: Some(cwd.into()),
-            command: Some(command.into()),
-            chrome: None,
-            title: None,
-            idle: false,
-            foreground_started: None,
-        }
+        Detail::pane(Some(cwd), Some(command))
     }
 
     /// What the tmux adapter reports: sessions keyed by name with their `$N`.
@@ -587,14 +580,7 @@ mod tests {
             it(
                 "pane:host-a:tmux/%2",
                 "%2",
-                Detail::Pane {
-                    cwd: Some("/path/to/api/src".into()),
-                    command: Some("tde".into()),
-                    chrome: Some("nav".into()),
-                    title: None,
-                    idle: false,
-                    foreground_started: None,
-                },
+                Detail::pane(Some("/path/to/api/src"), Some("tde")).with_chrome(Some("nav".into())),
             )
             .child_of(&id("window:host-a:tmux/@2")),
             it(

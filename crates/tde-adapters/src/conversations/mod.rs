@@ -896,14 +896,7 @@ mod tests {
             "%3",
             h.clone(),
             Profile::Personal,
-            Detail::Pane {
-                cwd: None,
-                command: None,
-                chrome: None,
-                title: None,
-                idle: false,
-                foreground_started: None,
-            },
+            Detail::pane(None, None),
         );
         let live = |session: &str| Live {
             program: "claude".into(),

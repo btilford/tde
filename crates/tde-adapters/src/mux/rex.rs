@@ -1325,36 +1325,15 @@ mod tests {
         let pane = |n: usize| items[n].detail.clone();
         assert_eq!(
             pane(3),
-            Detail::Pane {
-                cwd: Some("/path/to/api/src".to_owned()),
-                command: Some("nvim".to_owned()),
-                chrome: None,
-                title: None,
-                idle: false,
-                foreground_started: None,
-            },
+            Detail::pane(Some("/path/to/api/src"), Some("nvim")),
             "the foreground process wins"
         );
         assert_eq!(
             pane(5),
-            Detail::Pane {
-                cwd: Some("/path/to/api".to_owned()),
-                command: Some("sleep".to_owned()),
-                chrome: None,
-                title: None,
-                idle: false,
-                foreground_started: None,
-            },
+            Detail::pane(Some("/path/to/api"), Some("sleep")),
             "no foreground falls back to the child"
         );
-        let none = Detail::Pane {
-            cwd: None,
-            command: None,
-            chrome: None,
-            title: None,
-            idle: false,
-            foreground_started: None,
-        };
+        let none = Detail::pane(None, None);
         assert_eq!(pane(6), none, "a non-terminal block has no process");
         assert_eq!(pane(8), none, "a failed process call still lists the block");
         assert_eq!(
@@ -1401,14 +1380,7 @@ mod tests {
         );
         assert_eq!(
             items[3].detail,
-            Detail::Pane {
-                cwd: Some("/path/to/api/src".to_owned()),
-                command: Some("nvim".to_owned()),
-                chrome: None,
-                title: None,
-                idle: false,
-                foreground_started: None,
-            },
+            Detail::pane(Some("/path/to/api/src"), Some("nvim")),
             "process details land on the right row after a skipped session"
         );
     }

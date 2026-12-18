@@ -1753,14 +1753,7 @@ fn sessions_with_no_project_still_show_under_their_host() {
         "%0",
         h,
         Profile::Personal,
-        Detail::Pane {
-            cwd: None,
-            command: Some("zsh".into()),
-            chrome: None,
-            title: None,
-            idle: false,
-            foreground_started: None,
-        },
+        Detail::pane(None, Some("zsh")),
     )
     .child_of(&session.id);
     let graph = Graph::build(vec![host, session, pane]).expect("graph");

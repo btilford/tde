@@ -780,14 +780,7 @@ mod tests {
             "2",
             h,
             Profile::Personal,
-            Detail::Pane {
-                cwd: None,
-                command: None,
-                chrome: None,
-                title: None,
-                idle: false,
-                foreground_started: None,
-            },
+            Detail::pane(None, None),
         )
         .child_of(&s)
         .link(LinkKind::Runs, &agent.id);
@@ -948,14 +941,7 @@ mod tests {
                 "%42",
                 h.clone(),
                 Profile::Personal,
-                Detail::Pane {
-                    cwd: Some("/path/to/src/cli".to_owned()),
-                    command: Some("zsh".to_owned()),
-                    chrome: None,
-                    title: None,
-                    idle: false,
-                    foreground_started: None,
-                },
+                Detail::pane(Some("/path/to/src/cli"), Some("zsh")),
             )
             .child_of(&old),
         );

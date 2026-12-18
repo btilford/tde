@@ -1739,14 +1739,7 @@ mod unix {
                     format!("%{n}"),
                     host.clone(),
                     Profile::Personal,
-                    Detail::Pane {
-                        cwd: Some("/path/to/api".into()),
-                        command: Some("claude".into()),
-                        chrome: None,
-                        title: None,
-                        idle: false,
-                        foreground_started: None,
-                    },
+                    Detail::pane(Some("/path/to/api"), Some("claude")),
                 )
                 .child_of(&window)
             }));

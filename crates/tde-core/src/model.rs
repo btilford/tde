@@ -424,6 +424,30 @@ pub struct Said {
 }
 
 impl Detail {
+    /// A pane known by its directory and command only: tde's chrome on none of it,
+    /// no title, not idle, no foreground start. [`Detail::with_chrome`] marks it as
+    /// a surface's.
+    pub fn pane(cwd: Option<&str>, command: Option<&str>) -> Self {
+        Self::Pane {
+            cwd: cwd.map(str::to_owned),
+            command: command.map(str::to_owned),
+            chrome: None,
+            title: None,
+            idle: false,
+            foreground_started: None,
+        }
+    }
+
+    /// This pane, marked as the tde surface `chrome` (`<layout>/<surface>`, `nav`,
+    /// `cmd`). Any other detail is returned as it is.
+    #[must_use]
+    pub fn with_chrome(mut self, chrome: Option<String>) -> Self {
+        if let Self::Pane { chrome: c, .. } = &mut self {
+            *c = chrome;
+        }
+        self
+    }
+
     /// A host shown in both profiles' views.
     pub fn host(local: bool) -> Self {
         Self::Host {
@@ -1089,14 +1113,7 @@ mod tests {
             "%1",
             b,
             Profile::Personal,
-            Detail::Pane {
-                cwd: None,
-                command: None,
-                chrome: None,
-                title: None,
-                idle: false,
-                foreground_started: None,
-            },
+            Detail::pane(None, None),
         )
         .child_of(&s.id);
         let err = Graph::build([s, pane]).expect_err("host mismatch");
@@ -1187,14 +1204,7 @@ mod tests {
                 "%1",
                 HostId::new("h"),
                 Profile::Personal,
-                Detail::Pane {
-                    cwd: Some(cwd.to_owned()),
-                    command: None,
-                    chrome: None,
-                    title: None,
-                    idle: false,
-                    foreground_started: None,
-                },
+                Detail::pane(Some(cwd), None),
             )
         };
         assert!(pane("/path/to/wt (deleted)").cwd_gone());

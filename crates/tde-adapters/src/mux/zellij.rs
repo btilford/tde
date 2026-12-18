@@ -435,14 +435,7 @@ old [Created 3days ago] (EXITED - attach to resurrect)
         assert_eq!(items[4].name, "run");
         assert_eq!(
             items[5].detail,
-            Detail::Pane {
-                cwd: Some("/path/to/api/src".to_owned()),
-                command: None,
-                chrome: None,
-                title: None,
-                idle: false,
-                foreground_started: None,
-            }
+            Detail::pane(Some("/path/to/api/src"), None)
         );
         Graph::build(items).expect("a valid graph");
     }

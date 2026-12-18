@@ -314,14 +314,7 @@ mod tests {
             key,
             h(),
             Profile::Personal,
-            Detail::Pane {
-                cwd: Some(cwd.to_owned()),
-                command: Some("zsh".to_owned()),
-                chrome: chrome.map(str::to_owned),
-                title: None,
-                idle: false,
-                foreground_started: None,
-            },
+            Detail::pane(Some(cwd), Some("zsh")).with_chrome(chrome.map(str::to_owned)),
         )
         .child_of(&session.id)
     }
