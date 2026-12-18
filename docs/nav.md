@@ -328,12 +328,20 @@ nav:
   does: every nav reads the daemon, which reads the multiplexer once.
 - **A window is handled once.** A window that gets a nav, or has one already, is
   marked seen (tmux: the window option `@tde-nav-seen`; Rex: `nav-seen-rex` in the state
-  dir), and `--fill` never touches it again. Close a nav and it stays closed.
+  dir), and `--fill` never touches it again. Close a nav and it stays closed. A nav
+  from another tde build, still running from before an upgrade, counts as one.
+- **The navs it opens use this daemon.** They get its state dir and socket
+  (`TDE_SOCKET`), not the multiplexer server's environment, so they never start a
+  second daemon that would fill too.
+- **Rex sizes only the session the app shows.** A tab of a session not on screen gets
+  no nav yet: it is left unseen and tried again at the next fill, after a new tab
+  appears. Press the toggle there to open one at once.
 - **The toggle acts in its own window** while this is on: `prefix a n` closes or opens
   this window's nav, whatever `nav.share` says, and the window counts as seen.
 - **What it costs.** Measured on Linux, idle, release build: one window, about 0.4% of
   one core for the nav and the daemon together; twenty windows, about 4%, with tmux's
-  own server at about 3%. The cost grows with the number of navs, not with the number
+  own server at about 3%. macOS is alike (about 4.8% for twenty). In Rex each nav adds
+  about 0.2% to the Rex server and makes no `rex` calls of its own. The cost grows with the number of navs, not with the number
   of tmux reads: the daemon reads tmux once for all of them.
 - **tde's own control session** (`_tde`) never gets one.
 - The daemon must be running: any nav or surface starts it, or `tde daemon --ensure`.

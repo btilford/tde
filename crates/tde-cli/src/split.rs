@@ -46,6 +46,20 @@ pub(crate) struct Marked {
     pub value: String,
 }
 
+/// Why a window cannot take a pane now: the multiplexer is not showing it, so has
+/// no size for it (Rex, a session the app is not on). Not a failure for
+/// `nav.every_window`, which leaves the window to a later fill.
+#[derive(Debug)]
+pub(crate) struct NotShown(pub String);
+
+impl std::fmt::Display for NotShown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is not on screen, so it has no size", self.0)
+    }
+}
+
+impl std::error::Error for NotShown {}
+
 /// How to split a new pane off a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Split {
@@ -109,12 +123,26 @@ impl Tmux {
     /// The panes of `window` that carry `mark` and are still a TDE surface this
     /// binary started as `<exe> … <word> …`. An empty `word` is any surface.
     pub(crate) fn marked(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
+        let exe = std::env::current_exe().context("finding the tde binary")?;
+        self.marked_from(window, mark, word, &exe.display().to_string())
+    }
+
+    /// [`Tmux::marked`], but run by any tde binary: an older build's nav counts.
+    pub(crate) fn marked_by_any(
+        &self,
+        window: &str,
+        mark: &str,
+        word: &str,
+    ) -> Result<Vec<Marked>> {
+        self.marked_from(window, mark, word, "")
+    }
+
+    fn marked_from(&self, window: &str, mark: &str, word: &str, exe: &str) -> Result<Vec<Marked>> {
         let format = format!(
             "#{{pane_id}}\t#{{{mark}}}\t#{{pane_current_command}}\t#{{pane_start_command}}"
         );
         let list = self.run(&["list-panes", "-t", window, "-F", &format])?;
-        let exe = std::env::current_exe().context("finding the tde binary")?;
-        Ok(marked_panes(&list, &exe.display().to_string(), word))
+        Ok(marked_panes(&list, exe, word))
     }
 
     /// Split a pane off `window` as `split` says, running `argv`, mark it `mark` =
@@ -137,6 +165,9 @@ impl Tmux {
             a.push("-d".to_owned());
         }
         a.extend(["-f", "-l", &size, "-P", "-F", "#{pane_id}", "-t", window].map(str::to_owned));
+        // This process's home, state and daemon, not the tmux server's: a nav the
+        // daemon opens must reach that daemon (Rex's blocks get the same).
+        a.extend(crate::peek::passed_on_args());
         a.extend(place::tmux_argv(argv));
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
         let id = self.run(&a)?.trim().to_owned();
@@ -248,6 +279,11 @@ fn spans_edge([left, right, top, bottom]: [bool; 4], side: Side) -> bool {
 pub(crate) trait Panes {
     /// [`Tmux::marked`].
     fn marked(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>>;
+    /// [`Panes::marked`], run by any tde binary, not only this one: whether a
+    /// window has a nav already, whichever build started it.
+    fn marked_by_any(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
+        self.marked(window, mark, word)
+    }
     /// [`Tmux::window_size`].
     fn window_size(&self, window: &str) -> Result<(u16, u16)>;
     /// [`Tmux::open`].
@@ -339,6 +375,10 @@ impl Panes for Tmux {
         Tmux::marked(self, window, mark, word)
     }
 
+    fn marked_by_any(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
+        Tmux::marked_by_any(self, window, mark, word)
+    }
+
     fn other_sessions_windows(&self, window: &str) -> Result<Vec<String>> {
         // Never tde's control session: a nav there is a pane nobody sees.
         let format = with_control("#{session_id}\t#{window_active}\t#{window_id}");
@@ -412,6 +452,13 @@ impl Panes for Here {
         match self {
             Self::Tmux(t) => t.marked(window, mark, word),
             Self::Rex(r) => r.marked(window, mark, word),
+        }
+    }
+
+    fn marked_by_any(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
+        match self {
+            Self::Tmux(t) => t.marked_by_any(window, mark, word),
+            Self::Rex(r) => r.marked_by_any(window, mark, word),
         }
     }
 
@@ -654,6 +701,37 @@ mod tests {
         assert_eq!(super::other_sessions_windows_of(list, "@1"), ["@3"]);
         assert_eq!(super::other_sessions_windows_of(list, "@3"), ["@2"]);
         assert!(super::other_sessions_windows_of("", "@1").is_empty());
+    }
+
+    /// `nav.every_window` counts a nav from any tde build as a nav; a toggle only
+    /// its own build's, as before.
+    #[test]
+    fn a_nav_from_another_build_counts_only_when_any_build_does() {
+        let list = "%1\t1\ttde\t/old/tde --config c nav\n%2\t\ttde\t/new/tde nav\n\
+                    %3\t1\tzsh\t/new/tde nav\n";
+        let ids = |exe| {
+            super::marked_panes(list, exe, "nav")
+                .into_iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>()
+        };
+        assert!(ids("/new/tde").is_empty());
+        assert_eq!(ids(""), ["%1"]);
+    }
+
+    /// A window the multiplexer is not showing is told apart from a failure, also
+    /// under the context the callers add.
+    #[test]
+    fn not_shown_survives_context() {
+        let e = anyhow::Error::new(super::NotShown("@3".to_owned()))
+            .context("rex gave a size of 0 in @3")
+            .context("opening a nav");
+        assert!(e.downcast_ref::<super::NotShown>().is_some());
+        assert!(
+            anyhow::anyhow!("other")
+                .downcast_ref::<super::NotShown>()
+                .is_none()
+        );
     }
 
     /// tde's control session is no user's: its windows are left out by its mark,

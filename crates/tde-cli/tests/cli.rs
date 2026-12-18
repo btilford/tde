@@ -8171,6 +8171,23 @@ fn the_daemon_keeps_a_nav_in_every_window() {
     assert_eq!(navs(&w), 1);
     let control = t.tmux(&["list-panes", "-s", "-t", "_tde", "-F", "#{@tde-nav}"]);
     assert!(!control.lines().any(|l| l == "1"), "{control}");
+    // The navs it opened talk to it, not to whatever daemon the tmux server's
+    // environment names: that one would be a second daemon, filling too.
+    #[cfg(target_os = "linux")]
+    {
+        let socket = format!("TDE_SOCKET={}", dir.join("run/tde/tde.sock").display());
+        let state = format!("TDE_STATE_DIR={}", dir.join("state").display());
+        let list = t.tmux(&["list-panes", "-a", "-F", "#{@tde-nav}\t#{pane_pid}"]);
+        let pids: Vec<&str> = list.lines().filter_map(|l| l.strip_prefix("1\t")).collect();
+        assert_eq!(pids.len(), 2, "{list}");
+        for pid in pids {
+            let env = std::fs::read(format!("/proc/{pid}/environ")).expect("environ");
+            let env = String::from_utf8_lossy(&env);
+            let vars: Vec<&str> = env.split('\0').collect();
+            assert!(vars.contains(&socket.as_str()), "nav {pid}: {vars:?}");
+            assert!(vars.contains(&state.as_str()), "nav {pid}: {vars:?}");
+        }
+    }
 }
 
 /// Review M2, R5 and R6: a pane running `tde nav` by hand, even one carrying a mark

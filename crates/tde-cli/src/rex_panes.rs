@@ -183,21 +183,28 @@ impl RexPanes {
         Ok((session.to_owned(), w))
     }
 
+    /// The program `block` runs, as Rex's `process` reports it: `None` when it runs
+    /// none or the server no longer has it (no nav, whatever its label says).
+    fn child(&self, block: &str) -> Result<Option<Value>> {
+        let v = match self.json(&["block", "call", "-b", block, "process"]) {
+            Ok(v) => v,
+            Err(e) if is_gone(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        Ok(v.get("child").filter(|c| !c.is_null()).cloned())
+    }
+
     /// Whether `block` runs `exe`, as Rex's `process` reports its program. A server
     /// that cannot say is taken at the label's word.
     fn runs(&self, block: &str, exe: &Path) -> bool {
-        let v = match self.json(&["block", "call", "-b", block, "process"]) {
-            Ok(v) => v,
-            // A block the server no longer has is no nav, whatever its label says.
-            Err(e) if is_gone(&e) => return false,
+        let child = match self.child(block) {
+            Ok(Some(c)) => c,
+            Ok(None) => return false,
             Err(_) => return true,
-        };
-        let Some(child) = v.get("child").filter(|c| !c.is_null()) else {
-            return false;
         };
         ["path", "invoked_path"]
             .iter()
-            .filter_map(|k| str_at(child, &[k]))
+            .filter_map(|k| str_at(&child, &[k]))
             .any(|p| same_file(Path::new(&p), exe))
     }
 
@@ -246,8 +253,11 @@ impl RexPanes {
         let id = str_at(window, &["window_id"]).unwrap_or_default();
         let mut whole = [0_u16; 2];
         for (axis, cols) in [(0, true), (1, false)] {
-            let (cells, pad) =
-                axis_of(&shown, cols).with_context(|| format!("rex gave a size of 0 in {id}"))?;
+            // Rex sizes only what it shows: a session the app is not on has none.
+            let (cells, pad) = axis_of(&shown, cols).ok_or_else(|| {
+                anyhow::Error::new(crate::split::NotShown(id.clone()))
+                    .context(format!("rex gave a size of 0 in {id}"))
+            })?;
             whole[axis] = cells;
             if let Some(p) = pad {
                 self.pads.borrow_mut().insert((id.clone(), cols), p);
@@ -329,6 +339,15 @@ impl Panes for RexPanes {
         Ok(labeled(&w, mark, word)
             .into_iter()
             .filter(|m| self.runs(&m.id, &exe))
+            .collect())
+    }
+
+    fn marked_by_any(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
+        let (_, w) = self.window_view(window)?;
+        // Any program counts; a server that cannot say is taken at the label's word.
+        Ok(labeled(&w, mark, word)
+            .into_iter()
+            .filter(|m| !matches!(self.child(&m.id), Ok(None)))
             .collect())
     }
 

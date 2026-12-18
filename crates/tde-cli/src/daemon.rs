@@ -174,7 +174,7 @@ mod unix {
             AgentTap::new(log.clone(), &state),
         );
         if config.nav.every_window {
-            let filler = Filler::new(config_path);
+            let filler = Filler::new(config_path, &state, &socket);
             muxes.new_windows = Box::new(move |kind| filler.kick(kind));
             muxes.keep_own = true;
         }
@@ -524,7 +524,11 @@ mod unix {
     /// kick while one runs runs it once more after, however many kicks came.
     struct Filler {
         config_path: PathBuf,
-        state: Mutex<FillState>,
+        /// This daemon's state directory and socket, given to each fill and by it
+        /// to the navs it opens: they talk to this daemon, never start another.
+        state: PathBuf,
+        socket: PathBuf,
+        fill: Mutex<FillState>,
     }
 
     #[derive(Default)]
@@ -537,16 +541,18 @@ mod unix {
     const FILL_LIMIT: Duration = Duration::from_secs(60);
 
     impl Filler {
-        fn new(config_path: &Path) -> Arc<Self> {
+        fn new(config_path: &Path, state: &Path, socket: &Path) -> Arc<Self> {
             Arc::new(Self {
                 config_path: config_path.to_owned(),
-                state: Mutex::new(FillState::default()),
+                state: state.to_owned(),
+                socket: socket.to_owned(),
+                fill: Mutex::new(FillState::default()),
             })
         }
 
         fn kick(self: &Arc<Self>, kind: MuxKind) {
             {
-                let mut st = lock(&self.state);
+                let mut st = lock(&self.fill);
                 if !st.again.contains(&kind) {
                     st.again.push(kind);
                 }
@@ -561,7 +567,7 @@ mod unix {
                 .spawn(move || {
                     loop {
                         let next = {
-                            let mut st = lock(&me.state);
+                            let mut st = lock(&me.fill);
                             if st.again.is_empty() {
                                 st.running = false;
                                 return;
@@ -573,7 +579,7 @@ mod unix {
                 });
             if let Err(e) = spawned {
                 // Not stuck on a run that never started: the next kick tries again.
-                lock(&self.state).running = false;
+                lock(&self.fill).running = false;
                 eprintln!("tde daemon: nav --fill: {e}");
             }
         }
@@ -593,6 +599,8 @@ mod unix {
             };
             let child = Command::new(&argv[0])
                 .args(&argv[1..])
+                .env("TDE_STATE_DIR", &self.state)
+                .env(tde_daemon::SOCKET_VAR, &self.socket)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .spawn();

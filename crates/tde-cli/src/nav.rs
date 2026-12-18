@@ -1406,10 +1406,18 @@ fn fill(mux: &str, args: &NavArgs, config: &Config, config_path: &Path) -> Resul
     };
     let failed = fill_windows(
         &here,
-        |w| Ok(!navs_in(&here, w)?.is_empty()),
+        // A nav from any tde build counts: one still running from before an
+        // upgrade is a nav, not a reason to open a second.
+        |w| Ok(!navs_found(&here, w, true)?.is_empty()),
         // Never the focus: the user may be typing in that window.
         |w| open_nav(&here, w, args, config, config_path, false),
     )?;
+    // A window the multiplexer is not showing has no size to split (Rex): left
+    // unseen, quietly, for a fill once it is shown.
+    let failed: Vec<_> = failed
+        .into_iter()
+        .filter(|(_, e)| e.downcast_ref::<split::NotShown>().is_none())
+        .collect();
     for (w, e) in &failed {
         eprintln!("{FILL}: {w}: {e:#}");
     }
@@ -1446,11 +1454,23 @@ fn fill_windows<P: split::Panes>(
 
 /// The navs in `window`: `--toggle`'s, and a layout's, each once.
 fn navs_in(tmux: &split::Here, window: &str) -> Result<Vec<split::Marked>> {
+    navs_found(tmux, window, false)
+}
+
+/// [`navs_in`], run by this tde binary, or by any when `any_build`.
+fn navs_found(tmux: &split::Here, window: &str, any_build: bool) -> Result<Vec<split::Marked>> {
     use crate::split::Panes as _;
+    let marked = |mark: &str| {
+        if any_build {
+            tmux.marked_by_any(window, mark, "nav")
+        } else {
+            tmux.marked(window, mark, "nav")
+        }
+    };
     // A layout's nav is a nav too: toggling closes it rather than opening a second.
-    let mut navs = tmux.marked(window, MARK, "nav")?;
+    let mut navs = marked(MARK)?;
     navs.extend(
-        tmux.marked(window, crate::layout::MARK, "nav")?
+        marked(crate::layout::MARK)?
             .into_iter()
             .filter(|m| m.value.ends_with("/nav")),
     );

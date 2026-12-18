@@ -60,6 +60,9 @@ use tde_proto::ipc::Failure;
 /// The socket's file name.
 pub const SOCKET_NAME: &str = "tde.sock";
 
+/// The variable that names the socket outright ([`default_socket_path`]).
+pub const SOCKET_VAR: &str = "TDE_SOCKET";
+
 /// The lock file's name, beside the socket.
 pub const LOCK_NAME: &str = "tde.lock";
 
@@ -76,8 +79,13 @@ pub fn socket_path(runtime_dir: Option<&Path>, state_dir: &Path) -> PathBuf {
     }
 }
 
-/// [`socket_path`] with `$XDG_RUNTIME_DIR` from the environment.
+/// The socket's path from the environment: `$TDE_SOCKET` when set (what a daemon
+/// gives the panes it has opened, so they reach it and no other), else
+/// [`socket_path`] with `$XDG_RUNTIME_DIR`.
 pub fn default_socket_path(state_dir: &Path) -> PathBuf {
+    if let Some(s) = std::env::var_os(SOCKET_VAR).filter(|s| !s.is_empty()) {
+        return PathBuf::from(s);
+    }
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from);
