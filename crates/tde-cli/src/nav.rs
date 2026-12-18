@@ -1980,6 +1980,33 @@ mod tests {
         }
     }
 
+    /// A full-screen program the shell hook reported (`aerc` from fish) starts in
+    /// the second its `shell start` is stamped: the status is that program's own, so
+    /// the start-time rule keeps it, and a shell command never stalls (#51). One
+    /// row, working, however long it runs.
+    #[test]
+    fn a_tui_the_shell_hook_reported_stays_one_working_row() {
+        let h = HostId::new("host-a");
+        let mut e = ev(
+            10,
+            "%3",
+            Signal::ShellCommand {
+                shell: "fish".into(),
+                program: Some("aerc".into()),
+            },
+        );
+        e.agent = tde_store::signal::SHELL_AGENT.into();
+        let s = Statuses::fold(&[e]);
+        let t = Timeouts::default();
+        for now in [10 + t.stalled_after, 10 + 24 * 3600] {
+            let mut items = tmux_pane(Some(1), false, "aerc");
+            started_at(&mut items, 10);
+            add_agents(&mut items, &h, &s, now, t);
+            assert_eq!(agents_in(&items), 1, "at {now}");
+            assert_eq!(items[3].state, Some(tde_core::State::Working), "at {now}");
+        }
+    }
+
     /// tde's own pane (the nav, a sidebar) runs no agent, whatever an old status
     /// left open under its id says.
     #[test]
