@@ -12,7 +12,9 @@ use tde_core::Item;
 pub mod ipc;
 
 /// The wire format version. Bump it on any change a reader of the previous version
-/// would misread; adding an optional field is not one.
+/// would misread. The top level is closed (`deny_unknown_fields`), so a new key
+/// there is one; [`Item`] and its detail ignore unknown keys, so an optional field
+/// on an item is not.
 pub const SNAPSHOT_VERSION: u32 = 1;
 
 /// Every item one tde instance can see, at one moment.

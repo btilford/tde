@@ -328,14 +328,7 @@ mod tests {
             key,
             host.clone(),
             tde_core::Profile::Personal,
-            Detail::Pane {
-                cwd: Some(cwd.to_owned()),
-                command: None,
-                chrome: chrome.map(str::to_owned),
-                title: None,
-                idle: false,
-                foreground_started: None,
-            },
+            Detail::pane(Some(cwd), None).with_chrome(chrome.map(str::to_owned)),
         )
         .changed_at(active)
     }

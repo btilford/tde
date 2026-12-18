@@ -282,7 +282,7 @@ impl<R: Runner> Tmux<R> {
         // What holds each pane's terminal: the pane's own process (a plain shell at
         // its prompt is idle) or a job or program it started, and when that started.
         let pids: Vec<&str> = rows.iter().map(|r| r.7).collect();
-        let fg = self.foregrounds(&pids);
+        let (fg, stats) = self.foregrounds(&pids);
         let groups: Vec<&str> = fg
             .values()
             .map(String::as_str)
@@ -290,7 +290,7 @@ impl<R: Runner> Tmux<R> {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
-        let starts = super::started::started(&self.runner, &groups);
+        let starts = super::started::started_reusing(&self.runner, &groups, &stats);
         let mut items = Vec::new();
         for (id, window, layout, nav, context, cmd, launched, pid, command, cwd) in rows {
             let (host, title) = titles.get(id).copied().unwrap_or_default();
@@ -331,9 +331,14 @@ impl<R: Runner> Tmux<R> {
     /// pid itself for a shell waiting at its prompt with no job running, else the
     /// job's (or a program's) group leader. Read from `/proc/<pid>/stat` where there
     /// is one (Linux; a slim image may have no `ps`), else one `ps` for the rest; a
-    /// pid neither can say is left out.
-    fn foregrounds<'a>(&self, pids: &[&'a str]) -> HashMap<&'a str, String> {
+    /// pid neither can say is left out. Second, the stat lines read on the way, by
+    /// pid, so a group whose leader is the pane's own process is not read again.
+    fn foregrounds<'a>(
+        &self,
+        pids: &[&'a str],
+    ) -> (HashMap<&'a str, String>, HashMap<&'a str, String>) {
         let mut out = HashMap::new();
+        let mut stats = HashMap::new();
         let mut ask = Vec::new();
         for &pid in pids {
             match self.runner.read(&format!("/proc/{pid}/stat")) {
@@ -341,30 +346,13 @@ impl<R: Runner> Tmux<R> {
                     if let Some(t) = stat_tpgid(&stat) {
                         out.insert(pid, t.to_owned());
                     }
+                    stats.insert(pid, stat);
                 }
                 Err(_) => ask.push(pid),
             }
         }
-        if ask.is_empty() {
-            return out;
-        }
-        let list = ask.join(",");
-        let Ok(ps) = self
-            .runner
-            .stdout("ps", &["-o", "pid=,tpgid=", "-p", &list])
-        else {
-            return out;
-        };
-        for l in ps.lines() {
-            let mut f = l.split_whitespace();
-            let (Some(pid), Some(tpgid)) = (f.next(), f.next()) else {
-                continue;
-            };
-            if let Some(&pid) = ask.iter().find(|p| **p == pid) {
-                out.insert(pid, tpgid.to_owned());
-            }
-        }
-        out
+        out.extend(super::started::ps_column(&self.runner, "tpgid", &ask));
+        (out, stats)
     }
 
     /// Run a tmux command aimed at the session `key` of `session`. A session named by
@@ -1339,6 +1327,33 @@ mod tests {
             "titled with the host: no title"
         );
         Graph::build(items).expect("a valid graph");
+    }
+
+    /// A BSD `ps` exits 1 when a listed pid has gone, and still prints the rest: the
+    /// panes it printed keep their foreground.
+    #[test]
+    fn a_pid_gone_from_ps_costs_the_other_panes_nothing() {
+        let r = listing().with(
+            "ps -o pid=,tpgid= -p 101,102,109",
+            CommandOutput {
+                code: Some(1),
+                stdout: "  101   101\n  102   102\n".into(),
+                stderr: String::new(),
+            },
+        );
+        let items = tmux(r, Env::default()).snapshot().expect("snapshot");
+        let pane = |id: &str| {
+            items
+                .iter()
+                .find(|i| i.id.as_str() == id)
+                .map(|i| &i.detail)
+                .expect("pane")
+        };
+        assert!(
+            matches!(pane("pane:host-a:tmux/%2"), Detail::Pane { idle: true, .. }),
+            "{:?}",
+            pane("pane:host-a:tmux/%2")
+        );
     }
 
     /// Only a title a program set shows: never tmux's default (the host), the command

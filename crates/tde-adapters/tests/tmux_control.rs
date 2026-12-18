@@ -481,7 +481,9 @@ fn a_pane_path_cannot_forge_a_control_line() {
 }
 
 /// tde's pane markers, set with `set-option`, change the tree at once (within a
-/// subscription round), with no tmux notification of their own.
+/// subscription round), with no tmux notification of their own. Other changes may
+/// land first (a slow runner renames the user's window after the drain), so wait
+/// for the subscription's.
 #[test]
 fn a_pane_marker_is_a_change() {
     let Some(server) = Server::start() else {
@@ -493,9 +495,19 @@ fn a_pane_marker_is_a_change() {
     drain(&rx);
     for option in ["@tde-layout", "@tde-nav", "@tde-context", "@tde-cmd"] {
         server.ok(&["set-option", "-p", "-t", "=user:", option, "x"]);
-        let (name, _) = changed_within(&rx, Duration::from_secs(3))
-            .unwrap_or_else(|| panic!("{option} was not a change"));
-        assert_eq!(name, "%subscription-changed", "{option}");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut seen = Vec::new();
+        loop {
+            let Some((name, _)) =
+                changed_within(&rx, deadline.saturating_duration_since(Instant::now()))
+            else {
+                panic!("{option} was not a change; saw {seen:?}");
+            };
+            if name == "%subscription-changed" {
+                break;
+            }
+            seen.push(name);
+        }
         drain(&rx);
     }
 }

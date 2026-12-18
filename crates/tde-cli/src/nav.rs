@@ -1661,14 +1661,7 @@ mod tests {
             id,
             h,
             Profile::Personal,
-            Detail::Pane {
-                cwd: None,
-                command: command.map(str::to_owned),
-                chrome: chrome.map(str::to_owned),
-                title: None,
-                idle: false,
-                foreground_started: None,
-            },
+            Detail::pane(None, command).with_chrome(chrome.map(str::to_owned)),
         )
     }
 
@@ -1746,14 +1739,7 @@ mod tests {
             "%3",
             h.clone(),
             Profile::Personal,
-            Detail::Pane {
-                cwd: None,
-                command: Some("claude".into()),
-                chrome: None,
-                title: None,
-                idle: false,
-                foreground_started: None,
-            },
+            Detail::pane(None, Some("claude")),
         );
         let mut items = vec![pane];
         let s = Statuses::fold(&[
@@ -1798,14 +1784,7 @@ mod tests {
             "%3",
             h.clone(),
             Profile::Personal,
-            Detail::Pane {
-                cwd: Some("/path/to/wt (deleted)".into()),
-                command: Some("claude".into()),
-                chrome: None,
-                title: None,
-                idle: false,
-                foreground_started: None,
-            },
+            Detail::pane(Some("/path/to/wt (deleted)"), Some("claude")),
         );
         let mut items = vec![pane];
         let s = Statuses::fold(&[ev(
@@ -2001,6 +1980,33 @@ mod tests {
         }
     }
 
+    /// A full-screen program the shell hook reported (`aerc` from fish) starts in
+    /// the second its `shell start` is stamped: the status is that program's own, so
+    /// the start-time rule keeps it, and a shell command never stalls (#51). One
+    /// row, working, however long it runs.
+    #[test]
+    fn a_tui_the_shell_hook_reported_stays_one_working_row() {
+        let h = HostId::new("host-a");
+        let mut e = ev(
+            10,
+            "%3",
+            Signal::ShellCommand {
+                shell: "fish".into(),
+                program: Some("aerc".into()),
+            },
+        );
+        e.agent = tde_store::signal::SHELL_AGENT.into();
+        let s = Statuses::fold(&[e]);
+        let t = Timeouts::default();
+        for now in [10 + t.stalled_after, 10 + 24 * 3600] {
+            let mut items = tmux_pane(Some(1), false, "aerc");
+            started_at(&mut items, 10);
+            add_agents(&mut items, &h, &s, now, t);
+            assert_eq!(agents_in(&items), 1, "at {now}");
+            assert_eq!(items[3].state, Some(tde_core::State::Working), "at {now}");
+        }
+    }
+
     /// tde's own pane (the nav, a sidebar) runs no agent, whatever an old status
     /// left open under its id says.
     #[test]
@@ -2073,14 +2079,7 @@ mod tests {
                 key,
                 h.clone(),
                 Profile::Personal,
-                Detail::Pane {
-                    cwd: cwd.map(str::to_owned),
-                    command: Some("claude".into()),
-                    chrome: None,
-                    title: None,
-                    idle: false,
-                    foreground_started: None,
-                },
+                Detail::pane(cwd, Some("claude")),
             )
         };
         let items = vec![pane("%3", Some("/path/to/project")), pane("%4", None)];
@@ -2306,14 +2305,7 @@ mod tests {
             "%3",
             h.clone(),
             Profile::Personal,
-            Detail::Pane {
-                cwd: None,
-                command: Some("claude".into()),
-                chrome: None,
-                title: None,
-                idle: false,
-                foreground_started: None,
-            },
+            Detail::pane(None, Some("claude")),
         );
         let ask = Signal::Blocked {
             kind: tde_store::signal::BlockKind::Approval,
@@ -2344,14 +2336,7 @@ mod tests {
             "%3",
             h.clone(),
             Profile::Personal,
-            Detail::Pane {
-                cwd: None,
-                command: Some("claude".into()),
-                chrome: None,
-                title: None,
-                idle: false,
-                foreground_started: None,
-            },
+            Detail::pane(None, Some("claude")),
         );
         let s = Statuses::fold(&[ev(0, "%3", Signal::Working), ev(600, "%3", Signal::Tool)]);
         let mut items = vec![pane];

@@ -976,14 +976,7 @@ mod tests {
     /// Session `api` with a window holding an editor pane and an agent pane, and
     /// session `notes.daily` with one plain pane.
     fn items() -> Vec<Item> {
-        let pane = |cmd: &str| Detail::Pane {
-            cwd: Some("/path/to/api".to_owned()),
-            command: Some(cmd.to_owned()),
-            chrome: None,
-            title: None,
-            idle: false,
-            foreground_started: None,
-        };
+        let pane = |cmd: &str| Detail::pane(Some("/path/to/api"), Some(cmd));
         let session = || Detail::Session {
             mux: "tmux".to_owned(),
             attached: false,
@@ -1816,20 +1809,9 @@ mod tests {
                 .child_of(&ItemId::new(format!("session:host-a:tmux/{session}")))
         };
         let pane = |id: &str, w: &str, agent: &str| {
-            item(
-                id,
-                id,
-                Detail::Pane {
-                    cwd: None,
-                    command: None,
-                    chrome: None,
-                    title: None,
-                    idle: false,
-                    foreground_started: None,
-                },
-            )
-            .child_of(&ItemId::new(w))
-            .link(LinkKind::Runs, &ItemId::new(agent))
+            item(id, id, Detail::pane(None, None))
+                .child_of(&ItemId::new(w))
+                .link(LinkKind::Runs, &ItemId::new(agent))
         };
         let items = [
             keyed("a", "$1"),

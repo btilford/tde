@@ -51,13 +51,32 @@ impl Seen {
 /// When each of `pids` started, seconds since the Unix epoch, keyed by pid as
 /// given. A pid that cannot be read is left out.
 pub fn started<'a>(runner: &impl Runner, pids: &[&'a str]) -> HashMap<&'a str, i64> {
+    started_reusing(runner, pids, &HashMap::new())
+}
+
+/// [`started`], taking the `/proc/<pid>/stat` lines in `stats` as read rather than
+/// reading them again: a caller that has just read them for something else (tmux's
+/// foreground groups, whose leader is often the pane's own shell) costs no second
+/// read.
+pub(crate) fn started_reusing<'a>(
+    runner: &impl Runner,
+    pids: &[&'a str],
+    stats: &HashMap<&str, String>,
+) -> HashMap<&'a str, i64> {
     static SEEN: OnceLock<Seen> = OnceLock::new();
-    started_with(runner, pids, SEEN.get_or_init(Seen::default), unix_now)
+    started_with(
+        runner,
+        pids,
+        stats,
+        SEEN.get_or_init(Seen::default),
+        unix_now,
+    )
 }
 
 fn started_with<'a>(
     runner: &impl Runner,
     pids: &[&'a str],
+    stats: &HashMap<&str, String>,
     seen: &Seen,
     now: impl Fn() -> i64,
 ) -> HashMap<&'a str, i64> {
@@ -69,8 +88,11 @@ fn started_with<'a>(
     let mut ask = Vec::new();
     for &pid in pids {
         let at = boot.and_then(|boot| {
-            let stat = runner.read(&format!("/proc/{pid}/stat")).ok()?;
-            Some(boot + stat_starttime(&stat)? / USER_HZ)
+            let start = match stats.get(pid) {
+                Some(stat) => stat_starttime(stat)?,
+                None => stat_starttime(&runner.read(&format!("/proc/{pid}/stat")).ok()?)?,
+            };
+            Some(boot + start / USER_HZ)
         });
         match at {
             Some(at) => {
@@ -82,21 +104,42 @@ fn started_with<'a>(
     if ask.is_empty() {
         return out;
     }
-    // Read whatever `ps` printed, however it exited: one listed process that has
-    // exited since (a BSD `ps` then exits 1) must not cost the others their times.
-    let Ok(ps) = runner.run("ps", &["-o", "pid=,etime=", "-p", &ask.join(",")]) else {
+    let ages = ps_column(runner, "etime", &ask);
+    let now = now();
+    for (pid, etime) in ages {
+        if let Some(secs) = elapsed(&etime) {
+            out.insert(pid, seen.steady(pid, now - secs, now));
+        }
+    }
+    out
+}
+
+/// One `ps -o pid=,<field>= -p <pids>`: each of `pids` `ps` printed, with its
+/// `field`. The fallback where there is no `/proc` (macOS).
+///
+/// Read whatever `ps` printed, however it exited: one listed process that has
+/// exited since (a BSD `ps` then exits 1) must not cost the others their values.
+pub(crate) fn ps_column<'a>(
+    runner: &impl Runner,
+    field: &str,
+    pids: &[&'a str],
+) -> HashMap<&'a str, String> {
+    let mut out = HashMap::new();
+    if pids.is_empty() {
+        return out;
+    }
+    let format = format!("pid=,{field}=");
+    let Ok(ps) = runner.run("ps", &["-o", &format, "-p", &pids.join(",")]) else {
         return out;
     };
-    let now = now();
     for line in ps.stdout.lines() {
         let mut f = line.split_whitespace();
-        let (Some(pid), Some(etime)) = (f.next(), f.next()) else {
+        let (Some(pid), Some(value)) = (f.next(), f.next()) else {
             continue;
         };
-        let (Some(&pid), Some(secs)) = (ask.iter().find(|p| **p == pid), elapsed(etime)) else {
-            continue;
-        };
-        out.insert(pid, seen.steady(pid, now - secs, now));
+        if let Some(&pid) = pids.iter().find(|p| **p == pid) {
+            out.insert(pid, value.to_owned());
+        }
     }
     out
 }
@@ -162,6 +205,16 @@ mod tests {
         assert_eq!(got.get("42"), Some(&(1_700_000_000 + 123)));
     }
 
+    /// A stat line the caller has read is used as read: no second read of the file.
+    #[test]
+    fn a_stat_line_already_read_is_not_read_again() {
+        let r = FixtureRunner::new().with_file("/proc/stat", "btime 1700000000\n");
+        let stat = "42 (zsh) S 1 42 42 34817 42 4194304 0 0 0 0 0 0 0 0 20 0 1 0 500 0";
+        let stats = HashMap::from([("42", stat.to_owned())]);
+        let got = started_reusing(&r, &["42"], &stats);
+        assert_eq!(got.get("42"), Some(&(1_700_000_000 + 5)));
+    }
+
     /// No `/proc` (macOS): `ps`'s elapsed time, counted back from now.
     #[test]
     fn falls_back_to_ps_elapsed_time() {
@@ -204,8 +257,8 @@ mod tests {
             CommandOutput::ok("    7       01:05\n"),
         );
         let seen = Seen::default();
-        let first = started_with(&r, &["7"], &seen, || 1_000);
-        let second = started_with(&r, &["7"], &seen, || 1_001);
+        let first = started_with(&r, &["7"], &HashMap::new(), &seen, || 1_000);
+        let second = started_with(&r, &["7"], &HashMap::new(), &seen, || 1_001);
         assert_eq!(first["7"], 935);
         assert_eq!(second["7"], 935);
     }
@@ -222,8 +275,14 @@ mod tests {
             CommandOutput::ok("    7       00:03\n"),
         );
         let seen = Seen::default();
-        assert_eq!(started_with(&old, &["7"], &seen, || 1_000)["7"], 935);
-        assert_eq!(started_with(&new, &["7"], &seen, || 1_100)["7"], 1_097);
+        assert_eq!(
+            started_with(&old, &["7"], &HashMap::new(), &seen, || 1_000)["7"],
+            935
+        );
+        assert_eq!(
+            started_with(&new, &["7"], &HashMap::new(), &seen, || 1_100)["7"],
+            1_097
+        );
     }
 
     #[test]

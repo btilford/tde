@@ -646,14 +646,7 @@ impl Builder {
                 pane,
                 h,
                 self.profile,
-                Detail::Pane {
-                    cwd: Some(cwd.to_owned()),
-                    command: Some(program.to_owned()),
-                    chrome: None,
-                    title: None,
-                    idle: false,
-                    foreground_started: None,
-                },
+                Detail::pane(Some(cwd), Some(program)),
             )
             .with_state(state)
             .changed_at(changed_at)
@@ -680,14 +673,7 @@ impl Builder {
                 pane,
                 h,
                 self.profile,
-                Detail::Pane {
-                    cwd: Some(cwd.to_owned()),
-                    command: Some(command.to_owned()),
-                    chrome: None,
-                    title: None,
-                    idle: false,
-                    foreground_started: None,
-                },
+                Detail::pane(Some(cwd), Some(command)),
             )
             .changed_at(at)
             .child_of(session),
