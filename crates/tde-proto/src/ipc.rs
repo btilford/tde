@@ -45,9 +45,11 @@
 //! replies. They are one type each, lenient as types; a request gets its strictness
 //! from [`Request`]'s deserializer, which rejects anything it would not serialize
 //! back. Two payloads are separate formats with their own version and schema, and
-//! keep their own rule, strict both ways: [`Ticket`] (`work_item.schema.json`, also
-//! what ticket sources print) and [`crate::Snapshot`]. Adding a field to either is a
-//! new IPC version.
+//! keep their own rule: [`Ticket`] (`work_item.schema.json`, also what ticket
+//! sources print), strict both ways, where adding a field is a new IPC version; and
+//! [`crate::Snapshot`], whose rule is [`crate::SNAPSHOT_VERSION`]'s: its top level is
+//! closed, so a new key there is a new version, while its items ignore unknown keys,
+//! so an optional field on an item is not.
 //!
 //! ## Version history
 //!
