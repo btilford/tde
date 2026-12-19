@@ -469,8 +469,8 @@ fn ask_daemon(kind: MuxKind, env: &Env) -> Result<Read, Option<String>> {
     // A daemon before version 3 cannot be told the server: it reads the one its own
     // environment names, and cannot answer for another. Nor can one before version
     // 5 told no server (this machine's default Rex server) whose own environment
-    // names another; from version 5 such a daemon refuses.
-    if (ipc < 3 || server.is_none())
+    // names another; from version 5 such a daemon refuses, so this cannot happen.
+    if (ipc < 3 || (server.is_none() && ipc < 5))
         && let Some(other) = reply
             .sessions
             .iter()

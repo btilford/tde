@@ -692,8 +692,8 @@ fn a_surface_reads_the_daemon_and_falls_back_without_one() {
 }
 
 /// A daemon started in tmux serves Rex surfaces too: each names its Rex server
-/// (`$REX_SERVER`, set in every Rex terminal; a socket path with a space, as on
-/// macOS), which the daemon reads with a poller of its own. No surface runs `rex`.
+/// (`$REX_SERVER`; here a socket path with a space), which the daemon reads with a
+/// poller of its own. No surface runs `rex`.
 #[test]
 fn a_daemon_started_in_tmux_serves_rex_surfaces() {
     use tde_proto::ipc::Mux;

@@ -103,9 +103,8 @@ pub const MAX_SERVER_BYTES: usize = 1024;
 ///
 /// - tmux: an absolute socket path (`tmux -S`);
 /// - Rex: a server as `rex -S` takes it: a Unix socket (an absolute path, or
-///   `unix:` and one), which may hold spaces as a tmux socket path may (macOS keeps
-///   them under `Application Support`); else a host label or an address, with no
-///   whitespace. Never starting with `-`;
+///   `unix:` and one), which may hold spaces as a tmux socket path may; else a
+///   host label or an address, with no whitespace. Never starting with `-`;
 /// - zellij has no server to name.
 ///
 /// Each at most [`MAX_SERVER_BYTES`], with no control or invisible formatting

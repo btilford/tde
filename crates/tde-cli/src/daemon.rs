@@ -2690,7 +2690,7 @@ mod unix {
         }
 
         /// A daemon started from tmux serves a Rex surface by its server, a socket
-        /// path with a space as on macOS. A read that finds no sessions (the
+        /// path with a space. A read that finds no sessions (the
         /// surface then reads Rex itself) is noted until one finds them.
         #[test]
         fn a_rex_server_is_served_or_noted_until_it_is() {

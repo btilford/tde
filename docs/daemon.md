@@ -96,7 +96,7 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
      `server` or `default_server` without `mux`, a `server` for zellij, or one that is
      not a socket path or a Rex server (control characters, over 1024 bytes, a leading
      `-` in a Rex server, or whitespace in one that is not a Unix socket: a Rex socket
-     path, `/...` or `unix:/...`, may hold spaces, as on macOS) is `refused`. Asked
+     path, `/...` or `unix:/...`, may hold spaces) is `refused`. Asked
      for one multiplexer whose read failed with nothing read before, the answer is an
      `internal` error; a later failure keeps the last tree and adds a line to
      `warnings`. Asked for every multiplexer, the reply also lists the daemon's
@@ -487,11 +487,15 @@ arrives instead of waiting for their next tick.
 ### Limitations
 
 - **A surface on this machine's default Rex server** (one whose environment has no
-  `$REX_SERVER`; Rex sets it in every terminal, so not a nav in Rex) asks for the
+  `$REX_SERVER`; when Rex sets it in its terminals, not a nav in Rex) asks for the
   default (`default_server`), which a daemon whose own environment names another Rex
   server cannot read: it refuses, and the surface reads Rex itself and says so. A
   daemon started with no `$REX_SERVER` serves both. A Rex server the daemon reads
   by name is read as a remote one: the macOS `login` fallback for a block's process is
   only tried on the default server.
+- **Rex navs on macOS with a daemon started from tmux.** They were seen polling `rex`
+  themselves. The likely cause, to be confirmed by measuring on a Mac, is a Rex server
+  whose socket path holds a space, which the daemon used to refuse. Whatever the
+  cause, `tde daemon status` and the nav now say when a nav is not served, and why.
 - **tmux grouped sessions** share windows; the daemon's tree says which window is active
   in any of them, so focus in a grouped session can be the other session's.

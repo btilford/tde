@@ -365,8 +365,9 @@ impl NavSource for LiveSource {
             );
         }
         let found = found?;
-        // A daemon answers but does not serve this nav's server: say so, once any
-        // other problem is gone, rather than poll the multiplexer unseen.
+        // A daemon answers but does not serve this nav's server: say so on every
+        // snapshot, after any other problem (the status line shows the first),
+        // rather than poll the multiplexer unseen.
         if let Some(line) = found
             .mux
             .as_ref()
