@@ -282,8 +282,10 @@ Shot nav-lineage
 
 # Renaming (story tde-nav-rename-items): `R` opens a line at the foot filled with
 # the row's name; on a Claude Code agent idle at its prompt it becomes `/rename`.
-# Nothing is renamed: the shots stop before `⏎`.
-@scene nav-rename sizes=42 cmd=nav
+# A pane row on tmux renames its window: the prompt says `window` and the line
+# above it says how many panes share it. Nothing is renamed: the shots stop
+# before `⏎`. At 34 columns too, the nav's own default width.
+@scene nav-rename sizes=42,34 cmd=nav
 Type "/"
 Type "docs"
 Enter
@@ -299,6 +301,21 @@ Type "R"
 Type "docs sync"
 Sleep 200ms
 Shot nav-rename-agent
+Escape
+Sleep 300ms
+Escape
+Sleep 300ms
+Type "/"
+Type "infra"
+Enter
+Sleep 300ms
+Space
+Sleep 300ms
+Type "j"
+Sleep 300ms
+Type "R"
+Sleep 200ms
+Shot nav-rename-window
 
 # What R says where it renames nothing, at the nav's own 34 columns: another
 # agent (pi, first under the filter) is renamed in the agent, and a working one is

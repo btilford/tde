@@ -5054,14 +5054,27 @@ fn an_agent_is_renamed_only_when_idle_and_other_rows_say_why_not() {
         "{:?}",
         n.input()
     );
+    // Where the name goes, drawn over the line while it is open, whatever is
+    // typed: the status line clears on every key, this does not.
     assert_eq!(
-        n.status(),
+        n.renaming_to(),
         Some("types /rename into claude in api-docs-sync")
     );
-    // Which agent, where there is room; the noun at least, where there is not.
+    assert!(screen(&mut n, 50, 30).contains("types /rename into claude in api-docs-sync"));
+    // Which agent, where there is room; the verb from 40 columns; the noun alone
+    // in the default 34-column nav.
     assert!(screen(&mut n, 80, 30).contains("rename claude in api-docs-sync › "));
     assert!(screen(&mut n, 50, 30).contains("rename claude › "));
-    assert!(screen(&mut n, 34, 30).contains("claude › "));
+    assert!(
+        input_text(&n, 38).starts_with("rename claude › "),
+        "{}",
+        input_text(&n, 38)
+    );
+    assert!(
+        input_text(&n, 30).starts_with("claude › "),
+        "{}",
+        input_text(&n, 30)
+    );
     type_in(&mut n, "docs sync");
     match n.key(Key::Enter) {
         NavOutcome::Run(NavRequest::Rename { target, of, name }) => {
@@ -5237,7 +5250,9 @@ fn the_rename_line_says_where_the_name_goes() {
     n.folds.insert(infra.clone(), true);
     n.cursor = Some(LineKey::Pane(infra.clone(), p4));
     n.key(Key::Char('R'));
-    assert_eq!(n.status(), Some("tmux window · shared by 2 panes"));
+    assert_eq!(n.status(), None, "said over the line, not in the status");
+    let text = screen(&mut n, 42, 30);
+    assert!(text.contains("tmux window · shared by 2 panes"), "{text}");
     assert!(
         matches!(n.input(), Some(Input::Rename { text, of: Renaming::Pane { lives: PaneName::Window(2) }, .. }) if text == "logs"),
         "{:?}",
@@ -5249,12 +5264,68 @@ fn the_rename_line_says_where_the_name_goes() {
     let text = screen(&mut n, 42, 30);
     assert!(text.contains("⏎ rename"), "{text}");
     assert!(screen(&mut n, 80, 30).contains("^u clear"));
-    assert!(screen(&mut n, 34, 30).contains("window › logs"));
+    assert!(
+        input_text(&n, 30).starts_with("window › logs"),
+        "{}",
+        input_text(&n, 30)
+    );
+    // Typing keeps it there.
+    n.key(Key::Char('2'));
+    assert!(screen(&mut n, 42, 30).contains("tmux window · shared by 2 panes"));
     n.key(Key::Esc);
+    assert!(
+        !screen(&mut n, 42, 30).contains("tmux window"),
+        "gone with the line"
+    );
     // The session row: its multiplexer's session.
     n.cursor = Some(LineKey::Block(infra));
     n.key(Key::Char('R'));
-    assert_eq!(n.status(), Some("tmux session"));
+    assert_eq!(n.renaming_to(), Some("tmux session"));
+}
+
+fn input_text(n: &Nav, w: usize) -> String {
+    let (l, _) = crate::nav_view::input_line(n, w).expect("a line open");
+    text_of(&l)
+}
+
+/// While a rename line is open the footer shows the short need-you count, so
+/// `⏎ rename` and `esc cancel` both fit at 42; a refusal is drawn in the
+/// attention tone, not dim.
+#[test]
+fn a_rename_lines_footer_keeps_its_keys_and_a_refusal_stands_out() {
+    let mut n = nav();
+    n.cursor = Some(LineKey::Block(id(WEB)));
+    n.key(Key::Char('R'));
+    let text = screen(&mut n, 42, 30);
+    let foot = text
+        .lines()
+        .rev()
+        .find(|l| l.contains("INS"))
+        .expect("mode line");
+    assert!(
+        foot.contains("⏎ rename") && foot.contains("esc cancel"),
+        "{foot}"
+    );
+    assert!(!foot.contains("need you"), "the short count: {foot}");
+    n.key(Key::Esc);
+    // Busy: refused, in the attention tone.
+    on_agent(&mut n, STALLED_BLOCK, "agent:host-a:%11");
+    n.key(Key::Char('R'));
+    assert!(n.warned());
+    let busy = n.status().expect("why").to_owned();
+    let style = style_at(&mut n, &busy[..busy.find(' ').expect("words")]);
+    assert_ne!(
+        style.fg,
+        style_at_muted(),
+        "a refusal is not drawn dim: {busy}"
+    );
+    // The next key clears it, as any status.
+    n.key(Key::Char('j'));
+    assert!(!n.warned());
+}
+
+fn style_at_muted() -> Option<ratatui::style::Color> {
+    look().muted().fg
 }
 
 /// What Claude Code's prompt would read as more than a name stays in the line, and
@@ -5281,6 +5352,6 @@ fn an_agent_name_that_claude_would_misread_keeps_the_line_open() {
     n.key(Key::Char('R'));
     assert!(n.input().is_none());
     let why = n.status().unwrap_or_default().to_owned();
-    assert_eq!(why, "pi: rename it in the agent");
+    assert_eq!(why, "pi: rename it in pi itself");
     assert!(why.width() <= 34, "{why}");
 }

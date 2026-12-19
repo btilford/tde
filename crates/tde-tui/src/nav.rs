@@ -1749,6 +1749,12 @@ pub struct Nav {
     /// not the status line, so nothing the loop says hides it.
     confirm: Option<(String, NavRequest)>,
     status: Option<String>,
+    /// Whether [`Nav::status`] is a refusal (a rename that did not happen), drawn
+    /// in the attention tone rather than dim. Cleared with the status by a key.
+    warned: bool,
+    /// Where an open rename line's name goes (`tmux window · shared by 2 panes`),
+    /// drawn over the line for as long as it is open.
+    goes: String,
     keys: NavKeys,
     /// The preview float: whether it is open, and what the nav draws of it itself.
     peek: PeekState,
@@ -1831,6 +1837,8 @@ impl Nav {
             filter: String::new(),
             overlay: None,
             status: None,
+            warned: false,
+            goes: String::new(),
             keys: NavKeys::default(),
             peek: PeekState::default(),
             said: HashMap::new(),
@@ -2125,6 +2133,22 @@ impl Nav {
     /// The status line, if any: what was just done, or a problem.
     pub fn status(&self) -> Option<&str> {
         self.status.as_deref().or(self.data.problem.as_deref())
+    }
+
+    /// Whether the status line is a refusal: nothing was done, and why.
+    pub const fn warned(&self) -> bool {
+        self.warned && self.status.is_some()
+    }
+
+    /// Where the open rename line's name goes, or `None` with no rename line open.
+    pub fn renaming_to(&self) -> Option<&str> {
+        matches!(self.input, Some(Input::Rename { .. })).then_some(self.goes.as_str())
+    }
+
+    /// Say `why` nothing was done, in the attention tone.
+    fn refuse(&mut self, why: String) {
+        self.status = Some(why);
+        self.warned = true;
     }
 
     /// The keys.
@@ -2767,6 +2791,7 @@ impl Nav {
     /// Answer a key.
     pub fn key(&mut self, key: Key) -> NavOutcome {
         self.status = None;
+        self.warned = false;
         let held = self.held.take();
         // C-c closes from anywhere: a line being typed is dropped, nothing is sent.
         if key == Key::Ctrl('c') {
@@ -3479,13 +3504,13 @@ impl Nav {
     fn renamed(&mut self, target: Target, of: Renaming, text: String) -> NavOutcome {
         let name = text.trim().to_owned();
         if name.is_empty() {
-            self.status = Some("a name cannot be empty: type one, or esc".to_owned());
+            self.refuse("a name cannot be empty: type one, or esc".to_owned());
             self.input = Some(Input::Rename { target, of, text });
             return NavOutcome::Continue;
         }
         if let Renaming::Agent { agent, .. } = &of {
             if let Some(why) = agent_name_refused(&name) {
-                self.status = Some(why.to_owned());
+                self.refuse(why.to_owned());
                 self.input = Some(Input::Rename { target, of, text });
                 return NavOutcome::Continue;
             }
@@ -3494,7 +3519,7 @@ impl Nav {
                 .agent_by_id(agent)
                 .map_or(Some("it is gone".to_owned()), |a| busy(&a))
             {
-                self.status = Some(format!("nothing renamed · {why}"));
+                self.refuse(format!("nothing renamed · {why}"));
                 return NavOutcome::Continue;
             }
         }
@@ -3510,11 +3535,11 @@ impl Nav {
         };
         match self.rename_line(&c) {
             Ok((input, goes)) => {
-                // Where the name goes, until the first key.
-                self.status = Some(goes);
+                // Where the name goes: drawn over the line while it is open.
+                self.goes = goes;
                 self.input = Some(input);
             }
-            Err(why) => self.status = Some(why),
+            Err(why) => self.refuse(why),
         }
     }
 
@@ -3565,7 +3590,8 @@ impl Nav {
                     .find(|x| &x.id == a)
                     .ok_or("the agent is gone")?;
                 if agent.program != "claude" {
-                    return Err(format!("{}: rename it in the agent", agent.program));
+                    let p = &agent.program;
+                    return Err(format!("{p}: rename it in {p} itself"));
                 }
                 let pane = agent
                     .pane
@@ -3829,6 +3855,8 @@ impl Nav {
             (req, &result),
             (NavRequest::Send { guard: Some(_), .. }, Ok(()))
         );
+        // A rename that did not happen is a refusal: the attention tone.
+        self.warned = matches!((req, &result), (NavRequest::Rename { .. }, Err(_)));
         self.status = Some(match (req, result) {
             (NavRequest::Jump(t), Ok(())) => format!("jumped to {}", t.name),
             (NavRequest::Go(t), Ok(())) => format!("went to {}: tde nav --back returns", t.name),

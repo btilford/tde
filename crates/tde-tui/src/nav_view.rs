@@ -305,7 +305,14 @@ pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine 
         tries.push((true, More::No, hints.clone()));
         tries.push((false, More::Glyphs, hints.clone()));
     }
-    for long in [true, false] {
+    // A rename line keeps its keys: the short count (`? 3`) leaves them room.
+    let renaming = matches!(nav.input(), Some(Input::Rename { .. }));
+    let order = if renaming {
+        [false, true]
+    } else {
+        [true, false]
+    };
+    for long in order {
         // With extras, the long count with every hint was tried above.
         let top = if more && long {
             hints.len().saturating_sub(1)
@@ -367,6 +374,12 @@ fn rename_prompt(of: &crate::nav::Renaming, w: usize) -> String {
     }
     tries.push(format!("rename {noun} › "));
     let last = format!("{noun} › ");
+    // In the default 34-column nav (30 inside its frame) the verb goes: the line
+    // is already a rename, and the noun says what of. From the 42-column sidebar
+    // (38 inside) it stays.
+    if w < 34 {
+        return last;
+    }
     tries
         .into_iter()
         .find(|p| p.width() * 2 <= w)
@@ -737,11 +750,34 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
     let mut cursor_at = None;
     let input = input_line(nav, bw);
     let status = nav.status().map(str::to_owned);
+    // A refusal in the attention tone; anything else the status says, dim.
+    let status_tone = if nav.warned() {
+        Tone::State(tde_core::State::Stalled)
+    } else {
+        Tone::Muted
+    };
     if free > 0 {
         if let Some((l, at)) = &input {
             put(above - 1, l, false, buf);
             cursor_at = Some((col(bx + at), row(above - 1)));
             free -= 1;
+            // Over a rename line: why it was refused, else where the name goes.
+            if free > 0
+                && let Some(goes) = nav.renaming_to()
+            {
+                let (text, tone) = match status {
+                    Some(s) => (s, status_tone),
+                    None => (goes.to_owned(), Tone::Muted),
+                };
+                above -= 1;
+                put(
+                    above - 1,
+                    &line(vec![seg(text, tone)], Vec::new()),
+                    false,
+                    buf,
+                );
+                free -= 1;
+            }
         } else if let Some(q) = nav.confirm() {
             // The question, cut before its `y/n` is: a long name loses its end.
             let alarm = Tone::State(tde_core::State::Error);
@@ -755,7 +791,7 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         } else if let Some(s) = status {
             put(
                 above - 1,
-                &line(vec![seg(s, Tone::Muted)], Vec::new()),
+                &line(vec![seg(s, status_tone)], Vec::new()),
                 false,
                 buf,
             );

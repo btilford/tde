@@ -141,19 +141,22 @@ cursor is, and focus stays on the nav. `nothing suggested` when there is none.
 
 `R` renames the row under the cursor where its name lives, not in tde: tde keeps
 no name of its own. A line opens at the foot of the nav, filled with the name the
-row has (`rename session › web`), and the status line says where the name goes
-(`tmux window · shared by 2 panes`, `rex block label`, `types /rename into claude
-in web`). `⏎` renames, `esc` cancels, `Ctrl-U` clears the line, and an empty name
+row has (`rename session › web`; for an agent, its session's name, empty when the
+agent has none). The line above it says where the name goes (`tmux window · shared
+by 2 panes`, `rex block label`, `types /rename into claude in web`) for as long as
+it is open. `⏎` renames, `esc` cancels, `Ctrl-U` clears the line, and an empty name
 is refused with the line kept open. A pasted name is one line. The prompt names
-the agent and its session where the nav is wide enough (`rename claude in web ›`),
-and keeps at least the noun where it is not (`window › `, `claude › `).
+the agent and its session where the nav is wide enough (`rename claude in web › `);
+in the default 34-column nav it keeps only the noun (`window › `, `claude › `),
+and the footer shows the short count (`? 3`) so `⏎ rename` stays in view. A
+refusal is drawn in the attention colour.
 
 | Row | What `R` renames |
 | --- | --- |
 | A session | the session: tmux `rename-session`, `rex session rename` |
 | A pane | tmux: the window it is in (`rename-window`: tmux names no pane, so every pane in that window shares the name; the prompt says `window`). Rex: the block's label (`rex block rename`; the prompt says `block`) |
 | A Claude Code agent | its session in the agent: `/rename <name>` typed into its pane |
-| Another agent | refused: `pi: rename it in the agent` |
+| Another agent | refused: `pi: rename it in pi itself` |
 | A heading, a host that is down or cached | refused, with why |
 
 The name goes to tmux or Rex as one argument, never through a shell: `;`, `$(…)`
@@ -165,7 +168,8 @@ adapter refuses to rename it or to give any block a label that reads as tde's.
 
 **An agent is typed into only while it is idle at its prompt**: idle, or done with
 its turn. `R` on an agent that is working, stalled or asking something opens no
-line and says why (`ui-port is busy: try later`; its row already says `working`). On `⏎` its state
+line and says why (`ui-port is busy: try later`; the row already says `working`,
+so the message does not). On `⏎` its state
 is checked again in the snapshot, then read once more from the status log, past
 every cache, right before `/rename` is typed: anything but idle or done, or a read
 that fails, types nothing. Nor does a name that the agent's prompt would read as
