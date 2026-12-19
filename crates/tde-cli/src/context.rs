@@ -235,13 +235,17 @@ impl ContextSource for LiveContext {
         // as it does in the nav and the portal.
         if let Some(host) = self.host() {
             match crate::nav::statuses() {
-                Ok(s) => crate::nav::add_agents(
-                    &mut found.items,
-                    host,
-                    &s,
-                    unix_now(),
-                    crate::nav::timeouts(&self.config),
-                ),
+                Ok(s) => {
+                    crate::nav::add_agents(
+                        &mut found.items,
+                        host,
+                        &s,
+                        unix_now(),
+                        crate::nav::timeouts(&self.config),
+                    );
+                    let names = crate::conversation::SessionNames::open();
+                    crate::nav::name_agents(&mut found.items, host, &s, &|p, id| names.get(p, id));
+                }
                 Err(e) => problems.push(format!("{e:#}")),
             }
         }

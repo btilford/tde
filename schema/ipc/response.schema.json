@@ -883,6 +883,17 @@
                 "null"
               ]
             },
+            "name": {
+              "description": "Its session's name in the agent, read from the agent's store on every\nrefresh: the one the user set (Claude Code's `/rename`, pi's `/name`),\nelse the title the agent generated (Claude Code's). Rows show it in\nplace of the program; `None` when it has none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name_set": {
+              "description": "Whether the user set [`Detail::Agent`]'s `name`, rather than the agent\ngenerating it.",
+              "type": "boolean"
+            },
             "program": {
               "description": "The agent program, for example `claude`, `opencode` or `pi`.",
               "type": "string"

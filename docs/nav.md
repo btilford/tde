@@ -31,7 +31,21 @@ row has the bar (`▌`) in the first column and is drawn bold.
   agent under the cursor adds what to act on: `quiet · ⏎ jump · p peek` (without
   `p peek` while the float is open).
 
-- **An agent's title** follows its program, dimmed: `claude · Routing ADR`. It is
+- **An agent's name** is the name its session has in the agent: the one the user
+  set (Claude Code's `/rename`, pi's `/name`), else the title Claude Code generated
+  for the conversation. The row shows it in place of the program, after the
+  program's icon, and the program only when the session has no name. Each agent
+  tde knows has its own icon in every icon set (a letter in `ascii`: `L`, `T`, `D`,
+  `M`), so the program still shows without color. A name too long for the row is
+  cut after a word (`Invoice…`), and the line under the row says it whole. tde reads the name from the
+  agent's own store (the session's transcript) on every refresh, so a rename shows
+  without restarting the agent or the nav. No hook fires on a rename: it shows when
+  the nav next reads, within about 10 seconds. opencode and Hermes store titles
+  they generate themselves, which tde cannot tell from a name the user set: their
+  rows show the program. The name is also what `/` filters on (with the program),
+  what the dashboard's cards say, and what the nav's messages call the agent
+  (`ui-port in cli`); a condensed row (`z`) keeps the program.
+- **An agent's title** follows its name, dimmed: `claude · Routing ADR`. It is
   the title the program gave its tmux pane (Claude Code sets the conversation's
   title there). Where it does not fit whole it is cut after a word (`Routing…`),
   and left out when its first word does not fit or less than eight columns of it
@@ -40,6 +54,10 @@ row has the bar (`▌`) in the first column and is drawn bold.
   the row, dimmed, in the room of the whole row. A pane titled with only the host, the command,
   `Claude Code` (before a conversation has a title) or a shell's title (`~/src: zsh`,
   `user@host: ~`, `cargo test ~/src`) has no title. Rex and zellij panes have none yet.
+  A title that only repeats the agent's name is left out when the row shows the
+  name whole: compared on one line, without case, and ignoring any leading
+  characters that are not letters or digits (Claude Code's `✳ `). A name cut (`…`)
+  repeats any title it begins.
 - **A pane's row** names its shell and what it runs: `fish mise` while `mise run
   build` runs, and still after it ends, until the next command. The shell hooks
   track a command's state too, so a command the nav lists as working or failed is an
