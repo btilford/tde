@@ -224,6 +224,10 @@ pub struct Agent {
     pub viewed: bool,
     /// What it works on, as its pane's title says, when the pane has one.
     pub title: Option<String>,
+    /// The name the user gave its session in the agent (Claude Code's `/rename`,
+    /// pi's `/name`), as the source read it on this refresh: the row shows it in
+    /// place of the program. `None` when it has none.
+    pub name: Option<String>,
     /// Whether its pane's directory is gone (a removed worktree): a leftover to
     /// close, drawn dim with `worktree gone`.
     pub gone: bool,
@@ -233,6 +237,11 @@ impl Agent {
     /// Whether it waits on the user now ([`Attention::needs_you`]).
     pub const fn needs_you(&self) -> bool {
         self.attention.needs_you()
+    }
+
+    /// What its row calls it: the name the user gave its session, else the program.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.program)
     }
 
     /// Whether it finished and the user has not looked: its last lines show.
@@ -633,6 +642,7 @@ impl Parts<'_> {
             changed_at: e.changed_at,
             viewed,
             title: e.title.clone(),
+            name: e.agent_name.clone(),
             gone: e.gone,
         }
     }
@@ -4711,16 +4721,15 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
             seg(format!("{glyph} "), mark_tone(color))
         },
         seg(
-            a.program.clone(),
+            a.label().to_owned(),
             if a.gone { Tone::Muted } else { Tone::Plain },
         ),
     ];
-    // What it works on, after the program. Cut to the room the row has, and left
+    // What it works on, after the name. Cut to the room the row has, and left
     // out when too little of it would show: `claude…` would read as a cut program.
-    let inline = a
-        .title
-        .as_deref()
-        .and_then(|t| title_in(t, &left, &right, w));
+    // A title that only repeats the name is left out.
+    let title = a.title.as_deref().filter(|t| Some(*t) != a.name.as_deref());
+    let inline = title.and_then(|t| title_in(t, &left, &right, w));
     let titled = inline.is_some();
     if let Some(t) = inline {
         left.push(seg(t, Tone::Muted));
@@ -4745,7 +4754,7 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
     // In the default 34-column nav the icon, the state word and the age leave a
     // title no room on the row: it gets a line of its own, so agents of one
     // program stay told apart.
-    if !titled && let Some(t) = a.title.as_deref().and_then(|t| cut_title(t, inner)) {
+    if !titled && let Some(t) = title.and_then(|t| cut_title(t, inner)) {
         out.push(sub(t, Tone::Muted));
     }
     if st == Some(State::Blocked) {

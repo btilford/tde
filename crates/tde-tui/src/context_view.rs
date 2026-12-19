@@ -380,7 +380,10 @@ fn agent_row(a: &crate::context::AgentRow, now: i64, look: &Look, w: usize) -> S
         return spread(
             vec![
                 Span::raw("  "),
-                Span::styled(a.program.clone(), look.muted()),
+                Span::styled(
+                    a.name.clone().unwrap_or_else(|| a.program.clone()),
+                    look.muted(),
+                ),
             ],
             vec![Span::styled(
                 format!("{}{when}", crate::nav::GONE),
@@ -396,6 +399,11 @@ fn agent_row(a: &crate::context::AgentRow, now: i64, look: &Look, w: usize) -> S
     ];
     let mut left = left;
     left.extend(look.agent(&a.program));
+    if let Some(n) = &a.name {
+        // After the icon, a space apart: a glyph comes padded, a two-letter slot not.
+        let pad = left.last().is_some_and(|s| !s.content.ends_with(' '));
+        left.push(Span::raw(format!("{}{n}", if pad { " " } else { "" })));
+    }
     let when = a
         .changed_at
         .map(|t| format!(" {}", age(now, t)))
@@ -420,11 +428,13 @@ fn agents(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
         // What it is working on, by its title, above where it runs: in italics,
         // so it does not read as a second heading, and left out when it only
         // repeats the work item's title.
+        // Nor when it only repeats the name the row already shows.
         let work = s.work().map(|w| w.title.to_lowercase());
         if let Some(t) = a
             .title
             .as_ref()
             .filter(|t| work.as_deref() != Some(t.to_lowercase().as_str()))
+            .filter(|t| a.name.as_ref() != Some(*t))
             .and_then(|t| crate::nav::cut_title(t, w.saturating_sub(2)))
         {
             out.push(vec![

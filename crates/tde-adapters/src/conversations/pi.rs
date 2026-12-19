@@ -36,6 +36,19 @@ impl Pi {
     }
 }
 
+impl Pi {
+    /// The name the user gave session `id` with `/name`: the last `session_info`
+    /// in its file, `<timestamp>_<id>.jsonl`. `None` when it has none, or its file
+    /// is not in the store.
+    pub fn session_name(&self, id: &str, cache: &Cache) -> Option<String> {
+        let path = jsonl::find(&self.root, |stem| {
+            stem == id || stem.split_once('_').is_some_and(|(_, i)| i == id)
+        })?;
+        let c = jsonl::read(&path, cache, &init, fold).ok()?;
+        c.title.filter(|_| c.title_fixed)
+    }
+}
+
 impl ConversationSource for Pi {
     fn agent(&self) -> AgentKind {
         AgentKind::Pi

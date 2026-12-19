@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rusqlite::Connection;
 use tde_adapters::conversations::{
     AgentKind, Cache, Claude, Conversation, ConversationSource, Conversations, HERMES_NO_PROJECT,
-    Hermes, Opencode, Pi, Stores,
+    Hermes, NAME_MAX, Opencode, Pi, Stores, session_name,
 };
 use tde_adapters::{Adapter, CommandOutput, FixtureRunner};
 use tde_core::{Detail, HostId, Profile};
@@ -149,6 +149,97 @@ fn pi_reads_the_header_names_and_model_changes() {
     let file = c.file.clone().expect("file");
     assert!(file.ends_with(".jsonl"));
     assert_eq!(c.resume(), ["pi".to_owned(), "--session".to_owned(), file]);
+}
+
+/// Story tde-agent-session-name: an agent's row shows the name `/rename` gave its
+/// session, read again on every refresh, and nothing for a session never renamed.
+#[test]
+fn claude_session_names_follow_a_rename() {
+    let d = scratch("claude-name");
+    copy_dir(&Path::new(FIXTURES).join("claude"), &d.join("projects"));
+    let stores = Stores::under(&d.join("home"), None);
+    let stores = Stores {
+        claude: d.join("projects"),
+        ..stores
+    };
+    let cache = Cache::open(&d.join("cache").join("meta.db")).expect("cache");
+    let name = |id: &str| session_name(&stores, &cache, "claude", id);
+    let renamed = "9e8d7c6b-aaaa-4bbb-8ccc-ddddeeeeffff";
+    let plain = "0b5c3d1e-1111-4222-8333-444455556666";
+    assert_eq!(name(renamed).as_deref(), Some("Rate limits"));
+    // A generated summary is not a name.
+    assert_eq!(name(plain), None);
+
+    // `/rename` appends: the next read takes the newest name.
+    let file = d
+        .join("projects")
+        .join("-path-to-api")
+        .join(format!("{plain}.jsonl"));
+    let mut body = fs::read_to_string(&file).expect("read");
+    body.push_str(&format!(
+        r#"{{"type":"custom-title","customTitle":"auth review","sessionId":"{plain}"}}"#
+    ));
+    body.push('\n');
+    body.push_str(&format!(
+        r#"{{"type":"agent-name","agentName":"auth review","sessionId":"{plain}"}}"#
+    ));
+    body.push('\n');
+    fs::write(&file, &body).expect("append");
+    assert_eq!(name(plain).as_deref(), Some("auth review"));
+    // The generated title Claude Code keeps writing after a rename does not undo it.
+    body.push_str(&format!(
+        r#"{{"type":"ai-title","aiTitle":"Something generated","sessionId":"{plain}"}}"#
+    ));
+    body.push('\n');
+    body.push_str(&format!(
+        r#"{{"type":"custom-title","customTitle":"auth, again","sessionId":"{plain}"}}"#
+    ));
+    body.push('\n');
+    fs::write(&file, &body).expect("append");
+    assert_eq!(name(plain).as_deref(), Some("auth, again"));
+
+    // The user's text goes on one row: one line, no control characters, cut.
+    body.push_str(&format!(
+        r#"{{"type":"custom-title","customTitle":"two\nlines\u001b[31m  red {}","sessionId":"{plain}"}}"#,
+        "x".repeat(80)
+    ));
+    body.push('\n');
+    fs::write(&file, &body).expect("append");
+    let long = name(plain).expect("a name");
+    assert!(long.starts_with("two lines [31m red x"), "{long}");
+    assert!(!long.chars().any(char::is_control), "{long:?}");
+    assert_eq!(long.chars().count(), NAME_MAX + 1, "{long}");
+    assert!(long.ends_with('…'), "{long}");
+
+    assert_eq!(name("no-such-session"), None);
+    assert_eq!(
+        name("../-path-to-api/9e8d7c6b-aaaa-4bbb-8ccc-ddddeeeeffff"),
+        None
+    );
+    assert_eq!(name(""), None);
+    assert_eq!(session_name(&stores, &cache, "opencode", renamed), None);
+    assert_eq!(session_name(&stores, &cache, "cargo", renamed), None);
+}
+
+#[test]
+fn pi_session_names_come_from_session_info() {
+    let d = scratch("pi-name");
+    copy_dir(&Path::new(FIXTURES).join("pi"), &d.join("sessions"));
+    let stores = Stores {
+        pi: d.join("sessions"),
+        ..Stores::under(&d.join("home"), None)
+    };
+    assert_eq!(
+        session_name(
+            &stores,
+            &Cache::none(),
+            "pi",
+            "7f1e2d3c-0000-4111-8222-933344445555"
+        )
+        .as_deref(),
+        Some("Weekly tasks")
+    );
+    assert_eq!(session_name(&stores, &Cache::none(), "pi", "other"), None);
 }
 
 /// An opencode database with the tables tde reads.

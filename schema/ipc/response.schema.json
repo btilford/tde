@@ -883,6 +883,13 @@
                 "null"
               ]
             },
+            "name": {
+              "description": "The name the user gave its session in the agent (Claude Code's\n`/rename`, pi's `/name`), read from the agent's store on every refresh.\nRows show it in place of the program; `None` when it has none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "program": {
               "description": "The agent program, for example `claude`, `opencode` or `pi`.",
               "type": "string"

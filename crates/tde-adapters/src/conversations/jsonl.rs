@@ -2,10 +2,11 @@
 //! each file, skip it when its size and mtime match the cache, and otherwise read
 //! only the bytes after the offset the last read stopped at.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
@@ -108,6 +109,42 @@ pub(crate) fn files(root: &Path, keep: impl Fn(&str) -> bool) -> io::Result<Vec<
     }
     out.sort();
     Ok(out)
+}
+
+/// The file under `root` (one directory down) whose stem `is`.
+pub(crate) fn find(root: &Path, is: impl Fn(&str) -> bool) -> Option<PathBuf> {
+    files(root, |_| true)
+        .ok()?
+        .into_iter()
+        .find(|p| p.file_stem().is_some_and(|s| is(&s.to_string_lossy())))
+}
+
+/// The file `<id>.jsonl` one directory down `root`, looked up in each directory by
+/// name, without listing them, and remembered, so a refresh is one `stat` and not
+/// one for each directory. `None` for an id that could name a path (`/`, `\\`,
+/// `..`): ids come from hook payloads.
+pub(crate) fn find_named(root: &Path, id: &str) -> Option<PathBuf> {
+    static FOUND: Mutex<BTreeMap<(PathBuf, String), PathBuf>> = Mutex::new(BTreeMap::new());
+    if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
+        return None;
+    }
+    let key = (root.to_owned(), id.to_owned());
+    let mut found = FOUND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(p) = found.get(&key).filter(|p| p.is_file()) {
+        return Some(p.clone());
+    }
+    let path = fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|d| d.path().join(format!("{id}.jsonl")))
+        .find(|p| p.is_file());
+    match &path {
+        Some(p) => found.insert(key, p.clone()),
+        None => found.remove(&key),
+    };
+    path
 }
 
 /// Read every file of one agent, keeping those that have at least one message,

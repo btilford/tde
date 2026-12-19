@@ -10,6 +10,11 @@
 //!   title wins over a summary.
 //!
 //! Subagent transcripts (`agent-*.jsonl`) are not conversations of their own.
+//!
+//! `/rename` appends a `custom-title` line (and an `agent-name` line with the same
+//! name) to the session's file; the last one is the session's name
+//! ([`Claude::session_name`]). The `ai-title` lines Claude Code writes on its own
+//! are generated, not a name, and tde leaves them out.
 
 use std::path::{Path, PathBuf};
 
@@ -42,6 +47,17 @@ impl Claude {
         Self {
             root: root.to_owned(),
         }
+    }
+}
+
+impl Claude {
+    /// The name the user gave session `id` with `/rename`: the last `custom-title`
+    /// in its file. `None` when it has none, or its file is not in the store. The
+    /// file is read from where `cache` says the last read stopped.
+    pub fn session_name(&self, id: &str, cache: &Cache) -> Option<String> {
+        let path = jsonl::find_named(&self.root, id)?;
+        let c = jsonl::read(&path, cache, &init, fold).ok()?;
+        c.title.filter(|_| c.title_fixed)
     }
 }
 

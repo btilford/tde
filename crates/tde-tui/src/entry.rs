@@ -112,6 +112,9 @@ pub struct Entry {
     /// Whether the row's agent runs in a pane whose directory is gone (a removed
     /// worktree): a leftover to close.
     pub gone: bool,
+    /// The name the user gave the row's agent's session in the agent (Claude
+    /// Code's `/rename`): shown in place of the program. `None` when it has none.
+    pub agent_name: Option<String>,
 }
 
 impl Entry {
@@ -460,6 +463,7 @@ impl Entries {
                 note: None,
                 title: None,
                 gone: false,
+                agent_name: None,
             };
             match &item.detail {
                 Detail::Session { .. } => {
@@ -473,6 +477,7 @@ impl Entries {
                         e.agent = Some(lead.id.clone());
                         e.pane = pane_of.get(&lead.id).cloned();
                         e.program = Some(lead.name.clone());
+                        e.agent_name = agent_name(lead);
                         e.state = lead.state.or(item.state);
                         e.message = agent_message(lead);
                         e.agent_since = lead.changed_at;
@@ -494,6 +499,7 @@ impl Entries {
                     e.agent = Some(item.id.clone());
                     e.pane = pane_of.get(&item.id).cloned();
                     e.program = Some(item.name.clone());
+                    e.agent_name = agent_name(item);
                     e.message = agent_message(item);
                     e.agent_since = item.changed_at;
                     if let Some(p) = pane_item_of.get(&item.id) {
@@ -631,6 +637,7 @@ impl Entries {
                         note: None,
                         title: None,
                         gone: false,
+                        agent_name: None,
                         agent: None,
                         pane: None,
                         target: to.map(|t| (t.id.clone(), t.kind())),
@@ -698,6 +705,13 @@ impl Entries {
 fn pane_title(pane: &Item) -> Option<String> {
     match &pane.detail {
         Detail::Pane { title, .. } => title.clone(),
+        _ => None,
+    }
+}
+
+fn agent_name(agent: &Item) -> Option<String> {
+    match &agent.detail {
+        Detail::Agent { name, .. } => name.clone(),
         _ => None,
     }
 }
@@ -772,6 +786,7 @@ mod tests {
             Detail::Agent {
                 program: "pi".to_owned(),
                 message: None,
+                name: None,
             },
         )
         .with_state(State::Idle);

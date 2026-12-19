@@ -507,6 +507,8 @@ pub(crate) fn live_data(
                 }
                 shells = shells_of(&items, host, &s);
                 add_agents(&mut items, host, &s, now, t);
+                let names = crate::conversation::SessionNames::open();
+                name_agents(&mut items, host, &s, |p, id| names.get(p, id));
                 // Recomputed on every snapshot, so on the same wake as the agents.
                 suggestions = crate::suggest::live(config, &items, host, &events, now);
                 // The status machine's verdict, stalled and done-unseen, for
@@ -800,6 +802,7 @@ pub(crate) fn add_agents(
             Detail::Agent {
                 program: s.agent.clone(),
                 message: s.message().filter(|_| !gone),
+                name: None,
             },
         )
         .changed_at(match state {
@@ -810,6 +813,30 @@ pub(crate) fn add_agents(
         });
         items.push(if gone { item } else { item.with_state(state) });
         have.insert(agent);
+    }
+}
+
+/// Give each agent item [`add_agents`] made the name the user gave its session in
+/// the agent, as `name_of(program, session)` reads it from the agent's store. Asked
+/// on every snapshot and never kept, so a rename shows on the next refresh, and an
+/// agent whose name is gone shows its program again.
+pub(crate) fn name_agents(
+    items: &mut [Item],
+    host: &HostId,
+    statuses: &Statuses,
+    mut name_of: impl FnMut(&str, &str) -> Option<String>,
+) {
+    for (key, s) in statuses.iter() {
+        let Some(session) = s.session.as_deref() else {
+            continue;
+        };
+        let id = Statuses::agent_id(host, key, s);
+        let Some(item) = items.iter_mut().find(|i| i.id == id) else {
+            continue;
+        };
+        if let Detail::Agent { program, name, .. } = &mut item.detail {
+            *name = name_of(program, session);
+        }
     }
 }
 
@@ -1967,6 +1994,51 @@ mod tests {
         // Idempotent.
         add_agents(&mut items, &h, &s, 20, Timeouts::default());
         assert_eq!(items.len(), 2);
+    }
+
+    /// Story tde-agent-session-name: an agent item carries the name its session has
+    /// in the agent's store now, asked again on every snapshot, so a rename shows on
+    /// the next refresh and a session with no name falls back to the program.
+    #[test]
+    fn agents_take_their_sessions_names_on_every_snapshot() {
+        let h = HostId::new("host-a");
+        let snapshot = |store: &[(&str, &str)]| {
+            let mut items = vec![Item::new(
+                ItemId::on_host(EntityKind::Pane, &h, "tmux/%3"),
+                "%3",
+                h.clone(),
+                Profile::Personal,
+                Detail::pane(None, Some("claude")),
+            )];
+            let s = Statuses::fold(&[ev(10, "%3", Signal::Working)]);
+            add_agents(&mut items, &h, &s, 20, Timeouts::default());
+            let mut asked = Vec::new();
+            name_agents(&mut items, &h, &s, |program, session| {
+                asked.push((program.to_owned(), session.to_owned()));
+                store
+                    .iter()
+                    .find(|(id, _)| *id == session)
+                    .map(|(_, n)| (*n).to_owned())
+            });
+            assert_eq!(asked, [("claude".to_owned(), "s".to_owned())]);
+            match &items[1].detail {
+                Detail::Agent { program, name, .. } => {
+                    assert_eq!(program, "claude");
+                    name.clone()
+                }
+                d => panic!("not an agent: {d:?}"),
+            }
+        };
+        assert_eq!(snapshot(&[]), None, "no name: the program shows");
+        assert_eq!(
+            snapshot(&[("s", "auth review")]).as_deref(),
+            Some("auth review")
+        );
+        assert_eq!(
+            snapshot(&[("s", "auth, again")]).as_deref(),
+            Some("auth, again")
+        );
+        assert_eq!(snapshot(&[("other", "not this one")]), None);
     }
 
     /// An agent left in a removed worktree waits on no one: it keeps its row, with

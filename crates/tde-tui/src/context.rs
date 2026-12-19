@@ -130,6 +130,9 @@ pub struct AgentRow {
     pub place: String,
     /// The title its program set on its pane: Claude Code's is the conversation's.
     pub title: Option<String>,
+    /// The name the user gave its session in the agent (Claude Code's `/rename`),
+    /// shown after its icon. `None` when it has none.
+    pub name: Option<String>,
     /// Whether its pane's directory is gone (a removed worktree): a leftover with
     /// no state, whatever it last reported.
     pub gone: bool,
@@ -330,9 +333,9 @@ fn agents_in(graph: &Graph, sessions: &[ItemId]) -> Vec<AgentRow> {
                 let Some(agent) = graph.get(&l.to) else {
                     continue;
                 };
-                let program = match &agent.detail {
-                    Detail::Agent { program, .. } => program.clone(),
-                    _ => agent.name.clone(),
+                let (program, name) = match &agent.detail {
+                    Detail::Agent { program, name, .. } => (program.clone(), name.clone()),
+                    _ => (agent.name.clone(), None),
                 };
                 let gone = pane.cwd_gone();
                 let title = match &pane.detail {
@@ -345,6 +348,7 @@ fn agents_in(graph: &Graph, sessions: &[ItemId]) -> Vec<AgentRow> {
                     changed_at: agent.changed_at,
                     place: format!("{} · {} · pane {}", session.host, session.name, pane.name),
                     title,
+                    name,
                     gone,
                 });
             }

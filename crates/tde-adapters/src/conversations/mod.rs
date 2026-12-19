@@ -478,6 +478,41 @@ pub struct Live {
     pub state: Option<State>,
 }
 
+/// The name the user gave running agent `program`'s session `session`, read from
+/// its store each time it is asked, so a rename shows on the next refresh: Claude
+/// Code's `/rename` ([`Claude::session_name`]) and pi's `/name`
+/// ([`Pi::session_name`]). `None` when it has none, and for opencode and Hermes,
+/// whose stores hold a title they generate themselves, which no field tells apart
+/// from one the user set.
+///
+/// The name is put on one line and cut to [`NAME_MAX`] characters: it is the
+/// user's text, read from a file, and goes on a row.
+pub fn session_name(
+    stores: &Stores,
+    cache: &Cache,
+    program: &str,
+    session: &str,
+) -> Option<String> {
+    let name = match AgentKind::from_name(program)? {
+        AgentKind::Claude => Claude::new(&stores.claude).session_name(session, cache),
+        AgentKind::Pi => Pi::new(&stores.pi).session_name(session, cache),
+        AgentKind::Opencode | AgentKind::Hermes => None,
+    }?;
+    let one_line = name
+        .split(char::is_control)
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out: String = one_line.chars().take(NAME_MAX).collect();
+    if one_line.chars().count() > NAME_MAX {
+        out.push('…');
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The most characters of a session's name [`session_name`] keeps.
+pub const NAME_MAX: usize = 60;
+
 /// Make a running agent and its saved conversation one item (decision 13). A
 /// conversation whose agent has an item of its own is dropped; one whose agent runs
 /// in a pane that is in `items` takes the agent's state and that pane, so selecting
@@ -925,6 +960,7 @@ mod tests {
             Detail::Agent {
                 program: "claude".into(),
                 message: None,
+                name: None,
             },
         );
         let mut items = vec![conv("a"), conv("b"), agent_item];

@@ -540,7 +540,9 @@ impl DashModel {
                 let item = graph.get(id)?;
                 let pane = pane_of.get(id).map(|p| (*p).clone());
                 let (who, message) = match &item.detail {
-                    Detail::Agent { program, message } => (program.clone(), message.clone()),
+                    Detail::Agent {
+                        program, message, ..
+                    } => (program.clone(), message.clone()),
                     _ => (item.name.clone(), None),
                 };
                 Some(Decision {

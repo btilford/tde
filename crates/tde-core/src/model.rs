@@ -366,6 +366,11 @@ pub enum Detail {
         /// The message of its last status hook, for example what it is blocked on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// The name the user gave its session in the agent (Claude Code's
+        /// `/rename`, pi's `/name`), read from the agent's store on every refresh.
+        /// Rows show it in place of the program; `None` when it has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// A saved agent conversation that can be resumed.
     Conversation {
