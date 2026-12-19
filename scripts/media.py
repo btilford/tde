@@ -51,8 +51,8 @@ DEMO_TAPE = ROOT / "docs" / "tapes" / "demo.tape"
 DEMO_OUT = ROOT / "docs" / "demo.gif"
 
 # The board widths from the design canvas: wide, main, 80-column, phone, and the
-# 42-column context sidebar.
-SIZES = {180: 48, 120: 40, 80: 24, 50: 40, 42: 40}
+# 42-column context sidebar, and the nav's own default 34.
+SIZES = {180: 48, 120: 40, 80: 24, 50: 40, 42: 40, 34: 40}
 
 # Cell size for docs/tapes/settings.tape (JetBrainsMono Nerd Font Mono, 14px,
 # padding 20), fitted to `tput cols` / `tput lines` at every size in SIZES in VHS
@@ -100,8 +100,9 @@ def parse_scenes() -> list[Scene]:
             if line.startswith("@scene"):
                 head, _, args = line.partition(" args=")
                 parts = head.split()
-                # Default: the portal's four board widths. 42 is the sidebar's only.
-                sizes = [c for c in SIZES if c != 42]
+                # Default: the portal's four board widths. 42 and 34 (the nav's own
+                # default width) are the sidebar's only.
+                sizes = [c for c in SIZES if c not in (42, 34)]
                 cmd = "portal"
                 for opt in parts[2:]:
                     if opt.startswith("sizes="):

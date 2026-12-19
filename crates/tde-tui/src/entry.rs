@@ -281,12 +281,26 @@ pub struct PaneInfo {
     pub window: Option<(u32, String)>,
     /// Its foreground command.
     pub command: Option<String>,
+    /// The name the multiplexer gives it, as a rename sets it: a Rex block's
+    /// label, else its window's name (tmux names no pane). `None` when neither has
+    /// one beyond an id: a block with no label, a pane straight under a session.
+    pub name: Option<String>,
     /// The state of the agent it runs, else its own.
     pub state: Option<State>,
     /// The agent program it runs, if any.
     pub agent: Option<String>,
     /// Whether its directory is gone ([`Item::cwd_gone`]).
     pub gone: bool,
+}
+
+/// A pane's own name when it is one: a Rex block's label. A multiplexer that has
+/// none names the pane by its id (`%3`, `block:…`), which its item id ends with.
+fn own_name(p: &Item) -> Option<String> {
+    let id = p.id.as_str();
+    let by_id = id
+        .strip_suffix(p.name.as_str())
+        .is_some_and(|rest| rest.ends_with(['/', ':']));
+    (!p.name.is_empty() && !by_id).then(|| p.name.clone())
 }
 
 /// The rows of one graph, plus what the header and the first-run block need.
@@ -396,9 +410,11 @@ impl Entries {
                         .iter()
                         .find(|l| l.kind == LinkKind::Runs)
                         .and_then(|l| graph.get(&l.to));
+                    let window = p.parents.iter().find_map(|w| windows.get(w).cloned());
                     PaneInfo {
                         id: p.id.clone(),
-                        window: p.parents.iter().find_map(|w| windows.get(w).cloned()),
+                        name: own_name(p).or_else(|| window.as_ref().map(|w| w.1.clone())),
+                        window,
                         command: match &p.detail {
                             Detail::Pane { command, .. } => command.clone(),
                             _ => None,

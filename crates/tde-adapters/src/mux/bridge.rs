@@ -669,6 +669,18 @@ impl MuxActions for MuxBridge {
     }
 
     fn rename(&mut self, target: &Target, name: &str) -> Result<(), MuxError> {
+        // A window or a pane is named by the multiplexer's own id, which a rename
+        // keeps: nothing here is keyed by its name.
+        let named = |k: tde_core::EntityKind| {
+            target
+                .id
+                .as_str()
+                .strip_prefix(k.name())
+                .is_some_and(|r| r.starts_with(':'))
+        };
+        if named(tde_core::EntityKind::Window) || named(tde_core::EntityKind::Pane) {
+            return self.mux.rename(&target.id, name).map(drop).map_err(error);
+        }
         let old = self.resolve(target)?;
         let new = self.mux.rename(&old, name).map_err(error)?;
         if self.pinned.contains_key(&target.id) {
@@ -937,6 +949,7 @@ fn error(e: AdapterError) -> MuxError {
         AdapterError::Foreign { .. }
         | AdapterError::BadName { .. }
         | AdapterError::NoClient { .. }
+        | AdapterError::Refused { .. }
         | AdapterError::Unsupported { .. } => MuxError::Unsupported(e.to_string()),
         _ => MuxError::Failed(e.to_string()),
     }

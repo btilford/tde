@@ -285,6 +285,33 @@ Type "clear"
 Enter
 Sleep 300ms
 
+## Rename in place: R on a session, a pane or an idle Claude Code agent, named where its name lives (tde-nav-rename-items)
+Type "tde nav --fake --lens host-project"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "/"
+Type "docs"
+Enter
+Sleep 500ms
+Type "R"
+Sleep 1.2s
+Escape
+Sleep 500ms
+Type "j"
+Sleep 500ms
+Type "R"
+Sleep 400ms
+Type "docs sync"
+Sleep 1.5s
+Escape
+Sleep 500ms
+Type "q"
+Sleep 300ms
+Type "clear"
+Enter
+Sleep 300ms
+
 ## Status bar: one line, segments drop as it narrows, the need-you count stays (tde-status-bar)
 Type "tde status --line --fake"
 Sleep 500ms
