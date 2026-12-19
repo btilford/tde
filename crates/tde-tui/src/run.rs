@@ -1980,6 +1980,11 @@ impl NavDriver {
                 .rename(target, name)
                 .map_err(|e| format!("rename {}: {e}", target.name));
         };
+        // The line typed is exactly `/rename <name>` and Enter: a name that would
+        // be a key, a new line or a file picker is never typed.
+        if let Some(why) = crate::nav::agent_name_refused(name) {
+            return Err(format!("nothing renamed · {why}"));
+        }
         match self.source.state_of(agent) {
             Ok(None) => Err(format!("nothing renamed · {} is gone", target.name)),
             Ok(Some(state)) => match crate::nav::rename_refused(&target.name, Some(state)) {
@@ -3534,6 +3539,7 @@ mod tests {
         let agent = Renaming::Agent {
             agent: ItemId::new("agent:host-a:%1"),
             program: "claude".into(),
+            session: "api".into(),
         };
         let rename = |of: &Renaming, name: &str| NavRequest::Rename {
             target: pane.clone(),
@@ -3541,8 +3547,8 @@ mod tests {
             name: name.into(),
         };
         for (now, said) in [
-            (Ok(Some(State::Working)), "busy (working): try later"),
-            (Ok(Some(State::Stalled)), "busy (stalled)"),
+            (Ok(Some(State::Working)), "is busy: try later"),
+            (Ok(Some(State::Stalled)), "is busy: try later"),
             (Ok(Some(State::Blocked)), "is asking something"),
             (Ok(None), "is gone"),
             (Err("no status log".to_owned()), "no status log"),
@@ -3564,7 +3570,10 @@ mod tests {
         }
         // A session or pane is renamed by the multiplexer, with no read of an agent.
         *source.0.lock().expect("lock") = Err("never read".into());
-        d.run(&rename(&Renaming::Pane, "logs"), &mut mux);
+        let pane_name = Renaming::Pane {
+            lives: crate::nav::PaneName::Window(1),
+        };
+        d.run(&rename(&pane_name, "logs"), &mut mux);
         assert_eq!(d.nav().status(), Some("renamed claude in api to logs"));
         assert_eq!(
             mux.calls,
@@ -3574,6 +3583,63 @@ mod tests {
                 "rename claude in api logs",
             ]
         );
+    }
+
+    /// The line typed into an agent is `/rename <name>` and Enter, nothing more: a
+    /// name holding a control character (a newline, a CR, an escape sequence), a
+    /// trailing `\\` or an `@` is refused before the agent is read or typed into,
+    /// even when it is idle.
+    #[test]
+    fn a_name_that_would_type_more_than_a_line_is_never_sent_to_an_agent() {
+        use crate::nav::{Nav, NavRequest, Renaming};
+        struct Idle;
+        impl crate::nav::NavSource for Idle {
+            fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+                Ok(crate::nav::NavData::default())
+            }
+            fn now(&self) -> i64 {
+                0
+            }
+            fn state_of(&self, _: &ItemId) -> Result<Option<tde_core::State>, String> {
+                Ok(Some(tde_core::State::Idle))
+            }
+        }
+        let nav = Nav::new(tde_core::Lenses::default(), "host-project", 0);
+        let mut d = NavDriver::new(
+            nav,
+            std::sync::Arc::new(Idle),
+            crate::preview::PreviewState::default,
+            true,
+        );
+        let mut mux = RecordingMux::sample();
+        for name in [
+            "a\nb",
+            "a\rb",
+            "\u{1b}[A",
+            "tab\there",
+            "ends in \\",
+            "see @src/main.rs",
+        ] {
+            d.run(
+                &NavRequest::Rename {
+                    target: Target {
+                        id: ItemId::new("pane:host-a:%1"),
+                        name: "claude in api".into(),
+                        path: None,
+                    },
+                    of: Renaming::Agent {
+                        agent: ItemId::new("agent:host-a:%1"),
+                        program: "claude".into(),
+                        session: "api".into(),
+                    },
+                    name: name.into(),
+                },
+                &mut mux,
+            );
+            let status = d.nav().status().unwrap_or_default();
+            assert!(status.starts_with("nothing renamed"), "{name:?}: {status}");
+        }
+        assert!(mux.calls.is_empty(), "nothing typed: {:?}", mux.calls);
     }
 
     #[test]

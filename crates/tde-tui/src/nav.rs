@@ -1563,7 +1563,11 @@ pub enum Renaming {
     /// A multiplexer session (`rename-session`, `rex session rename`).
     Session,
     /// A pane's own name: a Rex block's label; on tmux, its window's name.
-    Pane,
+    Pane {
+        /// Where the name lives: [`PaneName::Window`] on tmux, which names no
+        /// pane, so every pane in the window shares it.
+        lives: PaneName,
+    },
     /// An agent's session, in the agent itself: Claude Code's `/rename`, typed
     /// into its pane only while it is idle at its prompt.
     Agent {
@@ -1571,7 +1575,20 @@ pub enum Renaming {
         agent: ItemId,
         /// Its program, for the prompt.
         program: String,
+        /// Its session's name, for the prompt: `rename claude in web › `.
+        session: String,
     },
+}
+
+/// Where a pane row's name lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneName {
+    /// A tmux window, shared by this many panes.
+    Window(usize),
+    /// A Rex block's label.
+    Block,
+    /// A multiplexer tde knows no more of: called a pane.
+    Pane,
 }
 
 impl Renaming {
@@ -1579,9 +1596,32 @@ impl Renaming {
     pub fn noun(&self) -> &str {
         match self {
             Self::Session => "session",
-            Self::Pane => "pane",
+            Self::Pane {
+                lives: PaneName::Window(_),
+            } => "window",
+            Self::Pane {
+                lives: PaneName::Block,
+            } => "block",
+            Self::Pane {
+                lives: PaneName::Pane,
+            } => "pane",
             Self::Agent { program, .. } => program,
         }
+    }
+}
+
+/// Why `name` cannot be typed as `/rename <name>` into Claude Code's prompt, or
+/// `None`. A control character would be a key (Enter, Escape); a trailing `\`
+/// makes the Enter after it a new line; `@` opens the prompt's file picker.
+pub fn agent_name_refused(name: &str) -> Option<&'static str> {
+    if name.chars().any(char::is_control) {
+        Some("a name is one line, with no control characters")
+    } else if name.ends_with('\\') {
+        Some("a name cannot end in \\: the agent reads it as a new line")
+    } else if name.contains('@') {
+        Some("no @ in an agent's name: it opens the file picker")
+    } else {
+        None
     }
 }
 
@@ -3444,6 +3484,11 @@ impl Nav {
             return NavOutcome::Continue;
         }
         if let Renaming::Agent { agent, .. } = &of {
+            if let Some(why) = agent_name_refused(&name) {
+                self.status = Some(why.to_owned());
+                self.input = Some(Input::Rename { target, of, text });
+                return NavOutcome::Continue;
+            }
             // What the latest snapshot says; the loop reads it again before typing.
             if let Some(why) = self
                 .agent_by_id(agent)
@@ -3463,14 +3508,45 @@ impl Nav {
             self.status = Some("R renames a session, pane or agent row".to_owned());
             return;
         };
-        let opened = self.rename_line(&c);
-        match opened {
-            Ok(input) => self.input = Some(input),
+        match self.rename_line(&c) {
+            Ok((input, goes)) => {
+                // Where the name goes, until the first key.
+                self.status = Some(goes);
+                self.input = Some(input);
+            }
             Err(why) => self.status = Some(why),
         }
     }
 
-    fn rename_line(&self, c: &LineKey) -> Result<Input, String> {
+    /// The multiplexer a block's session is on (`tmux`, `rex`), when it says.
+    fn mux_of(&self, block: &Block) -> Option<&str> {
+        match self.data.graph.get(&block.id).map(|i| &i.detail) {
+            Some(tde_core::Detail::Session { mux, .. }) => Some(mux.as_str()),
+            _ => None,
+        }
+    }
+
+    /// How many panes share the tmux window `pane` is in: 1 when it is in none.
+    fn window_panes(&self, pane: &ItemId) -> usize {
+        let g = &self.data.graph;
+        g.get(pane)
+            .and_then(|p| {
+                p.parents.iter().find(|w| {
+                    g.get(w)
+                        .is_some_and(|w| w.kind() == tde_core::EntityKind::Window)
+                })
+            })
+            .map_or(1, |w| {
+                g.children(w)
+                    .into_iter()
+                    .filter(|c| c.kind() == tde_core::EntityKind::Pane)
+                    .count()
+                    .max(1)
+            })
+    }
+
+    /// The rename line for row `c`, and where the name goes, for the status line.
+    fn rename_line(&self, c: &LineKey) -> Result<(Input, String), String> {
         let block = match c {
             LineKey::Group(_) => {
                 return Err("a heading is not renamed: R on a session, pane or agent".to_owned());
@@ -3489,10 +3565,7 @@ impl Nav {
                     .find(|x| &x.id == a)
                     .ok_or("the agent is gone")?;
                 if agent.program != "claude" {
-                    return Err(format!(
-                        "{} names its session in the agent: tde renames only Claude Code's",
-                        agent.program
-                    ));
+                    return Err(format!("{}: rename it in the agent", agent.program));
                 }
                 let pane = agent
                     .pane
@@ -3506,18 +3579,22 @@ impl Nav {
                 if let Some(why) = busy(agent) {
                     return Err(why);
                 }
-                Ok(Input::Rename {
+                let who = format!("{} in {}", agent.label(), block.name);
+                let goes = format!("types /rename into {who}");
+                let input = Input::Rename {
                     target: Target {
                         id: pane,
-                        name: format!("{} in {}", agent.label(), block.name),
+                        name: who,
                         path,
                     },
                     of: Renaming::Agent {
                         agent: agent.id.clone(),
                         program: agent.program.clone(),
+                        session: block.name.clone(),
                     },
                     text: agent.name.clone().unwrap_or_default(),
-                })
+                };
+                Ok((input, goes))
             }
             LineKey::Pane(_, p) => {
                 let pane = block
@@ -3526,7 +3603,18 @@ impl Nav {
                     .find(|x| &x.id == p)
                     .ok_or("the pane is gone")?;
                 let name = pane.name.clone().unwrap_or_default();
-                Ok(Input::Rename {
+                let lives = match self.mux_of(block) {
+                    Some("tmux") => PaneName::Window(self.window_panes(&pane.id)),
+                    Some("rex") => PaneName::Block,
+                    _ => PaneName::Pane,
+                };
+                let goes = match lives {
+                    PaneName::Window(n) if n > 1 => format!("tmux window · shared by {n} panes"),
+                    PaneName::Window(_) => "tmux window".to_owned(),
+                    PaneName::Block => "rex block label".to_owned(),
+                    PaneName::Pane => "the pane's name".to_owned(),
+                };
+                let input = Input::Rename {
                     target: Target {
                         id: pane.id.clone(),
                         name: if name.is_empty() {
@@ -3536,19 +3624,23 @@ impl Nav {
                         },
                         path,
                     },
-                    of: Renaming::Pane,
+                    of: Renaming::Pane { lives },
                     text: name,
-                })
+                };
+                Ok((input, goes))
             }
             _ if !block.session => Err(format!(
                 "{} is not a session: nothing to rename",
                 block.name
             )),
-            _ => Ok(Input::Rename {
-                target: self.session_closing(block).target,
-                of: Renaming::Session,
-                text: block.name.clone(),
-            }),
+            _ => Ok((
+                Input::Rename {
+                    target: self.session_closing(block).target,
+                    of: Renaming::Session,
+                    text: block.name.clone(),
+                },
+                format!("{} session", self.mux_of(block).unwrap_or("the")),
+            )),
         }
     }
 
@@ -4173,8 +4265,8 @@ pub(crate) fn busy(a: &Agent) -> Option<String> {
 pub fn rename_refused(who: &str, state: Option<State>) -> Option<String> {
     match state {
         Some(State::Idle | State::Done) => None,
-        Some(State::Blocked) => Some(format!("{who} is asking something: answer it, then rename")),
-        Some(s) => Some(format!("{who} is busy ({}): try later", s.name())),
+        Some(State::Blocked) => Some(format!("{who} is asking something: answer first")),
+        Some(_) => Some(format!("{who} is busy: try later")),
         None => Some(format!("{who} reports no state: try later")),
     }
 }

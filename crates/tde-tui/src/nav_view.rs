@@ -209,7 +209,10 @@ pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine 
     // Hints, the first kept longest.
     let hints: Vec<String> = match (nav.input(), nav.overlay()) {
         (Some(Input::Reply { .. }), _) => vec!["esc cancel".into(), "⏎ send".into()],
-        (Some(Input::Rename { .. }), _) => vec!["esc cancel".into(), "⏎ rename".into()],
+        // The commit key first: it stays when the line is narrow.
+        (Some(Input::Rename { .. }), _) => {
+            vec!["⏎ rename".into(), "esc cancel".into(), "^u clear".into()]
+        }
         (Some(Input::Filter(_)), _) => vec!["esc cancel".into(), "⏎ keep".into()],
         (Some(Input::Command(_)), _) => vec![
             "esc cancel".into(),
@@ -353,6 +356,23 @@ enum More {
     No,
 }
 
+/// A rename's prompt in `w` columns, leaving half of them to type in: the agent
+/// and its session where they fit (`rename claude in web › `), then the verb, and
+/// at least the noun (`window › `), like a reply's `claude › `.
+fn rename_prompt(of: &crate::nav::Renaming, w: usize) -> String {
+    let noun = of.noun();
+    let mut tries = Vec::new();
+    if let crate::nav::Renaming::Agent { session, .. } = of {
+        tries.push(format!("rename {noun} in {session} › "));
+    }
+    tries.push(format!("rename {noun} › "));
+    let last = format!("{noun} › ");
+    tries
+        .into_iter()
+        .find(|p| p.width() * 2 <= w)
+        .unwrap_or(last)
+}
+
 /// The line being typed, `/ api▏` or `reply claude › …`, and where the cursor goes
 /// in it.
 pub fn input_line(nav: &Nav, w: usize) -> Option<(NavLine, usize)> {
@@ -365,12 +385,11 @@ pub fn input_line(nav: &Nav, w: usize) -> Option<(NavLine, usize)> {
             text,
             ..
         } => (format!("reply {session}/{program} › "), text.clone()),
-        Input::Rename { of, text, .. } => (format!("rename {} › ", of.noun()), text.clone()),
+        Input::Rename { of, text, .. } => (rename_prompt(of, w), text.clone()),
     };
     // A narrow pane keeps room to type: the prompt shortens to its agent.
     let prompt = match nav.input()? {
         Input::Reply { program, .. } if prompt.width() * 2 > w => format!("{program} › "),
-        Input::Rename { .. } if prompt.width() * 2 > w => "rename › ".to_owned(),
         _ => prompt,
     };
     // The end of the text stays in view: a long reply scrolls left.

@@ -141,15 +141,19 @@ cursor is, and focus stays on the nav. `nothing suggested` when there is none.
 
 `R` renames the row under the cursor where its name lives, not in tde: tde keeps
 no name of its own. A line opens at the foot of the nav, filled with the name the
-row has (`rename session › web`); `⏎` renames, `esc` cancels, and an empty name is
-refused with the line kept open. A pasted name is one line.
+row has (`rename session › web`), and the status line says where the name goes
+(`tmux window · shared by 2 panes`, `rex block label`, `types /rename into claude
+in web`). `⏎` renames, `esc` cancels, `Ctrl-U` clears the line, and an empty name
+is refused with the line kept open. A pasted name is one line. The prompt names
+the agent and its session where the nav is wide enough (`rename claude in web ›`),
+and keeps at least the noun where it is not (`window › `, `claude › `).
 
 | Row | What `R` renames |
 | --- | --- |
 | A session | the session: tmux `rename-session`, `rex session rename` |
-| A pane | tmux: the window it is in (`rename-window`: tmux names no pane). Rex: the block's label (`rex block rename`) |
+| A pane | tmux: the window it is in (`rename-window`: tmux names no pane, so every pane in that window shares the name; the prompt says `window`). Rex: the block's label (`rex block rename`; the prompt says `block`) |
 | A Claude Code agent | its session in the agent: `/rename <name>` typed into its pane |
-| Another agent | refused: rename it in the agent (pi's `/name`) |
+| Another agent | refused: `pi: rename it in the agent` |
 | A heading, a host that is down or cached | refused, with why |
 
 The name goes to tmux or Rex as one argument, never through a shell: `;`, `$(…)`
@@ -161,10 +165,13 @@ adapter refuses to rename it or to give any block a label that reads as tde's.
 
 **An agent is typed into only while it is idle at its prompt**: idle, or done with
 its turn. `R` on an agent that is working, stalled or asking something opens no
-line and says why (`claude in cli is busy (working): try later`). On `⏎` its state
+line and says why (`ui-port is busy: try later`; its row already says `working`). On `⏎` its state
 is checked again in the snapshot, then read once more from the status log, past
 every cache, right before `/rename` is typed: anything but idle or done, or a read
-that fails, types nothing. Text already typed at the agent's own prompt would be
+that fails, types nothing. Nor does a name that the agent's prompt would read as
+more than a name: a control character, a trailing `\` (it makes the Enter a new
+line) or an `@` (it opens Claude Code's file picker); the line stays open to fix
+it. Text already typed at the agent's own prompt would be
 joined to the line, so rename from the nav when the prompt is empty. A rename of a
 Rex block that runs an agent renames the block's label; the agent's session keeps
 its name (its row's `R` renames that).
@@ -172,8 +179,8 @@ its name (its row's `R` renames that).
 **Both ways.** A rename made in tmux, in Rex or in the agent (`/rename` typed
 there) shows the same way as one made from the nav: each row reads its name from
 its source on every refresh, so the new name shows within one refresh, with no
-restart of the nav. `:rename @<session> <name>` in the command line renames a
-session too.
+restart of the nav. `:rename @<session> <name>` renames a session from the
+portal's command line or `tde cmd` (not the nav's `:` line).
 
 ## Closing
 

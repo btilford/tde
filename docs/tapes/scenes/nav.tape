@@ -299,3 +299,22 @@ Type "R"
 Type "docs sync"
 Sleep 200ms
 Shot nav-rename-agent
+
+# What R says where it renames nothing, at the nav's own 34 columns: another
+# agent (pi, first under the filter) is renamed in the agent, and a working one is
+# busy. No line opens.
+@scene nav-rename-refused sizes=34 cmd=nav
+Type "/"
+Type "cli"
+Enter
+Sleep 300ms
+Type "j"
+Sleep 300ms
+Type "R"
+Sleep 200ms
+Shot nav-rename-other-agent
+Type "j"
+Sleep 300ms
+Type "R"
+Sleep 200ms
+Shot nav-rename-busy

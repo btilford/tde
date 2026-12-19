@@ -4998,7 +4998,7 @@ fn a_pane_row_renames_its_window_or_block_and_shows_the_name_it_has() {
     assert!(row.contains("deploy logs · "), "{row}");
     n.key(Key::Char('R'));
     assert!(
-        matches!(n.input(), Some(Input::Rename { text, of: Renaming::Pane, .. }) if text == "deploy logs"),
+        matches!(n.input(), Some(Input::Rename { text, of: Renaming::Pane { lives: PaneName::Window(1) }, .. }) if text == "deploy logs"),
         "{:?}",
         n.input()
     );
@@ -5006,7 +5006,8 @@ fn a_pane_row_renames_its_window_or_block_and_shows_the_name_it_has() {
     type_in(&mut n, "a;b $(x)");
     match n.key(Key::Enter) {
         NavOutcome::Run(NavRequest::Rename { target, of, name }) => {
-            assert_eq!((target.id, of), (pane, Renaming::Pane));
+            assert_eq!(target.id, pane);
+            assert_eq!(of.noun(), "window", "tmux names the window, not the pane");
             assert_eq!(name, "a;b $(x)", "passed on as typed: one argument");
         }
         other => panic!("{other:?}"),
@@ -5053,7 +5054,14 @@ fn an_agent_is_renamed_only_when_idle_and_other_rows_say_why_not() {
         "{:?}",
         n.input()
     );
+    assert_eq!(
+        n.status(),
+        Some("types /rename into claude in api-docs-sync")
+    );
+    // Which agent, where there is room; the noun at least, where there is not.
+    assert!(screen(&mut n, 80, 30).contains("rename claude in api-docs-sync › "));
     assert!(screen(&mut n, 50, 30).contains("rename claude › "));
+    assert!(screen(&mut n, 34, 30).contains("claude › "));
     type_in(&mut n, "docs sync");
     match n.key(Key::Enter) {
         NavOutcome::Run(NavRequest::Rename { target, of, name }) => {
@@ -5062,7 +5070,8 @@ fn an_agent_is_renamed_only_when_idle_and_other_rows_say_why_not() {
                 of,
                 Renaming::Agent {
                     agent: id(DOCS_AGENT),
-                    program: "claude".to_owned()
+                    program: "claude".to_owned(),
+                    session: "api-docs-sync".to_owned(),
                 }
             );
             assert_eq!(name, "docs sync");
@@ -5190,4 +5199,88 @@ fn a_long_set_name_is_whole_under_its_row_with_the_title_after_it() {
         .position(|l| l.contains("Fix the flaky"))
         .expect("title");
     assert!(name_at < title_at, "the name, then the title: {all:?}");
+}
+
+/// A pane row on tmux renames the window every pane in it shares, and says so as
+/// the line opens; a Rex row renames the block's label.
+#[test]
+fn the_rename_line_says_where_the_name_goes() {
+    let infra = id("session:host-a:tmux/infra");
+    let (p4, p5) = (id("pane:host-a:%4"), id("pane:host-a:%5"));
+    let window = id("window:host-a:@1");
+    let mut items = Fake::nav().snapshot().expect("snapshot");
+    let host = items.iter().find(|i| i.id == p4).expect("%4").host.clone();
+    let mut second = items.iter().find(|i| i.id == p4).expect("%4").clone();
+    second.id = p5.clone();
+    second.name = "%5".to_owned();
+    items.push(second);
+    items.push(
+        tde_core::Item::new(
+            window.clone(),
+            "logs",
+            host,
+            tde_core::Profile::Personal,
+            tde_core::Detail::Window { index: 0 },
+        )
+        .child_of(&infra),
+    );
+    for i in items.iter_mut().filter(|i| i.id == p4 || i.id == p5) {
+        i.parents = vec![window.clone()];
+    }
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    n.set_data(NavData {
+        graph: Graph::build(items)
+            .expect("valid model")
+            .view(ProfileFilter::only(tde_core::Profile::Personal)),
+        ..NavData::default()
+    });
+    n.folds.insert(infra.clone(), true);
+    n.cursor = Some(LineKey::Pane(infra.clone(), p4));
+    n.key(Key::Char('R'));
+    assert_eq!(n.status(), Some("tmux window · shared by 2 panes"));
+    assert!(
+        matches!(n.input(), Some(Input::Rename { text, of: Renaming::Pane { lives: PaneName::Window(2) }, .. }) if text == "logs"),
+        "{:?}",
+        n.input()
+    );
+    let text = screen(&mut n, 50, 30);
+    assert!(text.contains("rename window › logs"), "{text}");
+    // The commit key stays when the footer is narrow; ^u clear where it fits.
+    let text = screen(&mut n, 42, 30);
+    assert!(text.contains("⏎ rename"), "{text}");
+    assert!(screen(&mut n, 80, 30).contains("^u clear"));
+    assert!(screen(&mut n, 34, 30).contains("window › logs"));
+    n.key(Key::Esc);
+    // The session row: its multiplexer's session.
+    n.cursor = Some(LineKey::Block(infra));
+    n.key(Key::Char('R'));
+    assert_eq!(n.status(), Some("tmux session"));
+}
+
+/// What Claude Code's prompt would read as more than a name stays in the line, and
+/// says why: a trailing `\` (a new line), an `@` (the file picker).
+#[test]
+fn an_agent_name_that_claude_would_misread_keeps_the_line_open() {
+    let mut n = nav();
+    on_agent(&mut n, DOCS, DOCS_AGENT);
+    for (name, why) in [("docs\\", "cannot end in"), ("see @docs", "file picker")] {
+        n.key(Key::Char('R'));
+        n.key(Key::Ctrl('u'));
+        type_in(&mut n, name);
+        assert_eq!(n.key(Key::Enter), NavOutcome::Continue, "{name}");
+        assert!(
+            n.status().is_some_and(|s| s.contains(why)),
+            "{name}: {:?}",
+            n.status()
+        );
+        assert!(matches!(n.input(), Some(Input::Rename { .. })), "kept open");
+        n.key(Key::Esc);
+    }
+    // Another agent's refusal fits the default 34-column nav.
+    on_agent(&mut n, STALLED_BLOCK, "agent:host-a:%12");
+    n.key(Key::Char('R'));
+    assert!(n.input().is_none());
+    let why = n.status().unwrap_or_default().to_owned();
+    assert_eq!(why, "pi: rename it in the agent");
+    assert!(why.width() <= 34, "{why}");
 }
