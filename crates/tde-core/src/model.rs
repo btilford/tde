@@ -366,11 +366,16 @@ pub enum Detail {
         /// The message of its last status hook, for example what it is blocked on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
-        /// The name the user gave its session in the agent (Claude Code's
-        /// `/rename`, pi's `/name`), read from the agent's store on every refresh.
-        /// Rows show it in place of the program; `None` when it has none.
+        /// Its session's name in the agent, read from the agent's store on every
+        /// refresh: the one the user set (Claude Code's `/rename`, pi's `/name`),
+        /// else the title the agent generated (Claude Code's). Rows show it in
+        /// place of the program; `None` when it has none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// Whether the user set [`Detail::Agent`]'s `name`, rather than the agent
+        /// generating it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        name_set: bool,
     },
     /// A saved agent conversation that can be resumed.
     Conversation {

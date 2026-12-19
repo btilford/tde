@@ -371,20 +371,18 @@ fn links(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
 }
 
 fn agent_row(a: &crate::context::AgentRow, now: i64, look: &Look, w: usize) -> Spans {
-    // A leftover in a removed worktree: no glyph, muted, the nav's words for it.
+    // A leftover in a removed worktree: no state glyph, muted, the nav's words for
+    // it. Its program's icon stays, muted too, so a named row still says which.
     if a.gone {
         let when = a
             .changed_at
             .map(|t| format!(" {}", age(now, t)))
             .unwrap_or_default();
+        let mut left = vec![Span::raw("  ")];
+        left.extend(look.agent_muted(&a.program));
+        push_after_icon(&mut left, a.label(), look.muted());
         return spread(
-            vec![
-                Span::raw("  "),
-                Span::styled(
-                    a.name.clone().unwrap_or_else(|| a.program.clone()),
-                    look.muted(),
-                ),
-            ],
+            left,
             vec![Span::styled(
                 format!("{}{when}", crate::nav::GONE),
                 look.muted(),
@@ -400,9 +398,7 @@ fn agent_row(a: &crate::context::AgentRow, now: i64, look: &Look, w: usize) -> S
     let mut left = left;
     left.extend(look.agent(&a.program));
     if let Some(n) = &a.name {
-        // After the icon, a space apart: a glyph comes padded, a two-letter slot not.
-        let pad = left.last().is_some_and(|s| !s.content.ends_with(' '));
-        left.push(Span::raw(format!("{}{n}", if pad { " " } else { "" })));
+        push_after_icon(&mut left, n, Style::new());
     }
     let when = a
         .changed_at
@@ -413,6 +409,16 @@ fn agent_row(a: &crate::context::AgentRow, now: i64, look: &Look, w: usize) -> S
         vec![Span::styled(format!("{}{when}", st.name()), look.state(st))],
         w,
     )
+}
+
+/// `text` after an agent's icon, a space apart: a glyph comes padded, a two-letter
+/// slot not.
+fn push_after_icon(left: &mut Vec<Span<'static>>, text: &str, style: Style) {
+    let pad = left.last().is_some_and(|s| !s.content.ends_with(' '));
+    left.push(Span::styled(
+        format!("{}{text}", if pad { " " } else { "" }),
+        style,
+    ));
 }
 
 fn agents(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
@@ -434,7 +440,11 @@ fn agents(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
             .title
             .as_ref()
             .filter(|t| work.as_deref() != Some(t.to_lowercase().as_str()))
-            .filter(|t| a.name.as_ref() != Some(*t))
+            .filter(|t| {
+                !a.name
+                    .as_deref()
+                    .is_some_and(|n| crate::nav::repeats_name(t, n))
+            })
             .and_then(|t| crate::nav::cut_title(t, w.saturating_sub(2)))
         {
             out.push(vec![

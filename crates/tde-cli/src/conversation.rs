@@ -130,7 +130,7 @@ pub(crate) fn stores() -> Option<Stores> {
     dirs::home_dir().map(|h| Stores::under(&h, data.as_deref()))
 }
 
-/// The names users gave their running agents' sessions ([`crate::nav::name_agents`]),
+/// The names of running agents' sessions ([`crate::nav::name_agents`]),
 /// read from the agents' own stores through the metadata cache, so a long
 /// transcript is read only from where the last read stopped.
 pub(crate) struct SessionNames {
@@ -149,8 +149,8 @@ impl SessionNames {
         }
     }
 
-    /// The name of `program`'s session `session`, if the user gave it one.
-    pub(crate) fn get(&self, program: &str, session: &str) -> Option<String> {
+    /// The name of `program`'s session `session` ([`conversations::session_name`]).
+    pub(crate) fn get(&self, program: &str, session: &str) -> Option<conversations::SessionName> {
         conversations::session_name(self.stores.as_ref()?, &self.cache, program, session)
     }
 }

@@ -161,6 +161,28 @@ impl IconSet {
         }
     }
 
+    /// The glyph for an agent tde knows (`claude`, `pi`, `opencode`, `hermes`), so
+    /// its program shows without color even where a row names it by its session's
+    /// name. Plain sets use a letter or a symbol; `None` for any other program,
+    /// which is drawn as an agent.
+    pub fn agent_program(self, program: &str) -> Option<&'static str> {
+        Some(match (self, program) {
+            (Self::Nerd, "claude") => "\u{f069}",    // nf-fa-asterisk
+            (Self::Nerd, "pi") => "\u{f03ff}",       // nf-md-pi
+            (Self::Nerd, "opencode") => "\u{f0169}", // nf-md-code_braces
+            (Self::Nerd, "hermes") => "\u{f06d3}",   // nf-md-feather
+            (Self::Unicode, "claude") => "✳",
+            (Self::Unicode, "pi") => "π",
+            (Self::Unicode, "opencode") => "{",
+            (Self::Unicode, "hermes") => "☿",
+            (Self::Ascii, "claude") => "C",
+            (Self::Ascii, "pi") => "P",
+            (Self::Ascii, "opencode") => "O",
+            (Self::Ascii, "hermes") => "H",
+            _ => return None,
+        })
+    }
+
     /// The glyph for a state.
     pub const fn state(self, state: State) -> &'static str {
         use State as S;
@@ -444,6 +466,25 @@ impl Glyphs {
             .or_else(|| brand(program))
     }
 
+    /// [`Glyphs::agent_mark`] for a row that may name the agent by its session's
+    /// name rather than its program (the nav's): the glyph is what still says the
+    /// program, color or none. The config's for its program, else the config's for
+    /// agents, else the set's for its program ([`IconSet::agent_program`]), else
+    /// the set's for agents.
+    pub fn named_agent_mark(self, program: &str) -> (&'static str, Option<Color>) {
+        let (glyph, color) = self.agent_mark(program);
+        let configured = self.program(program).is_some()
+            || self
+                .over
+                .kinds
+                .get(&EntityKind::Agent)
+                .is_some_and(|s| s.glyph.is_some());
+        match self.set.agent_program(program) {
+            Some(g) if !configured => (g, color),
+            _ => (glyph, color),
+        }
+    }
+
     /// The glyph and color an agent's row shows: its program's, else the agent
     /// kind's.
     pub fn agent_mark(self, program: &str) -> (&'static str, Option<Color>) {
@@ -642,6 +683,20 @@ mod tests {
                 Some(Color::Rgb(Rgb(0x11, 0x22, 0x33)))
             )
         );
+        // Where a row may name it otherwise: the set's glyph for the program, with
+        // the agent kind's color; a program tde does not know, the agent kind's.
+        assert_eq!(
+            g.named_agent_mark("pi"),
+            ("π", Some(Color::Rgb(Rgb(0x11, 0x22, 0x33))))
+        );
+        assert_eq!(g.named_agent_mark("claude").0, "C", "the config's wins");
+        assert_eq!(
+            g.named_agent_mark("aider").0,
+            IconSet::Unicode.kind(EntityKind::Agent)
+        );
+        // A glyph the config gives agents wins over the set's for a program.
+        let g = parse("set: unicode\nkinds:\n  agent: {glyph: A}\n").glyphs();
+        assert_eq!(g.named_agent_mark("pi").0, "A");
         // The config's color wins over the brand's.
         let g = parse("programs:\n  claude: {color: red}\n").glyphs();
         assert_eq!(g.program_color("claude"), Some(Color::Ansi(1)));
@@ -752,6 +807,36 @@ mod tests {
             .map(|s| IconSet::Unicode.state(*s))
             .collect();
         assert_eq!(got, ["?", "✓", "◔", "◑", "○", "✗", "·"]);
+    }
+
+    /// Story tde-agent-session-name: once a row names an agent by its session's
+    /// name, its glyph is what says the program, color or none: each agent tde
+    /// knows has its own in every set, one cell wide, apart from the agent kind's.
+    #[test]
+    fn each_known_agent_has_its_own_one_cell_glyph_in_every_set() {
+        let agents = ["claude", "pi", "opencode", "hermes"];
+        for set in IconSet::ALL {
+            let glyphs: Vec<&str> = agents
+                .iter()
+                .map(|a| {
+                    set.agent_program(a)
+                        .unwrap_or_else(|| panic!("{set:?} {a}"))
+                })
+                .collect();
+            let mut unique = glyphs.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), agents.len(), "{set:?}: {glyphs:?}");
+            for g in &glyphs {
+                assert_eq!(unicode_width::UnicodeWidthStr::width(*g), 1, "{set:?} {g}");
+                assert_ne!(*g, set.kind(EntityKind::Agent), "{set:?}");
+                if set == IconSet::Ascii {
+                    assert!(g.is_ascii(), "{g}");
+                }
+            }
+            assert_eq!(set.agent_program("cargo"), None);
+            assert_eq!(Glyphs::from(set).named_agent_mark("claude").0, glyphs[0]);
+        }
     }
 
     #[test]

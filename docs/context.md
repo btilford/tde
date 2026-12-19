@@ -86,7 +86,8 @@ they wrap onto the next, each label whole, so at the default 42 columns every ta
 readable and none is hidden. `--tab` names the built-in tabs.
 
 Agents lists each agent on the work with its state, the name its session has in
-the agent after its icon (Claude Code's `/rename`, as in the nav), the title its
+the agent after its icon (as in the nav: Claude Code's `/rename`, else its own
+title for the conversation), the title its
 pane carries (Claude Code's is the conversation's) and where it runs. An agent in a removed
 worktree has no state and says `worktree gone`, as in the nav
 ([nav.md](nav.md#rows)), with its age. A title that only repeats the work item's, or the agent's name, is

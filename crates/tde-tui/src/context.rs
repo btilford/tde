@@ -138,6 +138,13 @@ pub struct AgentRow {
     pub gone: bool,
 }
 
+impl AgentRow {
+    /// What its row calls it: its session's name, else the program.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.program)
+    }
+}
+
 /// Where focus is, for the header and the empty state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Place {

@@ -870,6 +870,43 @@ fn slash_filters_the_blocks_and_esc_clears_the_filter() {
     assert!(screen(&mut n, 34, 50).contains("tools"));
 }
 
+/// Story tde-agent-session-name: `/` finds an agent by its session's name, and
+/// the nav's messages call it by that name.
+#[test]
+fn a_named_agent_is_found_and_called_by_its_name() {
+    let mut n = nav();
+    n.key(Key::Char('/'));
+    for c in "ui-port".chars() {
+        n.key(Key::Char(c));
+    }
+    let text = screen(&mut n, 34, 50);
+    assert!(text.lines().any(|l| l.contains("▾ cli")), "{text}");
+    assert!(!text.contains("tools"), "{text}");
+    n.key(Key::Esc);
+    n.key(Key::Esc);
+    on_agent(&mut n, STALLED_BLOCK, "agent:host-a:%11");
+    match n.key(Key::Enter) {
+        NavOutcome::Run(NavRequest::Jump(t)) => assert_eq!(t.name, "ui-port in cli"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A pane title repeats an agent's name when they say the same on one line, in any
+/// case, past Claude Code's status glyph; a cut name repeats any title it begins.
+#[test]
+fn a_title_that_repeats_the_name_is_told_apart() {
+    assert!(repeats_name("Routing ADR", "Routing ADR"));
+    assert!(repeats_name("✳ routing   adr", "Routing ADR"));
+    assert!(repeats_name("⠂ Routing ADR", "routing adr"));
+    assert!(repeats_name(
+        "Routing ADR for the v2 API",
+        "Routing ADR for…"
+    ));
+    assert!(!repeats_name("Routing ADR for the v2 API", "Routing ADR"));
+    assert!(!repeats_name("Fix the flaky test", "ci triage"));
+    assert!(!repeats_name("anything", "…"));
+}
+
 #[test]
 fn enter_jumps_to_the_agents_pane() {
     let mut n = nav();
@@ -3127,6 +3164,7 @@ fn live_agents_show_their_titles_in_the_default_width_nav() {
                 program: "claude".to_owned(),
                 message: None,
                 name: None,
+                name_set: false,
             },
         )
         .with_state(State::Working)
@@ -3215,6 +3253,7 @@ fn agent_rows_show_their_sessions_names_and_follow_a_rename() {
                     program: "claude".to_owned(),
                     message: None,
                     name: name.map(str::to_owned),
+                    name_set: true,
                 },
             )
             .with_state(State::Working)
@@ -3860,6 +3899,7 @@ fn a_shell_hooks_own_status_reads_as_its_shell_and_program() {
                 program: "shell".to_owned(),
                 message: None,
                 name: None,
+                name_set: false,
             },
         )
         .with_state(State::Working),
@@ -4554,7 +4594,7 @@ fn the_peek_headers_agent_glyph_is_the_nav_rows() {
         42,
     );
     let program = n.agent_at_cursor().expect("agent").1.program.clone();
-    let (glyph, color) = Glyphs::from(IconSet::Unicode).agent_mark(&program);
+    let (glyph, color) = Glyphs::from(IconSet::Unicode).named_agent_mark(&program);
     assert!(color.is_some(), "{program} has a color of its own");
     let mark = |segs: &[Seg]| {
         segs.iter()

@@ -244,7 +244,7 @@ impl ContextSource for LiveContext {
                         crate::nav::timeouts(&self.config),
                     );
                     let names = crate::conversation::SessionNames::open();
-                    crate::nav::name_agents(&mut found.items, host, &s, |p, id| names.get(p, id));
+                    crate::nav::name_agents(&mut found.items, host, &s, &|p, id| names.get(p, id));
                 }
                 Err(e) => problems.push(format!("{e:#}")),
             }

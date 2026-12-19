@@ -45,6 +45,7 @@ use crate::{Adapter, AdapterError, Runner};
 pub use cache::{Cache, CacheError};
 pub use claude::Claude;
 pub use hermes::Hermes;
+pub use jsonl::TAIL;
 pub use opencode::Opencode;
 pub use pi::Pi;
 
@@ -125,6 +126,11 @@ pub struct Conversation {
     /// replace it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub title_fixed: bool,
+    /// The title the agent generated for itself, apart from [`Conversation::title`]:
+    /// Claude Code's `ai-title`. A running agent's row falls back to it when the
+    /// user gave the session no name ([`session_name`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_title: Option<String>,
     /// The first thing the user typed, for a conversation with no title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_prompt: Option<String>,
@@ -166,6 +172,7 @@ impl Conversation {
             file: None,
             title: None,
             title_fixed: false,
+            generated_title: None,
             first_prompt: None,
             cwd: None,
             git_root: None,
@@ -478,36 +485,54 @@ pub struct Live {
     pub state: Option<State>,
 }
 
-/// The name the user gave running agent `program`'s session `session`, read from
-/// its store each time it is asked, so a rename shows on the next refresh: Claude
-/// Code's `/rename` ([`Claude::session_name`]) and pi's `/name`
-/// ([`Pi::session_name`]). `None` when it has none, and for opencode and Hermes,
-/// whose stores hold a title they generate themselves, which no field tells apart
-/// from one the user set.
-///
-/// The name is put on one line and cut to [`NAME_MAX`] characters: it is the
-/// user's text, read from a file, and goes on a row.
+/// A running agent's session name, as [`session_name`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionName {
+    /// The name: on one line, cut to [`NAME_MAX`] characters.
+    pub name: String,
+    /// Whether the user set it (Claude Code's `/rename`, pi's `/name`); `false` for
+    /// one the agent generated (Claude Code's `ai-title`).
+    pub set: bool,
+}
+
+impl SessionName {
+    /// `name`, put on one line and cut to [`NAME_MAX`] characters: it is text read
+    /// from a file, and goes on a row. `None` when nothing of it is left.
+    pub fn new(name: &str, set: bool) -> Option<Self> {
+        let one_line = one_line(name);
+        let mut out: String = one_line.chars().take(NAME_MAX).collect();
+        if one_line.chars().count() > NAME_MAX {
+            out.push('…');
+        }
+        (!out.is_empty()).then_some(Self { name: out, set })
+    }
+}
+
+/// `s` on one line: control characters and runs of white space become one space.
+pub fn one_line(s: &str) -> String {
+    s.split(char::is_control)
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Running agent `program`'s session `session` name, read from its store each time
+/// it is asked, so a rename shows on the next refresh. Claude Code: the name
+/// `/rename` set, else the title it generated ([`Claude::session_name`]); pi: the
+/// name `/name` set ([`Pi::session_name`]). `None` when it has none, and for
+/// opencode and Hermes, whose stores hold a title they generate themselves, which
+/// no field tells apart from one the user set.
 pub fn session_name(
     stores: &Stores,
     cache: &Cache,
     program: &str,
     session: &str,
-) -> Option<String> {
-    let name = match AgentKind::from_name(program)? {
+) -> Option<SessionName> {
+    match AgentKind::from_name(program)? {
         AgentKind::Claude => Claude::new(&stores.claude).session_name(session, cache),
         AgentKind::Pi => Pi::new(&stores.pi).session_name(session, cache),
         AgentKind::Opencode | AgentKind::Hermes => None,
-    }?;
-    let one_line = name
-        .split(char::is_control)
-        .flat_map(str::split_whitespace)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut out: String = one_line.chars().take(NAME_MAX).collect();
-    if one_line.chars().count() > NAME_MAX {
-        out.push('…');
     }
-    (!out.is_empty()).then_some(out)
 }
 
 /// The most characters of a session's name [`session_name`] keeps.
@@ -961,6 +986,7 @@ mod tests {
                 program: "claude".into(),
                 message: None,
                 name: None,
+                name_set: false,
             },
         );
         let mut items = vec![conv("a"), conv("b"), agent_item];

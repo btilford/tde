@@ -196,7 +196,8 @@ pub struct Decision {
     pub id: ItemId,
     /// Which section it is in.
     pub kind: DecisionKind,
-    /// The agent's program (`claude`), or the work item's name.
+    /// The agent's session name, else its program (`claude`), or the work item's
+    /// name.
     pub who: String,
     /// The host it is on.
     pub host: HostId,
@@ -539,10 +540,14 @@ impl DashModel {
             .filter_map(|(a, _, id)| {
                 let item = graph.get(id)?;
                 let pane = pane_of.get(id).map(|p| (*p).clone());
+                // Named as the nav names it: its session's name, else the program.
                 let (who, message) = match &item.detail {
                     Detail::Agent {
-                        program, message, ..
-                    } => (program.clone(), message.clone()),
+                        program,
+                        message,
+                        name,
+                        ..
+                    } => (name.as_ref().unwrap_or(program).clone(), message.clone()),
                     _ => (item.name.clone(), None),
                 };
                 Some(Decision {

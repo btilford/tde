@@ -787,6 +787,7 @@ mod tests {
                 program: "pi".to_owned(),
                 message: None,
                 name: None,
+                name_set: false,
             },
         )
         .with_state(State::Idle);

@@ -636,6 +636,7 @@ impl Builder {
                     program: program.to_owned(),
                     message: message.map(str::to_owned),
                     name: None,
+                    name_set: false,
                 },
             )
             .with_state(state)
@@ -1271,15 +1272,21 @@ fn titles(b: &mut Builder) {
             *t = Some(title.to_owned());
         }
     }
-    // A session the user renamed in Claude Code (`/rename`): its row shows the name
-    // in place of the program.
-    if let Some(Detail::Agent { name, .. }) = b
-        .items
-        .iter_mut()
-        .find(|i| i.id.as_str() == "agent:host-a:%11")
-        .map(|i| &mut i.detail)
-    {
-        *name = Some("ui-port".to_owned());
+    // Sessions the user renamed in Claude Code (`/rename`): their rows show the
+    // name in place of the program.
+    for (agent, n) in [
+        ("agent:host-a:%11", "ui-port"),
+        ("agent:host-c:%1", "gateway tests"),
+    ] {
+        if let Some(Detail::Agent { name, name_set, .. }) = b
+            .items
+            .iter_mut()
+            .find(|i| i.id.as_str() == agent)
+            .map(|i| &mut i.detail)
+        {
+            *name = Some(n.to_owned());
+            *name_set = true;
+        }
     }
 }
 

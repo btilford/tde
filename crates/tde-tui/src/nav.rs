@@ -378,10 +378,12 @@ impl Block {
                 .project()
                 .is_some_and(|p| p.to_lowercase().contains(needle))
             || self.host.as_str().to_lowercase().contains(needle)
-            || self
-                .agents
-                .iter()
-                .any(|a| a.program.to_lowercase().contains(needle))
+            || self.agents.iter().any(|a| {
+                a.program.to_lowercase().contains(needle)
+                    || a.name
+                        .as_ref()
+                        .is_some_and(|n| n.to_lowercase().contains(needle))
+            })
     }
 }
 
@@ -2115,7 +2117,7 @@ impl Nav {
                 pane: a.pane.clone()?,
                 head: Head {
                     kind: EntityKind::Agent,
-                    name: format!("{}/{}", block.name, a.program),
+                    name: format!("{}/{}", block.name, a.label()),
                     program: Some(a.program.clone()),
                     state: a.state,
                     age: age_of(self.now, a.changed_at),
@@ -2480,7 +2482,7 @@ impl Nav {
                 }
                 Ok(vec![pane(
                     p,
-                    format!("{} in {}", agent.program, block.name),
+                    format!("{} in {}", agent.label(), block.name),
                 )])
             }
             LineKey::Pane(_, p) => {
@@ -2520,7 +2522,7 @@ impl Nav {
                 .filter_map(|a| {
                     a.pane
                         .clone()
-                        .map(|p| (p, format!("{} in {}", a.program, b.name)))
+                        .map(|p| (p, format!("{} in {}", a.label(), b.name)))
                 })
                 .chain(b.panes.iter().filter(|p| p.gone).map(|p| {
                     let what = p
@@ -2636,7 +2638,7 @@ impl Nav {
                 let (_, a) = self.agent_at_cursor()?;
                 (
                     a.pane.clone().unwrap_or_else(|| a.id.clone()),
-                    format!("{} in {}", a.program, block.name),
+                    format!("{} in {}", a.label(), block.name),
                 )
             }
             LineKey::Pane(_, p) => (p.clone(), block.name.clone()),
@@ -3003,7 +3005,7 @@ impl Nav {
             return;
         }
         let Some(pane) = agent.pane.clone() else {
-            self.status = Some(format!("{} has no pane to type into", agent.program));
+            self.status = Some(format!("{} has no pane to type into", agent.label()));
             return;
         };
         if !self.reach.reply {
@@ -3032,7 +3034,7 @@ impl Nav {
             session: block.name.clone(),
             target: Target {
                 id: pane,
-                name: format!("{} in {}", agent.program, block.name),
+                name: format!("{} in {}", agent.label(), block.name),
                 path: block.path.clone(),
             },
             text: String::new(),
@@ -3057,7 +3059,7 @@ impl Nav {
         let message = agent.message.clone();
         let since = agent.changed_at;
         let aid = agent.id.clone();
-        let what = format!("{} in {}", agent.program, block.name);
+        let what = format!("{} in {}", agent.label(), block.name);
         let path = block.path.clone();
         let choice = match self.answers.press(&aid, message.as_deref(), d, clicked) {
             Press::NotACard | Press::NoSuch => return None,
@@ -3878,6 +3880,28 @@ fn title_in(title: &str, left: &[Seg], right: &[Seg], w: usize) -> Option<String
     cut_title(title, room).map(|t| format!(" · {t}"))
 }
 
+/// Whether pane title `title` only says agent name `name` again, so a row showing
+/// the name leaves it out. Both are put on one line and compared without case,
+/// the title without a leading status glyph (Claude Code's `✳ `); a name cut
+/// short (`…`) repeats any title it begins.
+pub(crate) fn repeats_name(title: &str, name: &str) -> bool {
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .trim_start_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let title = norm(title);
+    match name.strip_suffix('…') {
+        Some(cut) => {
+            let cut = norm(cut);
+            !cut.is_empty() && title.starts_with(&cut)
+        }
+        None => title == norm(name),
+    }
+}
+
 /// A pane title in `room` columns: whole, else its first words and `…`. `None`
 /// when its first word does not fit whole, or fewer than [`TITLE_MIN`] columns of
 /// it would show: `Stagi…` says nothing. The nav, the preview and the context
@@ -4284,7 +4308,7 @@ fn block_lines(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>
             && l.label.is_none()
             && let Some(agent) = b.agents.iter().find(|x| &x.id == a)
         {
-            l.parents.push(agent.program.clone());
+            l.parents.push(agent.label().to_owned());
         }
         if let Some(p) = b.nest.project() {
             l.parents.insert(0, p.to_owned());
@@ -4717,7 +4741,7 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
             tone,
         ),
         {
-            let (glyph, color) = g.agent_mark(&a.program);
+            let (glyph, color) = g.named_agent_mark(&a.program);
             seg(format!("{glyph} "), mark_tone(color))
         },
         seg(
@@ -4728,7 +4752,10 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
     // What it works on, after the name. Cut to the room the row has, and left
     // out when too little of it would show: `claude…` would read as a cut program.
     // A title that only repeats the name is left out.
-    let title = a.title.as_deref().filter(|t| Some(*t) != a.name.as_deref());
+    let title = a
+        .title
+        .as_deref()
+        .filter(|t| !a.name.as_deref().is_some_and(|n| repeats_name(t, n)));
     let inline = title.and_then(|t| title_in(t, &left, &right, w));
     let titled = inline.is_some();
     if let Some(t) = inline {

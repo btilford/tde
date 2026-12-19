@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rusqlite::Connection;
 use tde_adapters::conversations::{
     AgentKind, Cache, Claude, Conversation, ConversationSource, Conversations, HERMES_NO_PROJECT,
-    Hermes, NAME_MAX, Opencode, Pi, Stores, session_name,
+    Hermes, NAME_MAX, Opencode, Pi, SessionName, Stores, session_name,
 };
 use tde_adapters::{Adapter, CommandOutput, FixtureRunner};
 use tde_core::{Detail, HostId, Profile};
@@ -151,61 +151,78 @@ fn pi_reads_the_header_names_and_model_changes() {
     assert_eq!(c.resume(), ["pi".to_owned(), "--session".to_owned(), file]);
 }
 
-/// Story tde-agent-session-name: an agent's row shows the name `/rename` gave its
-/// session, read again on every refresh, and nothing for a session never renamed.
+/// Story tde-agent-session-name: an agent's row shows its session's name, read
+/// again on every refresh: the name `/rename` set, else the title Claude Code
+/// generated (`ai-title`); a set name wins even over an `ai-title` written after it.
 #[test]
 fn claude_session_names_follow_a_rename() {
     let d = scratch("claude-name");
     copy_dir(&Path::new(FIXTURES).join("claude"), &d.join("projects"));
-    let stores = Stores::under(&d.join("home"), None);
     let stores = Stores {
         claude: d.join("projects"),
-        ..stores
+        ..Stores::under(&d.join("home"), None)
     };
     let cache = Cache::open(&d.join("cache").join("meta.db")).expect("cache");
     let name = |id: &str| session_name(&stores, &cache, "claude", id);
+    let set = |n: &str| {
+        Some(SessionName {
+            name: n.to_owned(),
+            set: true,
+        })
+    };
+    let generated = |n: &str| {
+        Some(SessionName {
+            name: n.to_owned(),
+            set: false,
+        })
+    };
     let renamed = "9e8d7c6b-aaaa-4bbb-8ccc-ddddeeeeffff";
     let plain = "0b5c3d1e-1111-4222-8333-444455556666";
-    assert_eq!(name(renamed).as_deref(), Some("Rate limits"));
-    // A generated summary is not a name.
+    assert_eq!(name(renamed), set("Rate limits"));
+    // A summary is neither a name nor Claude Code's own title.
     assert_eq!(name(plain), None);
 
-    // `/rename` appends: the next read takes the newest name.
     let file = d
         .join("projects")
         .join("-path-to-api")
         .join(format!("{plain}.jsonl"));
     let mut body = fs::read_to_string(&file).expect("read");
-    body.push_str(&format!(
-        r#"{{"type":"custom-title","customTitle":"auth review","sessionId":"{plain}"}}"#
-    ));
-    body.push('\n');
-    body.push_str(&format!(
-        r#"{{"type":"agent-name","agentName":"auth review","sessionId":"{plain}"}}"#
-    ));
-    body.push('\n');
-    fs::write(&file, &body).expect("append");
-    assert_eq!(name(plain).as_deref(), Some("auth review"));
-    // The generated title Claude Code keeps writing after a rename does not undo it.
-    body.push_str(&format!(
-        r#"{{"type":"ai-title","aiTitle":"Something generated","sessionId":"{plain}"}}"#
-    ));
-    body.push('\n');
-    body.push_str(&format!(
-        r#"{{"type":"custom-title","customTitle":"auth, again","sessionId":"{plain}"}}"#
-    ));
-    body.push('\n');
-    fs::write(&file, &body).expect("append");
-    assert_eq!(name(plain).as_deref(), Some("auth, again"));
+    let mut append = |line: String| {
+        body.push_str(&line);
+        body.push('\n');
+        fs::write(&file, &body).expect("append");
+    };
+    let line = |kind: &str, key: &str, v: &str| {
+        format!(r#"{{"type":"{kind}","{key}":"{v}","sessionId":"{plain}"}}"#)
+    };
+    // Never renamed: the title Claude Code generated, newest first.
+    append(line("ai-title", "aiTitle", "Auth middleware checks"));
+    assert_eq!(name(plain), generated("Auth middleware checks"));
+    append(line("ai-title", "aiTitle", "Auth token checks"));
+    assert_eq!(name(plain), generated("Auth token checks"));
+    // `/rename` appends: the next read takes the set name.
+    append(line("custom-title", "customTitle", "auth review"));
+    append(line("agent-name", "agentName", "auth review"));
+    assert_eq!(name(plain), set("auth review"));
+    // The generated title Claude Code keeps writing after a rename does not undo
+    // it, neither within the tail nor once the rename is out of it.
+    append(line("ai-title", "aiTitle", "Something generated"));
+    assert_eq!(name(plain), set("auth review"));
+    let filler = r#"{"type":"user","message":{"role":"user","content":"padding"}}"#;
+    for _ in 0..(tde_adapters::conversations::TAIL as usize / filler.len() + 2) {
+        append(filler.to_owned());
+    }
+    append(line("ai-title", "aiTitle", "Generated after a long while"));
+    assert_eq!(name(plain), set("auth review"));
+    append(line("custom-title", "customTitle", "auth, again"));
+    assert_eq!(name(plain), set("auth, again"));
 
     // The user's text goes on one row: one line, no control characters, cut.
-    body.push_str(&format!(
+    append(format!(
         r#"{{"type":"custom-title","customTitle":"two\nlines\u001b[31m  red {}","sessionId":"{plain}"}}"#,
         "x".repeat(80)
     ));
-    body.push('\n');
-    fs::write(&file, &body).expect("append");
-    let long = name(plain).expect("a name");
+    let long = name(plain).expect("a name").name;
     assert!(long.starts_with("two lines [31m red x"), "{long}");
     assert!(!long.chars().any(char::is_control), "{long:?}");
     assert_eq!(long.chars().count(), NAME_MAX + 1, "{long}");
@@ -221,6 +238,37 @@ fn claude_session_names_follow_a_rename() {
     assert_eq!(session_name(&stores, &cache, "cargo", renamed), None);
 }
 
+/// With no cache to write to, the process keeps what it read: a second read of a
+/// grown file reads only the appended lines, and still finds the name.
+#[test]
+fn claude_session_names_need_no_cache() {
+    let d = scratch("claude-name-nocache");
+    copy_dir(&Path::new(FIXTURES).join("claude"), &d.join("projects"));
+    let stores = Stores {
+        claude: d.join("projects"),
+        ..Stores::under(&d.join("home"), None)
+    };
+    let id = "0b5c3d1e-1111-4222-8333-444455556666";
+    let file = d
+        .join("projects")
+        .join("-path-to-api")
+        .join(format!("{id}.jsonl"));
+    let mut body = fs::read_to_string(&file).expect("read");
+    body.push_str(&format!(
+        r#"{{"type":"ai-title","aiTitle":"First","sessionId":"{id}"}}"#
+    ));
+    body.push('\n');
+    fs::write(&file, &body).expect("write");
+    let name = || session_name(&stores, &Cache::none(), "claude", id).map(|n| n.name);
+    assert_eq!(name().as_deref(), Some("First"));
+    body.push_str(&format!(
+        r#"{{"type":"ai-title","aiTitle":"Second","sessionId":"{id}"}}"#
+    ));
+    body.push('\n');
+    fs::write(&file, &body).expect("write");
+    assert_eq!(name().as_deref(), Some("Second"));
+}
+
 #[test]
 fn pi_session_names_come_from_session_info() {
     let d = scratch("pi-name");
@@ -229,17 +277,18 @@ fn pi_session_names_come_from_session_info() {
         pi: d.join("sessions"),
         ..Stores::under(&d.join("home"), None)
     };
+    let id = "7f1e2d3c-0000-4111-8222-933344445555";
+    let name = |id: &str| session_name(&stores, &Cache::none(), "pi", id);
     assert_eq!(
-        session_name(
-            &stores,
-            &Cache::none(),
-            "pi",
-            "7f1e2d3c-0000-4111-8222-933344445555"
-        )
-        .as_deref(),
-        Some("Weekly tasks")
+        name(id),
+        Some(SessionName {
+            name: "Weekly tasks".to_owned(),
+            set: true
+        })
     );
-    assert_eq!(session_name(&stores, &Cache::none(), "pi", "other"), None);
+    // Found once, then remembered: still found while the file is there.
+    assert!(name(id).is_some());
+    assert_eq!(name("other"), None);
 }
 
 /// An opencode database with the tables tde reads.

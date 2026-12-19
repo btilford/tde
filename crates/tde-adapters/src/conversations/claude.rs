@@ -13,8 +13,9 @@
 //!
 //! `/rename` appends a `custom-title` line (and an `agent-name` line with the same
 //! name) to the session's file; the last one is the session's name
-//! ([`Claude::session_name`]). The `ai-title` lines Claude Code writes on its own
-//! are generated, not a name, and tde leaves them out.
+//! ([`Claude::session_name`]). Claude Code also writes `ai-title` (`aiTitle`) lines
+//! on its own, before and after a rename: the title it generated, which a session
+//! with no name of the user's is called by.
 
 use std::path::{Path, PathBuf};
 
@@ -22,7 +23,7 @@ use serde_json::Value;
 
 use super::cache::Cache;
 use super::text::{content_text, iso_seconds, str_field};
-use super::{AgentKind, Conversation, ConversationSource, jsonl};
+use super::{AgentKind, Conversation, ConversationSource, SessionName, jsonl};
 use crate::AdapterError;
 
 /// User text that is tde-invisible plumbing rather than something typed.
@@ -51,13 +52,26 @@ impl Claude {
 }
 
 impl Claude {
-    /// The name the user gave session `id` with `/rename`: the last `custom-title`
-    /// in its file. `None` when it has none, or its file is not in the store. The
-    /// file is read from where `cache` says the last read stopped.
-    pub fn session_name(&self, id: &str, cache: &Cache) -> Option<String> {
+    /// Session `id`'s name: the last `custom-title` in its file (set by the user,
+    /// and it wins even over an `ai-title` written after it), else the last
+    /// `ai-title` (generated). `None` when it has neither, or its file is not in the
+    /// store.
+    ///
+    /// The file's tail is looked at first: a `custom-title` there is the answer.
+    /// Otherwise the file is read through `cache`, from where the last read stopped.
+    pub fn session_name(&self, id: &str, cache: &Cache) -> Option<SessionName> {
         let path = jsonl::find_named(&self.root, id)?;
+        if let Some(n) = jsonl::last_in_tail(&path, "custom-title", |v| {
+            str_field(v, "customTitle").map(str::to_owned)
+        }) {
+            return SessionName::new(&n, true);
+        }
         let c = jsonl::read(&path, cache, &init, fold).ok()?;
-        c.title.filter(|_| c.title_fixed)
+        match (c.title.filter(|_| c.title_fixed), c.generated_title) {
+            (Some(t), _) => SessionName::new(&t, true),
+            (None, Some(g)) => SessionName::new(&g, false),
+            (None, None) => None,
+        }
     }
 }
 
@@ -97,6 +111,11 @@ fn fold(c: &mut Conversation, v: &Value) {
             if let Some(t) = str_field(v, "customTitle") {
                 c.title = Some(t.to_owned());
                 c.title_fixed = true;
+            }
+        }
+        Some("ai-title") => {
+            if let Some(t) = str_field(v, "aiTitle") {
+                c.generated_title = Some(t.to_owned());
             }
         }
         Some("summary") => {

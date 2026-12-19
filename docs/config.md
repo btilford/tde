@@ -1014,6 +1014,12 @@ icons:
 - **Where:** every surface that draws them: the nav's rows and host headers, the
   portal's rows, the dashboard, the context sidebar, History and the status bar.
 - **Which wins:** a program's entry, then its kind's, then the set's glyph.
+- **Agents tde knows** (claude, pi, opencode, hermes) have a glyph of their own in
+  every set, on the nav's agent rows and the preview's header: in `nerd` an
+  asterisk, π, braces and a feather; in `unicode` `✳`, `π`, `{`, `☿`; in `ascii`
+  `C`, `P`, `O`, `H`. A row that names an agent by its session's name still says
+  the program this way. An `icons.programs` or `icons.kinds.agent` glyph of yours
+  wins over it.
 - **Colors** are written as theme colors are (an ANSI name, `color0` to `color255`,
   a quoted `"#rrggbb"`) and follow the terminal's depth the same way: on a 16-color
   terminal a 256-color slot is the nearest ANSI color. A glyph with no color of

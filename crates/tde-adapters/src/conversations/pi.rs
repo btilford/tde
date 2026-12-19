@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use super::cache::Cache;
 use super::text::{content_text, iso_seconds, str_field};
-use super::{AgentKind, Conversation, ConversationSource, jsonl};
+use super::{AgentKind, Conversation, ConversationSource, SessionName, jsonl};
 use crate::AdapterError;
 
 /// pi's conversations.
@@ -40,12 +40,12 @@ impl Pi {
     /// The name the user gave session `id` with `/name`: the last `session_info`
     /// in its file, `<timestamp>_<id>.jsonl`. `None` when it has none, or its file
     /// is not in the store.
-    pub fn session_name(&self, id: &str, cache: &Cache) -> Option<String> {
-        let path = jsonl::find(&self.root, |stem| {
+    pub fn session_name(&self, id: &str, cache: &Cache) -> Option<SessionName> {
+        let path = jsonl::find_once(&self.root, id, |stem| {
             stem == id || stem.split_once('_').is_some_and(|(_, i)| i == id)
         })?;
         let c = jsonl::read(&path, cache, &init, fold).ok()?;
-        c.title.filter(|_| c.title_fixed)
+        SessionName::new(&c.title.filter(|_| c.title_fixed)?, true)
     }
 }
 
