@@ -147,6 +147,7 @@ fn panes(c: &mut Client, server: &Path) -> PanesReply {
         .get(Get::Panes {
             mux: Some(Mux::Tmux),
             server: Some(server.display().to_string()),
+            default_server: false,
         })
         .unwrap()
     {
@@ -314,6 +315,7 @@ fn a_rex_change_reaches_a_subscriber_within_200_ms_and_one_writer_records_agents
         .get(Get::Panes {
             mux: Some(Mux::Rex),
             server: None,
+            default_server: false,
         })
         .unwrap()
     {

@@ -66,6 +66,13 @@
 //!   `panes` with `pollers`: unlike `get panes` it is not an ask, so it neither
 //!   reads a server nor keeps a poller alive nor evicts one (`tde daemon status`). A
 //!   request of version 3 or before with it is rejected as an unknown value.
+//! - 5: `get panes` may carry `default_server`: the asking surface's environment
+//!   names no server of `mux`, so it wants that multiplexer's default server, not
+//!   the one the daemon's own environment names. A daemon that cannot read it
+//!   refuses, rather than answer with another server's tree. The reply to `get
+//!   pollers` carries `unserved`: the asks the daemon could not serve, whose
+//!   surfaces read the multiplexer themselves. A request of version 4 or before with
+//!   `default_server` is rejected as an unknown field.
 //!
 //! Each type has a JSON Schema, committed under `schema/ipc/` (see [`schemas`]). The
 //! request schema is closed (`unevaluatedProperties: false`); the others are open.
@@ -91,7 +98,7 @@ use tde_core::ticket::Ticket;
 use tde_core::{MuxKind, State};
 
 /// The newest IPC wire version this build speaks.
-pub const IPC_VERSION: u32 = 4;
+pub const IPC_VERSION: u32 = 5;
 
 /// The oldest IPC wire version this build speaks.
 pub const IPC_MIN_VERSION: u32 = 1;
@@ -385,6 +392,13 @@ impl Op {
                     server: Some(_), ..
                 },
             } => Some(("server", 3)),
+            Self::Get {
+                what:
+                    Get::Panes {
+                        default_server: true,
+                        ..
+                    },
+            } => Some(("default_server", 5)),
             _ => None,
         }
     }
@@ -455,6 +469,13 @@ pub enum Get {
         /// Version 3 on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         server: Option<String>,
+        /// Set with no `server`: the asking surface's environment names no server of
+        /// `mux`, so it wants the multiplexer's default server (Rex: `rex` with no
+        /// `-S` and no `$REX_SERVER`), not the one the daemon's own environment
+        /// names. A daemon whose environment names another server refuses, so the
+        /// surface reads for itself and says why. Version 5 on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        default_server: bool,
     },
     /// What every multiplexer poller holds now, and the pollers: a [`PanesReply`]
     /// with `pollers`. Not an ask: no server is read, no poller made, kept alive or
@@ -1121,6 +1142,28 @@ pub struct PanesReply {
     /// daemon status`. Absent elsewhere.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pollers: Vec<PollerRecord>,
+    /// The asks the daemon could not serve lately, whose surfaces read the
+    /// multiplexer themselves: in the reply to `get pollers`, version 5 on. Absent
+    /// elsewhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unserved: Vec<UnservedRecord>,
+}
+
+/// An ask for a multiplexer's panes the daemon could not serve: the surfaces that
+/// made it read the multiplexer themselves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UnservedRecord {
+    /// The multiplexer.
+    pub mux: Mux,
+    /// The server asked for; absent for the multiplexer's default server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// Why the daemon could not serve it, one line.
+    pub why: String,
+    /// Seconds since it was last asked.
+    pub asked: u64,
+    /// How many times it was asked since the daemon first could not serve it.
+    pub count: u64,
 }
 
 /// One of the daemon's multiplexer pollers: what it reads and how often.

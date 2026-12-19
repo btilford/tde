@@ -1080,6 +1080,10 @@
         {
           "description": "The pane tree of every multiplexer server (see [`PanesReply`]).",
           "properties": {
+            "default_server": {
+              "description": "Set with no `server`: the asking surface's environment names no server of\n`mux`, so it wants the multiplexer's default server (Rex: `rex` with no\n`-S` and no `$REX_SERVER`), not the one the daemon's own environment\nnames. A daemon whose environment names another server refuses, so the\nsurface reads for itself and says why. Version 5 on.",
+              "type": "boolean"
+            },
             "mux": {
               "anyOf": [
                 {

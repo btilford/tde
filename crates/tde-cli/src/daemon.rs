@@ -78,7 +78,7 @@ mod unix {
     use tde_daemon::{Client, DaemonError, Hub, Provider, Pushed, Pushes, Server};
     use tde_proto::ipc::{
         AgentPhase, AgentStatusRecord, ContextReply, ErrorCode, Failure, Get, MuxSession,
-        PanesReply, PollerRecord, Record, Reply, Target, Topic,
+        PanesReply, PollerRecord, Record, Reply, Target, Topic, UnservedRecord,
     };
     use tde_store::{EventLog, PUSH_QUEUE, Panes, Phase, Status};
 
@@ -265,6 +265,7 @@ mod unix {
             Get::Panes {
                 mux: None,
                 server: None,
+                default_server: false,
             }
         };
         let reply = match client.get(what)? {
@@ -389,6 +390,24 @@ mod unix {
                 p.age
             );
         }
+        if !r.unserved.is_empty() {
+            let _ = writeln!(
+                out,
+                "not served: {}, whose surfaces poll the multiplexer themselves",
+                count(r.unserved.len(), "server")
+            );
+        }
+        for u in &r.unserved {
+            let mux = u.mux.kind().map_or("unknown", MuxKind::name);
+            let on = u.server.as_deref().unwrap_or("default server");
+            let _ = writeln!(
+                out,
+                "  {mux} ({on}): {}, asked {}s ago, {}",
+                u.why,
+                u.asked,
+                count(usize::try_from(u.count).unwrap_or(usize::MAX), "time")
+            );
+        }
         out
     }
 
@@ -445,6 +464,21 @@ mod unix {
         reread: Duration,
         /// Rung by an event source, so the watcher reads at once.
         wake: Arc<Wake>,
+        /// The asks this daemon could not serve lately, whose surfaces read the
+        /// multiplexer themselves: `tde daemon status` says so. Each kept for
+        /// `idle` after its last ask, at most `max`.
+        unserved: Mutex<Vec<Unserved>>,
+    }
+
+    /// An ask for a multiplexer's panes the daemon could not serve.
+    #[derive(Debug, Clone)]
+    struct Unserved {
+        kind: MuxKind,
+        /// As asked; `None` for the multiplexer's default server.
+        server: Option<String>,
+        why: String,
+        last: Instant,
+        count: u64,
     }
 
     /// How a poller's event source is started ([`connect_source`]); a test's
@@ -724,6 +758,7 @@ mod unix {
                 connect: None,
                 reread: tde_core::DaemonConfig::DEFAULT_REREAD,
                 wake: Arc::new(Wake::default()),
+                unserved: Mutex::new(Vec::new()),
             }
         }
 
@@ -1051,6 +1086,121 @@ mod unix {
             lock(&w.view).clone()
         }
 
+        /// The reply to `get panes` for `kinds` on `server`: with neither `server`
+        /// nor `default_server`, this daemon's own. What it cannot serve to a
+        /// surface (a server it refuses, the default server when its own
+        /// environment names another, a read that failed or found no sessions) the
+        /// surface reads for itself: noted for `tde daemon status`.
+        fn serve(
+            &self,
+            kinds: &[MuxKind],
+            server: Option<&str>,
+            default_server: bool,
+        ) -> Result<PanesReply, Failure> {
+            let one = match kinds {
+                [kind] => Some(*kind),
+                _ => None,
+            };
+            if server.is_some() || default_server {
+                let Some(kind) = one else {
+                    let field = if server.is_some() {
+                        "`server`"
+                    } else {
+                        "`default_server`"
+                    };
+                    return Err(Failure::new(
+                        ErrorCode::Refused,
+                        format!("{field} names the server of one multiplexer: send `mux` too"),
+                    ));
+                };
+                if let Some(s) = server {
+                    check_mux_server(kind, s)
+                        .inspect_err(|f| self.note_unserved(kind, server, &f.message))?;
+                } else if let Some(own) = &self.own[panes::kind_index(kind)] {
+                    let why = format!(
+                        "this daemon reads the {kind} server its environment names ({own}), \
+                         not the default one"
+                    );
+                    self.note_unserved(kind, None, &why);
+                    return Err(Failure::new(ErrorCode::Refused, why));
+                }
+            }
+            let reply = self.panes(kinds, server);
+            if let Some(kind) = one {
+                // As the surface takes it: a failure, or no sessions, and it reads
+                // for itself.
+                let asked = server.or_else(|| self.own[panes::kind_index(kind)].as_deref());
+                match &reply {
+                    Err(f) => {
+                        self.note_unserved(kind, asked, &format!("its read failed: {}", f.message))
+                    }
+                    Ok(r) if !r.sessions.iter().any(|s| s.mux.kind() == Some(kind)) => {
+                        self.note_unserved(kind, asked, "its read found no sessions");
+                    }
+                    Ok(_) => self.clear_unserved(kind, asked),
+                }
+            }
+            reply
+        }
+
+        /// Note that an ask for `kind` on `server` was not served, and why.
+        fn note_unserved(&self, kind: MuxKind, server: Option<&str>, why: &str) {
+            let mut unserved = lock(&self.unserved);
+            unserved.retain(|u| u.last.elapsed() < self.idle);
+            let now = Instant::now();
+            if let Some(u) = unserved
+                .iter_mut()
+                .find(|u| u.kind == kind && u.server.as_deref() == server)
+            {
+                u.why = why.to_owned();
+                u.last = now;
+                u.count += 1;
+                return;
+            }
+            if unserved.len() >= self.max
+                && let Some(oldest) = unserved
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, u)| u.last)
+                    .map(|(i, _)| i)
+            {
+                unserved.swap_remove(oldest);
+            }
+            unserved.push(Unserved {
+                kind,
+                server: server.map(str::to_owned),
+                why: why.to_owned(),
+                last: now,
+                count: 1,
+            });
+        }
+
+        /// `kind` on `server` was served: its surfaces read from this daemon now.
+        fn clear_unserved(&self, kind: MuxKind, server: Option<&str>) {
+            lock(&self.unserved).retain(|u| !(u.kind == kind && u.server.as_deref() == server));
+        }
+
+        /// The asks not served in the last `idle`, as `tde daemon status` shows them.
+        fn unserved_records(&self) -> Vec<UnservedRecord> {
+            let mut unserved = lock(&self.unserved);
+            unserved.retain(|u| u.last.elapsed() < self.idle);
+            let mut out: Vec<UnservedRecord> = unserved
+                .iter()
+                .map(|u| UnservedRecord {
+                    mux: u.kind.into(),
+                    server: u.server.clone(),
+                    why: u.why.clone(),
+                    asked: u.last.elapsed().as_secs(),
+                    count: u.count,
+                })
+                .collect();
+            out.sort_by(|a, b| {
+                (a.mux.kind().map(panes::kind_index), &a.server)
+                    .cmp(&(b.mux.kind().map(panes::kind_index), &b.server))
+            });
+            out
+        }
+
         /// The reply to `get panes` for `kinds` on `server` (`None`: this daemon's
         /// own). Asked for one multiplexer, a read that failed with nothing read
         /// before it is the request's failure; for all of them it is a warning, and
@@ -1058,6 +1208,7 @@ mod unix {
         fn panes(&self, kinds: &[MuxKind], server: Option<&str>) -> Result<PanesReply, Failure> {
             let mut reply = PanesReply {
                 at: 0,
+                unserved: Vec::new(),
                 sessions: Vec::new(),
                 warnings: Vec::new(),
                 pollers: Vec::new(),
@@ -1101,6 +1252,7 @@ mod unix {
                 sessions: Vec::new(),
                 warnings: Vec::new(),
                 pollers: self.records(),
+                unserved: self.unserved_records(),
             };
             for w in pollers {
                 let view = self.served(&w);
@@ -1532,7 +1684,11 @@ mod unix {
                     &self.pushes.live(),
                 ),
                 Get::Context { pane } => context_reply(pane, &self.pushes.live()),
-                Get::Panes { mux, server } => {
+                Get::Panes {
+                    mux,
+                    server,
+                    default_server,
+                } => {
                     let kinds = match mux {
                         None => vec![MuxKind::Rex, MuxKind::Tmux, MuxKind::Zellij],
                         Some(m) => vec![m.kind().ok_or_else(|| {
@@ -1542,17 +1698,8 @@ mod unix {
                             )
                         })?],
                     };
-                    if let Some(s) = server {
-                        let [kind] = kinds[..] else {
-                            return Err(Failure::new(
-                                ErrorCode::Refused,
-                                "`server` names the server of one multiplexer: send `mux` too",
-                            ));
-                        };
-                        check_mux_server(kind, s)?;
-                    }
                     self.muxes
-                        .panes(&kinds, server.as_deref())
+                        .serve(&kinds, server.as_deref(), *default_server)
                         .map(Reply::Panes)
                 }
                 Get::Pollers => Ok(Reply::Panes(self.muxes.held())),
@@ -2463,6 +2610,163 @@ mod unix {
                 assert!(start.elapsed() < Duration::from_secs(3), "still listening");
                 std::thread::sleep(Duration::from_millis(50));
             }
+        }
+
+        /// A read of Rex that answers one session, or none while `empty` is set,
+        /// logging the server it was asked to read.
+        fn rex_read(
+            log: &Arc<Mutex<Vec<Option<String>>>>,
+            empty: &Arc<std::sync::atomic::AtomicBool>,
+        ) -> ReadFn {
+            use tde_core::{Detail, EntityKind, Item, ItemId};
+            let (log, empty) = (Arc::clone(log), Arc::clone(empty));
+            Box::new(move |_, server: Option<&str>| {
+                lock(&log).push(server.map(str::to_owned));
+                if empty.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Ok(Tree::default());
+                }
+                let host = HostId::new("host-a");
+                Ok(Tree {
+                    items: vec![Item::new(
+                        ItemId::on_host(EntityKind::Session, &host, "rex/session:01"),
+                        "work",
+                        host.clone(),
+                        Profile::Personal,
+                        Detail::Session {
+                            mux: "rex".into(),
+                            attached: true,
+                            key: None,
+                            server_started: None,
+                        },
+                    )],
+                    ..Tree::default()
+                })
+            })
+        }
+
+        /// A surface on this machine's default Rex server asks a daemon whose own
+        /// environment names another: refused, said why, noted for `tde daemon
+        /// status`, and nothing read. Never the other server's tree.
+        #[test]
+        fn the_default_server_is_refused_when_the_own_names_another() {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let empty = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mut muxes =
+                Muxes::with(Hub::new(), &Env::default(), rex_read(&log, &empty), |_| {});
+            muxes.own[panes::kind_index(MuxKind::Rex)] = Some("/path/to/rex.sock".into());
+            for n in 1..=2 {
+                let f = muxes
+                    .serve(&[MuxKind::Rex], None, true)
+                    .expect_err("refused");
+                assert_eq!(f.code, ErrorCode::Refused);
+                assert!(f.message.contains("/path/to/rex.sock"), "{}", f.message);
+                let unserved = muxes.held().unserved;
+                assert_eq!(unserved.len(), 1, "{unserved:?}");
+                assert_eq!(unserved[0].mux, tde_proto::ipc::Mux::Rex);
+                assert_eq!(unserved[0].server, None);
+                assert_eq!(unserved[0].count, n);
+                assert_eq!(unserved[0].why, f.message);
+            }
+            assert!(lock(&log).is_empty(), "read {:?}", lock(&log));
+            // `default_server` without `mux` is refused as `server` is.
+            let f = muxes
+                .serve(&[MuxKind::Rex, MuxKind::Tmux], None, true)
+                .expect_err("needs mux");
+            assert_eq!(f.code, ErrorCode::Refused);
+        }
+
+        /// While the daemon's own environment names no Rex server, its own is the
+        /// default: a surface asking for the default is served.
+        #[test]
+        fn the_default_server_is_served_when_it_is_the_own() {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let empty = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let muxes = Muxes::with(Hub::new(), &Env::default(), rex_read(&log, &empty), |_| {});
+            assert_eq!(muxes.own[panes::kind_index(MuxKind::Rex)], None);
+            let reply = muxes.serve(&[MuxKind::Rex], None, true).expect("served");
+            assert_eq!(reply.sessions.len(), 1);
+            assert_eq!(*lock(&log), [None]);
+            assert!(muxes.held().unserved.is_empty());
+        }
+
+        /// A daemon started from tmux serves a Rex surface by its server, a socket
+        /// path with a space. A read that finds no sessions (the
+        /// surface then reads Rex itself) is noted until one finds them.
+        #[test]
+        fn a_rex_server_is_served_or_noted_until_it_is() {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let empty = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let env = Env {
+                tmux: Some("/path/to/tmux-1000/default,1,0".into()),
+                ..Env::default()
+            };
+            let mut muxes = Muxes::with(Hub::new(), &env, rex_read(&log, &empty), |_| {});
+            muxes.own[panes::kind_index(MuxKind::Rex)] = None;
+            let server = "/path/to/Application Support/rex.sock";
+
+            let reply = muxes
+                .serve(&[MuxKind::Rex], Some(server), false)
+                .expect("ok");
+            assert!(reply.sessions.is_empty());
+            let unserved = muxes.held().unserved;
+            assert_eq!(unserved.len(), 1, "{unserved:?}");
+            assert_eq!(unserved[0].server.as_deref(), Some(server));
+            assert!(unserved[0].why.contains("no sessions"), "{unserved:?}");
+
+            empty.store(false, std::sync::atomic::Ordering::SeqCst);
+            // Past the poller's time to live, so the next ask reads again.
+            lock(&muxes.pollers).clear();
+            let reply = muxes
+                .serve(&[MuxKind::Rex], Some(server), false)
+                .expect("ok");
+            assert_eq!(reply.sessions.len(), 1);
+            assert_eq!(reply.sessions[0].server.as_deref(), Some(server));
+            assert!(muxes.held().unserved.is_empty(), "served now");
+            assert!(lock(&log).iter().all(|s| s.as_deref() == Some(server)));
+        }
+
+        /// A server the daemon refuses is noted too: its surface reads for itself.
+        #[test]
+        fn a_refused_server_is_noted() {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let empty = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let muxes = Muxes::with(Hub::new(), &Env::default(), rex_read(&log, &empty), |_| {});
+            let f = muxes
+                .serve(&[MuxKind::Rex], Some("my host"), false)
+                .expect_err("refused");
+            assert_eq!(f.code, ErrorCode::Refused);
+            let unserved = muxes.held().unserved;
+            assert_eq!(unserved.len(), 1, "{unserved:?}");
+            assert_eq!(unserved[0].server.as_deref(), Some("my host"));
+            assert!(lock(&log).is_empty());
+        }
+
+        /// `tde daemon status` lists what the daemon could not serve, and why.
+        #[test]
+        fn status_says_what_is_not_served() {
+            let reply = PanesReply {
+                at: 0,
+                sessions: Vec::new(),
+                warnings: Vec::new(),
+                pollers: Vec::new(),
+                unserved: vec![UnservedRecord {
+                    mux: tde_proto::ipc::Mux::Rex,
+                    server: None,
+                    why: "this daemon reads the rex server its environment names (x), not the default one".into(),
+                    asked: 3,
+                    count: 14,
+                }],
+            };
+            let text = status_text("tde 0.1.0", Path::new("/path/to/tde.sock"), &reply, 10);
+            assert!(
+                text.contains("not served: 1 server, whose surfaces poll the multiplexer themselves\n  rex (default server): this daemon reads the rex server its environment names (x), not the default one, asked 3s ago, 14 times\n"),
+                "{text}"
+            );
+            let none = PanesReply {
+                unserved: Vec::new(),
+                ..reply
+            };
+            assert!(!status_text("tde", Path::new("/x"), &none, 10).contains("not served"));
         }
 
         /// One poller per (multiplexer, server): each reads its own server, named to
