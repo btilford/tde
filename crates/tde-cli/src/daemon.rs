@@ -168,11 +168,31 @@ mod unix {
         // Read once: a change to `tickets.sources` or `daemon` takes a daemon
         // restart.
         let config = Config::load_from(config_path)?;
-        let muxes = Arc::new(Muxes::new(
+        let mut muxes = Muxes::new(
             hub.clone(),
             config.daemon.reread(),
             AgentTap::new(log.clone(), &state),
-        ));
+        );
+        if config.nav.every_window {
+            let filler = Filler::new(config_path, &state, &socket);
+            muxes.new_windows = Box::new(move |kind| filler.kick(kind));
+            muxes.keep_own = true;
+        }
+        let muxes = Arc::new(muxes);
+        if config.nav.every_window {
+            // Read from now on, so a window that appears with no nav open anywhere
+            // still gets one: the multiplexer this daemon was started in, only. One
+            // started outside tmux and Rex fills nothing.
+            match tde_adapters::mux::detect(&Env::from_process(), None, &tde_adapters::SystemRunner)
+            {
+                Some(kind @ (MuxKind::Tmux | MuxKind::Rex)) => {
+                    muxes.ask(kind, None);
+                }
+                other => eprintln!(
+                    "tde daemon: nav.every_window: not started in tmux or Rex ({other:?}); no navs placed"
+                ),
+            }
+        }
         {
             let hub = hub.clone();
             let pushes = pushes.clone();
@@ -404,6 +424,12 @@ mod unix {
         /// spawn lineage infers a parent for one tde did not make
         /// ([`crate::lineage::Infer`]; none in tests).
         infer: InferFn,
+        /// Told of new windows on this daemon's own servers: where
+        /// `nav.every_window` runs `tde nav --fill` ([`Filler`]; none in tests).
+        new_windows: WindowsFn,
+        /// Keep this daemon's own servers read even when nobody asks or follows:
+        /// `nav.every_window` must see a window appear with no nav open anywhere.
+        keep_own: bool,
         /// How long a poller may go unasked before it is no longer read and is
         /// dropped ([`PANES_IDLE`]; shorter in tests).
         idle: Duration,
@@ -482,9 +508,134 @@ mod unix {
         missed: u64,
     }
 
+    /// Whether `now` has a window `before` did not: on the first read, any window.
+    fn has_new_window(before: &[MuxSession], now: &[MuxSession]) -> bool {
+        let ids = |sessions: &[MuxSession]| -> std::collections::HashSet<(String, String)> {
+            sessions
+                .iter()
+                .flat_map(|s| s.windows.iter().map(|w| (s.id.clone(), w.id.clone())))
+                .collect()
+        };
+        let before = ids(before);
+        ids(now).iter().any(|w| !before.contains(w))
+    }
+
+    /// Runs `tde nav --fill <mux>` for `nav.every_window`, one run at a time: a
+    /// kick while one runs runs it once more after, however many kicks came.
+    struct Filler {
+        config_path: PathBuf,
+        /// This daemon's state directory and socket, given to each fill and by it
+        /// to the navs it opens: they talk to this daemon, never start another.
+        state: PathBuf,
+        socket: PathBuf,
+        fill: Mutex<FillState>,
+    }
+
+    #[derive(Default)]
+    struct FillState {
+        running: bool,
+        again: Vec<MuxKind>,
+    }
+
+    /// The longest one `tde nav --fill` may run before it is killed.
+    const FILL_LIMIT: Duration = Duration::from_secs(60);
+
+    impl Filler {
+        fn new(config_path: &Path, state: &Path, socket: &Path) -> Arc<Self> {
+            Arc::new(Self {
+                config_path: config_path.to_owned(),
+                state: state.to_owned(),
+                socket: socket.to_owned(),
+                fill: Mutex::new(FillState::default()),
+            })
+        }
+
+        fn kick(self: &Arc<Self>, kind: MuxKind) {
+            {
+                let mut st = lock(&self.fill);
+                if !st.again.contains(&kind) {
+                    st.again.push(kind);
+                }
+                if st.running {
+                    return;
+                }
+                st.running = true;
+            }
+            let me = Arc::clone(self);
+            let spawned = std::thread::Builder::new()
+                .name("nav-fill".to_owned())
+                .spawn(move || {
+                    loop {
+                        let next = {
+                            let mut st = lock(&me.fill);
+                            if st.again.is_empty() {
+                                st.running = false;
+                                return;
+                            }
+                            st.again.remove(0)
+                        };
+                        me.run(next);
+                    }
+                });
+            if let Err(e) = spawned {
+                // Not stuck on a run that never started: the next kick tries again.
+                lock(&self.fill).running = false;
+                eprintln!("tde daemon: nav --fill: {e}");
+            }
+        }
+
+        fn run(&self, kind: MuxKind) {
+            let mux = match kind {
+                MuxKind::Tmux => "tmux",
+                MuxKind::Rex => "rex",
+                _ => return,
+            };
+            let argv = match crate::split::tde_argv(&self.config_path, &["nav", "--fill", mux]) {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("tde daemon: nav --fill: {e:#}");
+                    return;
+                }
+            };
+            let child = Command::new(&argv[0])
+                .args(&argv[1..])
+                .env("TDE_STATE_DIR", &self.state)
+                .env(tde_daemon::SOCKET_VAR, &self.socket)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn();
+            let mut child = match child {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("tde daemon: nav --fill: {e}");
+                    return;
+                }
+            };
+            let start = Instant::now();
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => return,
+                    Ok(None) if start.elapsed() < FILL_LIMIT => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        eprintln!("tde daemon: nav --fill {mux}: killed after {FILL_LIMIT:?}");
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     type ReadFn = Box<dyn Fn(MuxKind, Option<&str>) -> Result<Tree, AdapterError> + Send + Sync>;
 
     type InferFn = Box<dyn Fn(MuxKind, Option<&str>, &[MuxSession]) + Send + Sync>;
+
+    /// Told that a read of this daemon's own server of a multiplexer found windows
+    /// the read before did not (every window on the first read).
+    type WindowsFn = Box<dyn Fn(MuxKind) + Send + Sync>;
 
     struct Watched {
         kind: MuxKind,
@@ -565,6 +716,8 @@ mod unix {
                 read,
                 fold,
                 infer: Box::new(|_, _, _| {}),
+                new_windows: Box::new(|_| {}),
+                keep_own: false,
                 idle: PANES_IDLE,
                 max: MAX_POLLERS,
                 pollers: Mutex::new(Vec::new()),
@@ -646,8 +799,10 @@ mod unix {
         /// someone follows `panes`; return the ones kept.
         fn keep_wanted(&self, following: bool) -> Vec<Arc<Watched>> {
             let mut pollers = lock(&self.pollers);
-            pollers
-                .retain(|w| lock(&w.asked).is_some_and(|t| following || t.elapsed() < self.idle));
+            pollers.retain(|w| {
+                (self.keep_own && w.own)
+                    || lock(&w.asked).is_some_and(|t| following || t.elapsed() < self.idle)
+            });
             pollers.clone()
         }
 
@@ -784,6 +939,9 @@ mod unix {
                         .cloned()
                         .collect();
                     (self.infer)(w.kind, named, &new);
+                    if w.own && has_new_window(&last.sessions, &view.sessions) {
+                        (self.new_windows)(w.kind);
+                    }
                     view.warnings = tree
                         .warnings
                         .iter()
@@ -1852,6 +2010,41 @@ mod unix {
                     });
                 }
             });
+        }
+
+        /// `nav.every_window` runs `tde nav --fill` when a window appears: on the
+        /// first read, then only when a read finds a window the one before did not.
+        #[test]
+        fn new_windows_are_told_once() {
+            let mux = |windows: &[(&str, &str)]| -> Vec<MuxSession> {
+                let mut out: Vec<MuxSession> = Vec::new();
+                for (session, window) in windows {
+                    let w: tde_proto::ipc::MuxWindow = serde_json::from_value(serde_json::json!({
+                        "id": window, "name": "w", "active": false, "panes": [],
+                    }))
+                    .expect("window");
+                    match out.iter_mut().find(|s| s.id == *session) {
+                        Some(s) => s.windows.push(w),
+                        None => out.push(
+                            serde_json::from_value(serde_json::json!({
+                                "mux": "tmux", "id": session, "name": session,
+                                "windows": [w],
+                            }))
+                            .expect("session"),
+                        ),
+                    }
+                }
+                out
+            };
+            let a = mux(&[("$1", "@1")]);
+            let ab = mux(&[("$1", "@1"), ("$1", "@2")]);
+            assert!(has_new_window(&[], &a));
+            assert!(!has_new_window(&a, &a));
+            assert!(has_new_window(&a, &ab));
+            // A window closed is no new one.
+            assert!(!has_new_window(&ab, &a));
+            // The same window id in another session is a window of its own.
+            assert!(has_new_window(&a, &mux(&[("$2", "@1")])));
         }
 
         /// Spawn lineage infers a parent once per session: on the first read it is

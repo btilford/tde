@@ -82,6 +82,16 @@ pub struct NavArgs {
     /// the window it opens in or the pane it goes back to is that client's.
     #[arg(long, value_name = "NAME")]
     client: Option<String>,
+    /// With `nav.every_window`: open a nav in each window of this multiplexer
+    /// (`tmux` or `rex`) that has never had one. Internal: the daemon runs it when
+    /// a window appears.
+    #[arg(
+        long,
+        hide = true,
+        value_name = "MUX",
+        conflicts_with_all = ["toggle", "back", "follow", "fake", "full", "dense", "no_dense", "client"]
+    )]
+    fill: Option<String>,
     /// Go back to the nav the last go (`o`) left: switch the client to its pane.
     #[arg(long, conflicts_with_all = ["toggle", "fake", "full", "dense", "no_dense", "follow"])]
     back: bool,
@@ -827,6 +837,9 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     if args.toggle {
         return toggle(args, &config, config_path);
     }
+    if let Some(mux) = &args.fill {
+        return fill(mux, args, &config, config_path);
+    }
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         eprintln!("tde nav: needs a terminal (stdin and stdout must be a tty)");
         return Ok(ExitCode::FAILURE);
@@ -1336,7 +1349,13 @@ fn toggle(args: &NavArgs, config: &Config, config_path: &Path) -> Result<ExitCod
     // This window first: what it gets is what was asked. Then each other
     // session's active window; never another window of this one's session.
     let mut windows = vec![window.clone()];
-    if config.nav.share == tde_core::nav_share::NavShare::All {
+    // With a nav in every window the toggle is this window's alone, and the
+    // window is seen: `--fill` leaves what the user chose here as it is.
+    if config.nav.every_window {
+        if let Err(e) = tmux.set_seen(&window) {
+            eprintln!("{TOGGLE}: {window}: {e:#}");
+        }
+    } else if config.nav.share == tde_core::nav_share::NavShare::All {
         match tmux.other_sessions_windows(&window) {
             Ok(others) => windows.extend(others),
             Err(e) => eprintln!("{TOGGLE}: the other sessions' windows: {e:#}"),
@@ -1353,7 +1372,7 @@ fn toggle(args: &NavArgs, config: &Config, config_path: &Path) -> Result<ExitCod
             if !navs_in(&tmux, w)?.is_empty() {
                 continue;
             }
-            open_nav(&tmux, w, args, config, config_path)
+            open_nav(&tmux, w, args, config, config_path, true)
         };
         match done {
             Ok(()) => {}
@@ -1368,13 +1387,90 @@ fn toggle(args: &NavArgs, config: &Config, config_path: &Path) -> Result<ExitCod
 /// What `--toggle` calls itself in what it says.
 const TOGGLE: &str = "tde nav --toggle";
 
+/// What `--fill` calls itself in what it says.
+const FILL: &str = "tde nav --fill";
+
+/// `--fill`: with `nav.every_window`, open a nav in each window not seen before
+/// ([`split::Panes::seen`]), where `--toggle` would open it, and mark it seen; a
+/// window with a nav already is only marked. Seen windows are left alone, so a nav
+/// the user closed stays closed. The daemon runs this when a window appears; with
+/// the option off it does nothing.
+fn fill(mux: &str, args: &NavArgs, config: &Config, config_path: &Path) -> Result<ExitCode> {
+    if !config.nav.every_window {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let env = Env::from_process();
+    let Some(here) = split::mux_here(mux, &env) else {
+        eprintln!("{FILL}: {mux}: tmux and rex only");
+        return Ok(ExitCode::FAILURE);
+    };
+    let failed = fill_windows(
+        &here,
+        // A nav from any tde build counts: one still running from before an
+        // upgrade is a nav, not a reason to open a second.
+        |w| Ok(!navs_found(&here, w, true)?.is_empty()),
+        // Never the focus: the user may be typing in that window.
+        |w| open_nav(&here, w, args, config, config_path, false),
+    )?;
+    // A window the multiplexer is not showing has no size to split (Rex): left
+    // unseen, quietly, for a fill once it is shown.
+    let failed: Vec<_> = failed
+        .into_iter()
+        .filter(|(_, e)| e.downcast_ref::<split::NotShown>().is_none())
+        .collect();
+    for (w, e) in &failed {
+        eprintln!("{FILL}: {w}: {e:#}");
+    }
+    Ok(if failed.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// [`fill`]'s work on `panes`: each window not seen gets a nav unless `has_nav`
+/// says it has one, and is marked seen. A window whose nav fails to open stays
+/// unseen, to be tried again, and is returned with why.
+fn fill_windows<P: split::Panes>(
+    panes: &P,
+    has_nav: impl Fn(&str) -> Result<bool>,
+    mut open: impl FnMut(&str) -> Result<()>,
+) -> Result<Vec<(String, anyhow::Error)>> {
+    let windows = panes.all_windows()?;
+    panes.prune_seen(&windows)?;
+    let mut failed = Vec::new();
+    for w in windows {
+        if panes.seen(&w)? {
+            continue;
+        }
+        let done = if has_nav(&w)? { Ok(()) } else { open(&w) };
+        match done {
+            Ok(()) => panes.set_seen(&w)?,
+            Err(e) => failed.push((w, e)),
+        }
+    }
+    Ok(failed)
+}
+
 /// The navs in `window`: `--toggle`'s, and a layout's, each once.
 fn navs_in(tmux: &split::Here, window: &str) -> Result<Vec<split::Marked>> {
+    navs_found(tmux, window, false)
+}
+
+/// [`navs_in`], run by this tde binary, or by any when `any_build`.
+fn navs_found(tmux: &split::Here, window: &str, any_build: bool) -> Result<Vec<split::Marked>> {
     use crate::split::Panes as _;
+    let marked = |mark: &str| {
+        if any_build {
+            tmux.marked_by_any(window, mark, "nav")
+        } else {
+            tmux.marked(window, mark, "nav")
+        }
+    };
     // A layout's nav is a nav too: toggling closes it rather than opening a second.
-    let mut navs = tmux.marked(window, MARK, "nav")?;
+    let mut navs = marked(MARK)?;
     navs.extend(
-        tmux.marked(window, crate::layout::MARK, "nav")?
+        marked(crate::layout::MARK)?
             .into_iter()
             .filter(|m| m.value.ends_with("/nav")),
     );
@@ -1408,13 +1504,15 @@ fn close_navs(
 }
 
 /// Open a nav in `window`: in its layout's slot when a layout applied there has
-/// one, else a pane of its own on `--side`.
+/// one, else a pane of its own on `--side`, given the focus when `focus` (a toggle
+/// the user pressed), never for `--fill`.
 fn open_nav(
     tmux: &split::Here,
     window: &str,
     args: &NavArgs,
     config: &Config,
     config_path: &Path,
+    focus: bool,
 ) -> Result<()> {
     use crate::split::Panes as _;
     let here = crate::layout::layouts_here(tmux, window)?;
@@ -1443,7 +1541,7 @@ fn open_nav(
     let at = split::Split {
         side,
         size: tde_core::layout::Surface::Nav.default_size(),
-        detached: false,
+        detached: !focus,
     };
     tmux.open(window, at, &argv, MARK, "1")?;
     for w in crate::layout::restore_sizes(tmux, window, &here, &config.layouts)? {
@@ -1459,6 +1557,92 @@ fn open_nav(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows and their seen marks, for [`fill_windows`].
+    #[derive(Default)]
+    struct Windows {
+        all: Vec<String>,
+        seen: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl split::Panes for Windows {
+        fn marked(&self, _: &str, _: &str, _: &str) -> Result<Vec<split::Marked>> {
+            unreachable!()
+        }
+        fn window_size(&self, _: &str) -> Result<(u16, u16)> {
+            unreachable!()
+        }
+        fn open(&self, _: &str, _: split::Split, _: &[String], _: &str, _: &str) -> Result<String> {
+            unreachable!()
+        }
+        fn resize(&self, _: &str, _: split::Split) -> Result<()> {
+            unreachable!()
+        }
+        fn kill(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn set_mark(&self, _: &str, _: &str, _: Option<&str>) -> Result<()> {
+            unreachable!()
+        }
+        fn spans(&self, _: &str, _: tde_core::layout::Side) -> Result<bool> {
+            unreachable!()
+        }
+        fn all_windows(&self) -> Result<Vec<String>> {
+            Ok(self.all.clone())
+        }
+        fn seen(&self, window: &str) -> Result<bool> {
+            Ok(self.seen.borrow().iter().any(|w| w == window))
+        }
+        fn set_seen(&self, window: &str) -> Result<()> {
+            self.seen.borrow_mut().push(window.to_owned());
+            Ok(())
+        }
+        fn prune_seen(&self, live: &[String]) -> Result<()> {
+            self.seen.borrow_mut().retain(|w| live.contains(w));
+            Ok(())
+        }
+    }
+
+    /// `--fill` opens a nav only in a window it has not seen and that has none,
+    /// marks every window it handled seen, leaves a failed one unseen to try again,
+    /// and forgets windows that are gone.
+    #[test]
+    fn fill_opens_a_nav_once_per_window() {
+        let w = |ids: &[&str]| ids.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let panes = Windows {
+            all: w(&["@1", "@2", "@3", "@4"]),
+            seen: std::cell::RefCell::new(w(&["@2", "@9"])),
+        };
+        let mut opened = Vec::new();
+        let failed = fill_windows(
+            &panes,
+            |id| Ok(id == "@3"),
+            |id| {
+                opened.push(id.to_owned());
+                if id == "@4" {
+                    anyhow::bail!("too small")
+                }
+                Ok(())
+            },
+        )
+        .expect("fill");
+        assert_eq!(opened, ["@1", "@4"]);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].0, "@4");
+        assert_eq!(*panes.seen.borrow(), ["@2", "@1", "@3"]);
+        // Once more: only the failed window is tried again.
+        let mut again = Vec::new();
+        fill_windows(
+            &panes,
+            |_| Ok(false),
+            |id| {
+                again.push(id.to_owned());
+                Ok(())
+            },
+        )
+        .expect("fill");
+        assert_eq!(again, ["@4"]);
+    }
     use tde_store::{Event, Panes, Source, signal::Signal};
 
     fn target() -> tde_core::Target {

@@ -183,21 +183,28 @@ impl RexPanes {
         Ok((session.to_owned(), w))
     }
 
+    /// The program `block` runs, as Rex's `process` reports it: `None` when it runs
+    /// none or the server no longer has it (no nav, whatever its label says).
+    fn child(&self, block: &str) -> Result<Option<Value>> {
+        let v = match self.json(&["block", "call", "-b", block, "process"]) {
+            Ok(v) => v,
+            Err(e) if is_gone(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        Ok(v.get("child").filter(|c| !c.is_null()).cloned())
+    }
+
     /// Whether `block` runs `exe`, as Rex's `process` reports its program. A server
     /// that cannot say is taken at the label's word.
     fn runs(&self, block: &str, exe: &Path) -> bool {
-        let v = match self.json(&["block", "call", "-b", block, "process"]) {
-            Ok(v) => v,
-            // A block the server no longer has is no nav, whatever its label says.
-            Err(e) if is_gone(&e) => return false,
+        let child = match self.child(block) {
+            Ok(Some(c)) => c,
+            Ok(None) => return false,
             Err(_) => return true,
-        };
-        let Some(child) = v.get("child").filter(|c| !c.is_null()) else {
-            return false;
         };
         ["path", "invoked_path"]
             .iter()
-            .filter_map(|k| str_at(child, &[k]))
+            .filter_map(|k| str_at(&child, &[k]))
             .any(|p| same_file(Path::new(&p), exe))
     }
 
@@ -246,8 +253,11 @@ impl RexPanes {
         let id = str_at(window, &["window_id"]).unwrap_or_default();
         let mut whole = [0_u16; 2];
         for (axis, cols) in [(0, true), (1, false)] {
-            let (cells, pad) =
-                axis_of(&shown, cols).with_context(|| format!("rex gave a size of 0 in {id}"))?;
+            // Rex sizes only what it shows: a session the app is not on has none.
+            let (cells, pad) = axis_of(&shown, cols).ok_or_else(|| {
+                anyhow::Error::new(crate::split::NotShown(id.clone()))
+                    .context(format!("rex gave a size of 0 in {id}"))
+            })?;
             whole[axis] = cells;
             if let Some(p) = pad {
                 self.pads.borrow_mut().insert((id.clone(), cols), p);
@@ -262,6 +272,61 @@ impl Panes for RexPanes {
         RexPanes::other_sessions_windows(self, window)
     }
 
+    fn all_windows(&self) -> Result<Vec<String>> {
+        let list = self.json(&["ls", "--json"])?;
+        let mut out = Vec::new();
+        for s in list
+            .get("sessions")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            let Some(session) = str_at(s, &["session_id"]) else {
+                continue;
+            };
+            // A session that cannot be viewed fails the list: a partial one would
+            // prune that session's seen windows and reopen a nav the user closed.
+            let view = self.view(&session)?;
+            out.extend(window_ids(&view).map(|w| format!("{session} {w}")));
+        }
+        Ok(out)
+    }
+
+    /// Rex has no window options: the seen windows are lines of a file in the
+    /// state dir ([`SEEN_FILE`]).
+    fn seen(&self, window: &str) -> Result<bool> {
+        Ok(read_seen()?.iter().any(|w| w == window))
+    }
+
+    /// An append: a line under the size of a pipe buffer is written whole, so two
+    /// processes marking at once lose neither.
+    fn set_seen(&self, window: &str) -> Result<()> {
+        use std::io::Write as _;
+        if read_seen()?.iter().any(|w| w == window) {
+            return Ok(());
+        }
+        let path = seen_path()?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        f.write_all(format!("{window}\n").as_bytes())
+            .with_context(|| format!("writing {}", path.display()))
+    }
+
+    fn prune_seen(&self, live: &[String]) -> Result<()> {
+        let seen = read_seen()?;
+        let kept: Vec<String> = seen.iter().filter(|w| live.contains(w)).cloned().collect();
+        if kept.len() != seen.len() {
+            write_seen(&kept)?;
+        }
+        Ok(())
+    }
+
     /// Not the status bar: the Rex app gives a block at least about 5 rows, so a
     /// 1-row bar would be a band of empty rows.
     fn keeps(&self, surface: Surface) -> bool {
@@ -274,6 +339,15 @@ impl Panes for RexPanes {
         Ok(labeled(&w, mark, word)
             .into_iter()
             .filter(|m| self.runs(&m.id, &exe))
+            .collect())
+    }
+
+    fn marked_by_any(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
+        let (_, w) = self.window_view(window)?;
+        // Any program counts; a server that cannot say is taken at the label's word.
+        Ok(labeled(&w, mark, word)
+            .into_iter()
+            .filter(|m| !matches!(self.child(&m.id), Ok(None)))
             .collect())
     }
 
@@ -571,6 +645,47 @@ fn labeled(window: &Value, mark: &str, word: &str) -> Vec<Marked> {
 }
 
 /// The window `id` of a session's view.
+/// The ids of a session view's windows.
+fn window_ids(view: &Value) -> impl Iterator<Item = String> + '_ {
+    view.get("windows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|w| str_at(w, &["window_id"]))
+}
+
+/// The state file of the Rex windows `nav.every_window` has seen, one
+/// `<session id> <window id>` a line.
+const SEEN_FILE: &str = "nav-seen-rex";
+
+fn seen_path() -> Result<PathBuf> {
+    Ok(tde_store::state_dir()?.join(SEEN_FILE))
+}
+
+fn read_seen() -> Result<Vec<String>> {
+    let path = seen_path()?;
+    match std::fs::read_to_string(&path) {
+        Ok(s) => Ok(s
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// Replace the file with `seen` through a rename, so a reader never sees it half
+/// written.
+fn write_seen(seen: &[String]) -> Result<()> {
+    let path = seen_path()?;
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut text = seen.join("\n");
+    text.push('\n');
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))
+}
+
 fn window_in<'a>(view: &'a Value, id: &str) -> Option<&'a Value> {
     view.get("windows")?
         .as_array()?

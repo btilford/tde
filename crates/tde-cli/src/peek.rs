@@ -184,9 +184,10 @@ impl Orders {
 }
 
 /// The variables the follower gets from the nav, so it reads and draws what the
-/// nav does (the same home, state directory and colors): `split-window -e`, since a new pane gets
-/// the tmux server's environment, not the nav's.
-pub(crate) const PASSED_ON: [&str; 8] = [
+/// nav does (the same home, state directory, daemon and colors): `split-window -e`, since a new
+/// pane gets the tmux server's environment, not the nav's. Every pane tde opens gets them
+/// ([`crate::split::Tmux::open`], Rex's blocks).
+pub(crate) const PASSED_ON: [&str; 9] = [
     "HOME",
     // The color depth the nav guessed from, when no --colors says it.
     "COLORTERM",
@@ -195,8 +196,23 @@ pub(crate) const PASSED_ON: [&str; 8] = [
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
     "TDE_STATE_DIR",
+    // The daemon that opened the pane, when one did (`nav.every_window`).
+    "TDE_SOCKET",
     "TDE_CONFIG",
 ];
+
+/// `-e` arguments for `split-window`: each of [`PASSED_ON`] this process has.
+pub(crate) fn passed_on_args() -> Vec<String> {
+    let mut a = Vec::new();
+    for var in PASSED_ON {
+        if let Ok(v) = std::env::var(var)
+            && !v.is_empty()
+        {
+            a.extend(["-e".to_owned(), format!("{var}={v}")]);
+        }
+    }
+    a
+}
 
 /// One pane of a `list-panes` listing, with its edges.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,13 +343,7 @@ impl TmuxPeek {
         let nav_cols = tde_core::layout::Surface::Nav.default_size();
         let mut a = split_place(&panes, &self.nav, nav_cols)?;
         a.extend(["-P", "-F", "#{pane_id}"].map(str::to_owned));
-        for var in PASSED_ON {
-            if let Ok(v) = std::env::var(var)
-                && !v.is_empty()
-            {
-                a.extend(["-e".to_owned(), format!("{var}={v}")]);
-            }
-        }
+        a.extend(passed_on_args());
         a.extend(place::tmux_argv(&self.argv));
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
         let id = self.tmux.run(&a)?.trim().to_owned();
