@@ -54,8 +54,8 @@ pub(crate) struct Read {
 /// The tree of `kind` for a surface: the daemon's when it serves this surface's
 /// server of `kind`, else read through `reader` by this process's own poller.
 pub(crate) fn read(kind: MuxKind, env: &Env, reader: &dyn Mux) -> Result<Read, Arc<AdapterError>> {
-    if let Some(got) = from_daemon(kind, env) {
-        return got;
+    if let Ok(got) = from_daemon(kind, env) {
+        return Ok(got);
     }
     let polled = in_process(kind).get(|| read_tree(reader, false));
     let tree = polled.answer?;
@@ -89,7 +89,7 @@ pub(crate) fn focused(
 ) -> Result<Option<ItemId>, AdapterError> {
     if matches!(kind, MuxKind::Tmux | MuxKind::Rex)
         && let Some(own) = &own
-        && let Some(Ok(read)) = from_daemon(kind, env)
+        && let Ok(read) = from_daemon(kind, env)
         && let Some(focus) = focus_from(&read, own, crate::unix_now())
     {
         return Ok(focus);
@@ -424,39 +424,79 @@ pub(crate) fn from_wire(
     Some((items, active))
 }
 
-/// The daemon's tree of `kind` on this surface's server, when one answers. `None`
-/// sends the surface to its own poller.
+/// Why this surface reads `kind` itself though a daemon answers, as of its last
+/// read; `None` while the daemon serves it, or when no daemon answers (the
+/// ordinary fallback, which needs no word). For the nav to say so.
+static POLLING: std::sync::Mutex<[Option<String>; 3]> = std::sync::Mutex::new([None, None, None]);
+
+/// The line a surface shows while it reads `kind` itself though a daemon answers,
+/// and why.
+pub(crate) fn polling(kind: MuxKind) -> Option<String> {
+    POLLING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)[kind_index(kind)]
+    .as_ref()
+    .map(|why| polling_line(kind, why))
+}
+
+fn polling_line(kind: MuxKind, why: &str) -> String {
+    format!("{kind}: this surface polls {kind} itself: {why}")
+}
+
+/// The daemon's tree of `kind` on this surface's server, when one answers. `Err`
+/// sends the surface to its own poller: with why, when a daemon answered.
 #[cfg(unix)]
-fn from_daemon(kind: MuxKind, env: &Env) -> Option<Result<Read, Arc<AdapterError>>> {
+fn from_daemon(kind: MuxKind, env: &Env) -> Result<Read, Option<String>> {
+    let got = ask_daemon(kind, env);
+    POLLING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)[kind_index(kind)] =
+        got.as_ref().err().cloned().flatten();
+    got
+}
+
+#[cfg(unix)]
+fn ask_daemon(kind: MuxKind, env: &Env) -> Result<Read, Option<String>> {
     let server = server_of(kind, env);
     // A failure (a read that timed out, with nothing read before) is not ours to
     // classify from here: read for ourselves, which fails the way it always did.
-    let (reply, ipc) = daemon::panes(kind, server.as_deref())?;
-    let reply = reply.ok()?;
+    let (reply, ipc) = match daemon::panes(kind, server.as_deref()) {
+        daemon::Answer::None => return Err(None),
+        daemon::Answer::Not(why) => return Err(Some(why)),
+        daemon::Answer::Panes(reply, ipc) => (reply, ipc),
+    };
+    let reply = reply.map_err(|e| Some(format!("the daemon's read failed: {e}")))?;
     // A daemon before version 3 cannot be told the server: it reads the one its own
-    // environment names, and cannot answer for another. Nor can one told no server
-    // (this machine's default Rex server) whose own environment names another.
+    // environment names, and cannot answer for another. Nor can one before version
+    // 5 told no server (this machine's default Rex server) whose own environment
+    // names another; from version 5 such a daemon refuses.
     if (ipc < 3 || server.is_none())
-        && reply
+        && let Some(other) = reply
             .sessions
             .iter()
-            .any(|s| s.mux.kind() == Some(kind) && s.server.as_deref() != server.as_deref())
+            .find(|s| s.mux.kind() == Some(kind) && s.server.as_deref() != server.as_deref())
     {
-        return None;
+        let theirs = other.server.as_deref().unwrap_or("its default");
+        return Err(Some(format!(
+            "the daemon reads the {kind} server its environment names ({theirs}) and, at \
+             IPC version {ipc}, cannot be told this one; restart it"
+        )));
     }
-    let host = crate::link::local_host().ok()?;
+    let host = crate::link::local_host()
+        .map_err(|e| Some(format!("this machine's host name could not be read: {e}")))?;
     let (items, active) = from_wire(
         &reply.sessions,
         kind,
         server.as_deref(),
         &host,
         Profile::Personal,
-    )?;
+    )
+    .ok_or_else(|| Some("the daemon's tree names no items".to_owned()))?;
     // No sessions: this multiplexer may not be installed, or (a daemon before
     // version 3) the daemon may read another server with none on it. An empty read
     // is cheap: do it ourselves, which tells them apart.
     if items.is_empty() {
-        return None;
+        return Err(Some(format!("the daemon's read found no {kind} sessions")));
     }
     let warnings = reply
         .warnings
@@ -468,17 +508,17 @@ fn from_daemon(kind: MuxKind, env: &Env) -> Option<Result<Read, Arc<AdapterError
             })
         })
         .collect();
-    Some(Ok(Read {
+    Ok(Read {
         items,
         warnings,
         active: Some(active),
         at: Some(reply.at),
-    }))
+    })
 }
 
 #[cfg(not(unix))]
-fn from_daemon(_kind: MuxKind, _env: &Env) -> Option<Result<Read, Arc<AdapterError>>> {
-    None
+fn from_daemon(_kind: MuxKind, _env: &Env) -> Result<Read, Option<String>> {
+    Err(None)
 }
 
 /// `get panes` through the process's link to the daemon ([`crate::daemon_link`]).
@@ -489,31 +529,43 @@ mod daemon {
 
     use crate::daemon_link;
 
-    /// `get panes` of `kind` on `server`, which a daemon of version 3 on is told:
-    /// `None` when no daemon answers (or one that does not serve panes, or refuses
-    /// the server), else its reply or its failure, and the version it spoke.
-    pub(super) fn panes(
-        kind: MuxKind,
-        server: Option<&str>,
-    ) -> Option<(Result<PanesReply, String>, u32)> {
+    /// What the daemon answered to `get panes`.
+    pub(super) enum Answer {
+        /// No daemon answers.
+        None,
+        /// A daemon answers, but not with this surface's panes: why.
+        Not(String),
+        /// Its reply or its failure, and the version it spoke.
+        Panes(Result<PanesReply, String>, u32),
+    }
+
+    /// `get panes` of `kind` on `server`, which a daemon of version 3 on is told;
+    /// with no server, a daemon of version 5 on is told this surface wants the
+    /// default one.
+    pub(super) fn panes(kind: MuxKind, server: Option<&str>) -> Answer {
         let mut spoke = 0;
-        let reply = daemon_link::get_with(|ipc| {
+        let Some(reply) = daemon_link::get_with(|ipc| {
             spoke = ipc;
             Get::Panes {
                 mux: Some(kind.into()),
                 server: server.filter(|_| ipc >= 3).map(str::to_owned),
+                default_server: server.is_none() && ipc >= 5,
             }
-        })?;
+        }) else {
+            return Answer::None;
+        };
         match reply {
-            Ok(Reply::Panes(r)) => Some((Ok(r), spoke)),
+            Ok(Reply::Panes(r)) => Answer::Panes(Ok(r), spoke),
             // An older daemon that does not serve panes, or a server it will not
             // read: read for ourselves.
-            Err(f) if f.code == ErrorCode::Refused => None,
-            Err(f) => Some((Err(f.message), spoke)),
+            Err(f) if f.code == ErrorCode::Refused => {
+                Answer::Not(format!("the daemon refused: {}", f.message))
+            }
+            Err(f) => Answer::Panes(Err(f.message), spoke),
             Ok(_) => {
                 // Confused: drop the connection and read in-process.
                 daemon_link::forget();
-                None
+                Answer::Not("the daemon answered `get panes` with something else".to_owned())
             }
         }
     }
@@ -522,6 +574,26 @@ mod daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the nav shows while it reads a multiplexer itself though a daemon
+    /// answers: the multiplexer, and why. Nothing while none is recorded.
+    #[test]
+    fn a_surface_polling_for_itself_says_why() {
+        let set = |why: Option<&str>| {
+            POLLING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)[kind_index(MuxKind::Zellij)] =
+                why.map(str::to_owned);
+        };
+        set(None);
+        assert_eq!(polling(MuxKind::Zellij), None);
+        set(Some("the daemon refused: no"));
+        assert_eq!(
+            polling(MuxKind::Zellij).as_deref(),
+            Some("zellij: this surface polls zellij itself: the daemon refused: no")
+        );
+        set(None);
+    }
 
     fn host() -> HostId {
         HostId::new("host-a")

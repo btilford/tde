@@ -1422,6 +1422,13 @@
           },
           "type": "array"
         },
+        "unserved": {
+          "description": "The asks the daemon could not serve lately, whose surfaces read the\nmultiplexer themselves: in the reply to `get pollers`, version 5 on. Absent\nelsewhere.",
+          "items": {
+            "$ref": "#/$defs/UnservedRecord"
+          },
+          "type": "array"
+        },
         "warnings": {
           "description": "What the last read of a multiplexer skipped past (a session that could not be\nlisted), one line each. The rest of the tree is still current.",
           "items": {
@@ -2107,6 +2114,45 @@
           "type": "string"
         }
       ]
+    },
+    "UnservedRecord": {
+      "description": "An ask for a multiplexer's panes the daemon could not serve: the surfaces that\nmade it read the multiplexer themselves.",
+      "properties": {
+        "asked": {
+          "description": "Seconds since it was last asked.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "count": {
+          "description": "How many times it was asked since the daemon first could not serve it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mux": {
+          "$ref": "#/$defs/Mux",
+          "description": "The multiplexer."
+        },
+        "server": {
+          "description": "The server asked for; absent for the multiplexer's default server.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "description": "Why the daemon could not serve it, one line.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mux",
+        "why",
+        "asked",
+        "count"
+      ],
+      "type": "object"
     },
     "Url": {
       "description": "A URL with a scheme, for example https://example.com/x.",

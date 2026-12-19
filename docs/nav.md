@@ -346,6 +346,12 @@ nav:
 - **tde's own control session** (`_tde`) never gets one.
 - The daemon must be running: any nav or surface starts it, or `tde daemon --ensure`.
   It reads the option when it starts, so restart it after changing it.
+- **One daemon serves every multiplexer.** A nav names its server (its tmux socket,
+  or the Rex server Rex sets in `$REX_SERVER`), so a daemon started from tmux serves
+  the navs in Rex too, and the other way round. When it cannot (see
+  [daemon.md](daemon.md#limitations-1)), the nav polls the multiplexer itself and says
+  so where a problem shows (`rex: this surface polls rex itself:` and why), and `tde
+  daemon status` lists the server under `not served`.
 
 ## The status line
 

@@ -327,6 +327,8 @@ esac
 "#;
 
 const FAKE_REX: &str = r#"#!/bin/sh
+# Another server: `-S <server>`, logged as the calls to the default one are.
+case "$1" in -S) shift 2 ;; esac
 printf '%s rex %s %s\n' "$PPID" "$1" "$2" >> "$FAKE_DIR/calls.log"
 case "$1 $2" in
   'ls --json') echo '{"sessions":[{"session_id":"session:01","label":"work"}]}' ;;
@@ -416,6 +418,18 @@ impl Fake {
         cmd
     }
 
+    /// A surface inside the fake Rex's block `block:011` of `session:01`, on the
+    /// Rex server `server` (`$REX_SERVER`), or with none the default one.
+    fn rex_surface(&self, server: Option<&str>, args: &[&str]) -> Command {
+        let mut cmd = self.tde(args);
+        cmd.env("REX_SESSION", "session:01")
+            .env("REX_BLOCK", "block:011");
+        if let Some(s) = server {
+            cmd.env("REX_SERVER", s);
+        }
+        cmd
+    }
+
     fn socket(&self) -> PathBuf {
         self.dir.join("rt").join("tde").join("tde.sock")
     }
@@ -423,8 +437,14 @@ impl Fake {
     /// Start `tde daemon` in the foreground and wait for it to answer. The daemon
     /// is killed when the returned guard drops.
     fn daemon(&self) -> (Kill, Client) {
+        self.daemon_with(&[])
+    }
+
+    /// [`Fake::daemon`], started with `env` set.
+    fn daemon_with(&self, env: &[(&str, &str)]) -> (Kill, Client) {
         let kill = Kill(
             self.tde(&["daemon"])
+                .envs(env.iter().copied())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
@@ -477,7 +497,14 @@ fn panes_on(
     server: Option<&Path>,
 ) -> tde_proto::ipc::PanesReply {
     let server = server.map(|s| s.display().to_string());
-    match c.get(Get::Panes { mux, server }).unwrap() {
+    match c
+        .get(Get::Panes {
+            mux,
+            server,
+            default_server: false,
+        })
+        .unwrap()
+    {
         Reply::Panes(r) => r,
         other => panic!("{other:?}"),
     }
@@ -662,6 +689,93 @@ fn a_surface_reads_the_daemon_and_falls_back_without_one() {
             .collect();
         assert!(mine.is_empty(), "{n} surfaces ran the mux: {mine:?}");
     }
+}
+
+/// A daemon started in tmux serves Rex surfaces too: each names its Rex server
+/// (`$REX_SERVER`, set in every Rex terminal; a socket path with a space, as on
+/// macOS), which the daemon reads with a poller of its own. No surface runs `rex`.
+#[test]
+fn a_daemon_started_in_tmux_serves_rex_surfaces() {
+    use tde_proto::ipc::Mux;
+
+    let dir = scratch("tmux-rex");
+    let fake = Fake::new(&dir);
+    let tmux = format!("{},4242,0", fake.tmux_socket("default").display());
+    let (kill, mut c) = fake.daemon_with(&[("TMUX", &tmux), ("TMUX_PANE", "%1")]);
+    let daemon = kill.0.id();
+    let server = "/path/to/Application Support/rex.sock";
+    // Warm: the first ask makes the poller.
+    let o = fake
+        .rex_surface(Some(server), &["status", "--json"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let before = fake.calls().len();
+    for o in (0..6)
+        .map(|_| {
+            fake.rex_surface(Some(server), &["status", "--json"])
+                .output()
+        })
+        .collect::<Vec<_>>()
+    {
+        let o = o.unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let mine: Vec<_> = fake
+        .calls()
+        .split_off(before)
+        .into_iter()
+        .filter(|(ppid, prog, _)| *ppid != daemon && prog == "rex")
+        .collect();
+    assert!(mine.is_empty(), "the Rex surfaces polled rex: {mine:?}");
+    let held = pollers(&mut c);
+    assert!(
+        held.pollers
+            .iter()
+            .any(|p| p.mux == Mux::Rex && p.server.as_deref() == Some(server)),
+        "{:?}",
+        held.pollers
+    );
+    assert!(held.unserved.is_empty(), "{:?}", held.unserved);
+}
+
+/// A daemon that cannot serve a Rex surface says so: one whose own environment
+/// names a Rex server, asked for this machine's default one, refuses; the surface
+/// reads Rex itself, and `tde daemon status` names the server it did not serve
+/// and why.
+#[test]
+fn a_rex_surface_the_daemon_cannot_serve_is_named_in_status() {
+    let dir = scratch("rex-unserved");
+    let fake = Fake::new(&dir);
+    let (kill, _c) = fake.daemon_with(&[("REX_SERVER", "/path/to/other/rex.sock")]);
+    let daemon = kill.0.id();
+    let before = fake.calls().len();
+    let o = fake
+        .rex_surface(None, &["status", "--json"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let mine: Vec<_> = fake
+        .calls()
+        .split_off(before)
+        .into_iter()
+        .filter(|(ppid, prog, _)| *ppid != daemon && prog == "rex")
+        .collect();
+    assert!(!mine.is_empty(), "the surface reads Rex itself");
+    let o = fake.tde(&["daemon", "status"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("not served: 1 server, whose surfaces poll the multiplexer themselves"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "  rex (default server): this daemon reads the rex server its environment names \
+             (/path/to/other/rex.sock), not the default one"
+        ),
+        "{out}"
+    );
 }
 
 /// Surfaces on two tmux servers (the daemon's own socket and another) are both
@@ -917,6 +1031,7 @@ fn two_spellings_of_one_socket_share_a_poller() {
         let _ = c.get(Get::Panes {
             mux: Some(Mux::Rex),
             server: Some(name.to_owned()),
+            default_server: false,
         });
     }
     let rex: Vec<_> = pollers(&mut c)
@@ -949,6 +1064,7 @@ fn a_bad_server_is_refused() {
         match c.get(Get::Panes {
             mux,
             server: Some(server.to_owned()),
+            default_server: false,
         }) {
             Err(DaemonError::Failed(f)) => {
                 assert_eq!(f.code, ErrorCode::Refused, "{mux:?} {server:?}");
