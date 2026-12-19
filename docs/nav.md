@@ -35,8 +35,9 @@ row has the bar (`▌`) in the first column and is drawn bold.
   set (Claude Code's `/rename`, pi's `/name`), else the title Claude Code generated
   for the conversation. The row shows it in place of the program, after the
   program's icon, and the program only when the session has no name. Each agent
-  tde knows has its own icon in every icon set (a letter in `ascii`: `C`, `P`, `O`,
-  `H`), so the program still shows without color. tde reads the name from the
+  tde knows has its own icon in every icon set (a letter in `ascii`: `L`, `T`, `D`,
+  `M`), so the program still shows without color. A name too long for the row is
+  cut after a word (`Invoice…`), and the line under the row says it whole. tde reads the name from the
   agent's own store (the session's transcript) on every refresh, so a rename shows
   without restarting the agent or the nav. No hook fires on a rename: it shows when
   the nav next reads, within about 10 seconds. opencode and Hermes store titles
@@ -53,9 +54,10 @@ row has the bar (`▌`) in the first column and is drawn bold.
   the row, dimmed, in the room of the whole row. A pane titled with only the host, the command,
   `Claude Code` (before a conversation has a title) or a shell's title (`~/src: zsh`,
   `user@host: ~`, `cargo test ~/src`) has no title. Rex and zellij panes have none yet.
-  A title that only repeats the agent's name is left out: compared on one line,
-  without case or a leading status glyph, and when the name is cut (`…`), any
-  title it begins.
+  A title that only repeats the agent's name is left out when the row shows the
+  name whole: compared on one line, without case, and ignoring any leading
+  characters that are not letters or digits (Claude Code's `✳ `). A name cut (`…`)
+  repeats any title it begins.
 - **A pane's row** names its shell and what it runs: `fish mise` while `mise run
   build` runs, and still after it ends, until the next command. The shell hooks
   track a command's state too, so a command the nav lists as working or failed is an

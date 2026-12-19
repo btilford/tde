@@ -3871,19 +3871,38 @@ const TITLE_MIN: usize = 8;
 /// ` · <title>` in the room a row of `w` columns leaves after `left` and `right`:
 /// see [`cut_title`].
 fn title_in(title: &str, left: &[Seg], right: &[Seg], w: usize) -> Option<String> {
-    let used = |segs: &[Seg]| segs.iter().map(|s| s.text.width()).sum::<usize>();
-    // The cursor's bar takes a column, and a space keeps the two sides apart.
-    let gap = usize::from(!right.is_empty());
-    let room = w
-        .saturating_sub(1 + used(left) + gap + used(right))
-        .saturating_sub(" · ".width());
+    let room = row_room(left, right, w).saturating_sub(" · ".width());
     cut_title(title, room).map(|t| format!(" · {t}"))
+}
+
+/// The columns a row of `w` has left after `left` and `right`: the cursor's bar
+/// takes one, and a space keeps the two sides apart.
+fn row_room(left: &[Seg], right: &[Seg], w: usize) -> usize {
+    let used = |segs: &[Seg]| segs.iter().map(|s| s.text.width()).sum::<usize>();
+    let gap = usize::from(!right.is_empty());
+    w.saturating_sub(1 + used(left) + gap + used(right))
+}
+
+/// An agent's name in `room` columns that cannot hold it whole: cut after a word,
+/// as a title is ([`cut_title`]), else after as many characters as fit.
+fn cut_name(name: &str, room: usize) -> String {
+    if let Some(t) = cut_title(name, room) {
+        return t;
+    }
+    let mut out = String::new();
+    for c in name.chars() {
+        if out.width() + unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) + 1 > room {
+            break;
+        }
+        out.push(c);
+    }
+    format!("{out}…")
 }
 
 /// Whether pane title `title` only says agent name `name` again, so a row showing
 /// the name leaves it out. Both are put on one line and compared without case,
-/// the title without a leading status glyph (Claude Code's `✳ `); a name cut
-/// short (`…`) repeats any title it begins.
+/// past any leading characters that are not letters or digits (Claude Code's
+/// `✳ `); a name cut short (`…`) repeats any title it begins.
 pub(crate) fn repeats_name(title: &str, name: &str) -> bool {
     let norm = |s: &str| {
         s.split_whitespace()
@@ -4744,19 +4763,37 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
             let (glyph, color) = g.named_agent_mark(&a.program);
             seg(format!("{glyph} "), mark_tone(color))
         },
-        seg(
-            a.label().to_owned(),
-            if a.gone { Tone::Muted } else { Tone::Plain },
-        ),
     ];
+    // The name, whole when the row has room for it, else cut after a word: then
+    // the line under the row says it all (story tde-agent-session-name). The
+    // program, short, stays whole.
+    let label = a.label();
+    let room = row_room(&left, &right, w);
+    let whole = a.name.is_none() || label.width() <= room;
+    left.push(seg(
+        if whole {
+            label.to_owned()
+        } else {
+            cut_name(label, room)
+        },
+        if a.gone { Tone::Muted } else { Tone::Plain },
+    ));
     // What it works on, after the name. Cut to the room the row has, and left
     // out when too little of it would show: `claude…` would read as a cut program.
-    // A title that only repeats the name is left out.
-    let title = a
-        .title
-        .as_deref()
-        .filter(|t| !a.name.as_deref().is_some_and(|n| repeats_name(t, n)));
-    let inline = title.and_then(|t| title_in(t, &left, &right, w));
+    // A title that only repeats a whole name is left out; under a cut name, the
+    // title, or the name itself, goes whole on the line under the row.
+    let repeats = |t: &&str| a.name.as_deref().is_some_and(|n| repeats_name(t, n));
+    let title = if whole {
+        a.title.as_deref().filter(|t| !repeats(t))
+    } else {
+        a.title
+            .as_deref()
+            .filter(|t| !repeats(t))
+            .or(a.name.as_deref())
+    };
+    let inline = title
+        .filter(|_| whole)
+        .and_then(|t| title_in(t, &left, &right, w));
     let titled = inline.is_some();
     if let Some(t) = inline {
         left.push(seg(t, Tone::Muted));

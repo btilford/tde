@@ -891,6 +891,40 @@ fn a_named_agent_is_found_and_called_by_its_name() {
     }
 }
 
+/// Claude Code's own title is the name of a session never renamed, and also its
+/// pane title. In the default 34-column nav the row has no room for it whole: the
+/// row cuts it after a word, and the line under the row says it whole, as an
+/// unnamed agent's title does. Where the row holds it, the title is not repeated.
+#[test]
+fn a_long_automatic_name_is_cut_on_the_row_and_whole_below_it() {
+    // billing-fix is on the other profile: the lineage lens shows both.
+    let mut n = lineage_nav();
+    let key = layout(&n, IconSet::Unicode, 34)
+        .into_iter()
+        .filter_map(|l| l.key)
+        .find(|k| matches!(k, LineKey::Agent(_, a) if a.as_str() == "agent:host-a:%7"))
+        .expect("billing-fix's agent has a row");
+    let lines = lines_of(&n, &key, 34);
+    let row = text_of(&lines[0]);
+    assert!(row.contains("Invoice…"), "{row}");
+    assert!(!row.contains("rounding"), "{row}");
+    let below = text_of(&lines[1]);
+    assert!(below.contains("Invoice rounding fix"), "{below}");
+    // Drawn deeper in the tree, the line under the row says all it has room for.
+    let text = screen(&mut n, 34, 80);
+    assert!(text.contains("Invo… working"), "{text}");
+    assert!(text.contains("  Invoice rounding…"), "{text}");
+    // Wide enough for it whole: the name, and no title repeating it.
+    let lines = lines_of(&n, &key, 60);
+    let row = text_of(&lines[0]);
+    assert!(row.contains("Invoice rounding fix"), "{row}");
+    assert!(!row.contains('·'), "{row}");
+    assert!(
+        lines.get(1).is_none_or(|l| !text_of(l).contains("Invoice")),
+        "{lines:?}"
+    );
+}
+
 /// A pane title repeats an agent's name when they say the same on one line, in any
 /// case, past Claude Code's status glyph; a cut name repeats any title it begins.
 #[test]
@@ -3091,6 +3125,15 @@ fn line_of(n: &Nav, key: &LineKey, w: usize) -> NavLine {
         .into_iter()
         .find(|l| l.key.as_ref() == Some(key) && l.label.is_some())
         .unwrap_or_else(|| panic!("no line {key:?}"))
+}
+
+/// Every line of `key` in the layout at `w` columns: its row, then what goes
+/// under it.
+fn lines_of(n: &Nav, key: &LineKey, w: usize) -> Vec<NavLine> {
+    layout(n, IconSet::Unicode, w)
+        .into_iter()
+        .filter(|l| l.key.as_ref() == Some(key))
+        .collect()
 }
 
 fn text_of(l: &NavLine) -> String {

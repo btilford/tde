@@ -1288,6 +1288,16 @@ fn titles(b: &mut Builder) {
             *name_set = true;
         }
     }
+    // A session Claude Code titled itself, never renamed: its name is its pane
+    // title, too long for the default nav's row.
+    if let Some(Detail::Agent { name, .. }) = b
+        .items
+        .iter_mut()
+        .find(|i| i.id.as_str() == "agent:host-a:%7")
+        .map(|i| &mut i.detail)
+    {
+        *name = Some("Invoice rounding fix".to_owned());
+    }
 }
 
 #[cfg(test)]

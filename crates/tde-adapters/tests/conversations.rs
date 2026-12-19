@@ -216,6 +216,11 @@ fn claude_session_names_follow_a_rename() {
     assert_eq!(name(plain), set("auth review"));
     append(line("custom-title", "customTitle", "auth, again"));
     assert_eq!(name(plain), set("auth, again"));
+    // A subagent's line is not the session's, in the tail or past it.
+    append(format!(
+        r#"{{"type":"custom-title","customTitle":"subagent","isSidechain":true,"sessionId":"{plain}"}}"#
+    ));
+    assert_eq!(name(plain), set("auth, again"));
 
     // The user's text goes on one row: one line, no control characters, cut.
     append(format!(

@@ -200,8 +200,8 @@ pub(crate) fn last_in_tail<T>(
         .rev()
         .filter(|l| l.windows(needle.len()).any(|w| w == needle.as_bytes()))
         .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
-        .find(|v| v.get("type").and_then(Value::as_str) == Some(kind))
-        .and_then(|v| take(&v))
+        .filter(|v| v.get("type").and_then(Value::as_str) == Some(kind))
+        .find_map(|v| take(&v))
 }
 
 /// Read every file of one agent, keeping those that have at least one message,

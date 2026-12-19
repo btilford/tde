@@ -61,7 +61,11 @@ impl Claude {
     /// Otherwise the file is read through `cache`, from where the last read stopped.
     pub fn session_name(&self, id: &str, cache: &Cache) -> Option<SessionName> {
         let path = jsonl::find_named(&self.root, id)?;
+        // A subagent's line is not the session's, as in `fold`.
         if let Some(n) = jsonl::last_in_tail(&path, "custom-title", |v| {
+            if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+                return None;
+            }
             str_field(v, "customTitle").map(str::to_owned)
         }) {
             return SessionName::new(&n, true);

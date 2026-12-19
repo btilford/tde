@@ -1016,8 +1016,8 @@ icons:
 - **Which wins:** a program's entry, then its kind's, then the set's glyph.
 - **Agents tde knows** (claude, pi, opencode, hermes) have a glyph of their own in
   every set, on the nav's agent rows and the preview's header: in `nerd` an
-  asterisk, π, braces and a feather; in `unicode` `✳`, `π`, `{`, `☿`; in `ascii`
-  `C`, `P`, `O`, `H`. A row that names an agent by its session's name still says
+  asterisk, π, braces and a feather; in `unicode` `✱`, `π`, `{`, `☿`; in `ascii`
+  `L`, `T`, `D`, `M`. A row that names an agent by its session's name still says
   the program this way. An `icons.programs` or `icons.kinds.agent` glyph of yours
   wins over it.
 - **Colors** are written as theme colors are (an ANSI name, `color0` to `color255`,

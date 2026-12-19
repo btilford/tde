@@ -171,14 +171,17 @@ impl IconSet {
             (Self::Nerd, "pi") => "\u{f03ff}",       // nf-md-pi
             (Self::Nerd, "opencode") => "\u{f0169}", // nf-md-code_braces
             (Self::Nerd, "hermes") => "\u{f06d3}",   // nf-md-feather
-            (Self::Unicode, "claude") => "✳",
+            // U+2731, not U+2733, which some fonts draw two cells wide as an emoji.
+            (Self::Unicode, "claude") => "✱",
             (Self::Unicode, "pi") => "π",
             (Self::Unicode, "opencode") => "{",
             (Self::Unicode, "hermes") => "☿",
-            (Self::Ascii, "claude") => "C",
-            (Self::Ascii, "pi") => "P",
-            (Self::Ascii, "opencode") => "O",
-            (Self::Ascii, "hermes") => "H",
+            // Letters no kind or state glyph uses, in either case: cLaude, π's
+            // shape, coDe, herMes.
+            (Self::Ascii, "claude") => "L",
+            (Self::Ascii, "pi") => "T",
+            (Self::Ascii, "opencode") => "D",
+            (Self::Ascii, "hermes") => "M",
             _ => return None,
         })
     }
@@ -827,11 +830,23 @@ mod tests {
             unique.sort_unstable();
             unique.dedup();
             assert_eq!(unique.len(), agents.len(), "{set:?}: {glyphs:?}");
+            // Nothing else in the set is drawn like it, in either case: `C` beside a
+            // conversation's `C`, or `O` beside idle's `o`, would read as those.
+            let others: Vec<String> = EntityKind::ALL
+                .iter()
+                .map(|k| set.kind(*k))
+                .chain(State::ALL.iter().map(|s| set.state(*s)))
+                .chain([set.agent(), set.pin(), set.hidden()])
+                .map(str::to_lowercase)
+                .collect();
             for g in &glyphs {
                 assert_eq!(unicode_width::UnicodeWidthStr::width(*g), 1, "{set:?} {g}");
-                assert_ne!(*g, set.kind(EntityKind::Agent), "{set:?}");
+                assert!(
+                    !others.contains(&g.to_lowercase()),
+                    "{set:?}: {g} is also a kind's or a state's"
+                );
                 if set == IconSet::Ascii {
-                    assert!(g.is_ascii(), "{g}");
+                    assert!(g.chars().all(|c| c.is_ascii_alphabetic()), "{g}");
                 }
             }
             assert_eq!(set.agent_program("cargo"), None);
