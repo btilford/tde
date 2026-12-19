@@ -9,9 +9,10 @@ use crate::ItemId;
 /// What an action acts on: the row's item, with what the multiplexer needs to find it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Target {
-    /// The item. For [`MuxActions::kill`] and [`MuxActions::rename`] this is always
-    /// the **session's** id, as the mux adapter reported it, even when the user
-    /// picked the session's agent row. For [`MuxActions::switch`] and
+    /// The item. For [`MuxActions::kill`] this is always the **session's** id, as
+    /// the mux adapter reported it, even when the user picked the session's agent
+    /// row; for [`MuxActions::rename`] too, or a window's or pane's id, as the mux
+    /// adapter reported it, for a rename of that window or pane. For [`MuxActions::switch`] and
     /// [`MuxActions::new_session`] it is the row's item (a session, agent, project
     /// or saved conversation); for [`MuxActions::send`], the session or agent row
     /// whose pane runs the agent.
@@ -150,7 +151,9 @@ pub trait MuxActions {
     /// Start a new session in `target`'s directory, named `name`, and switch to it
     /// as [`MuxActions::switch`] does.
     fn new_session(&mut self, target: &Target, name: &str) -> Result<Switched, MuxError>;
-    /// Rename the session `target` to `name`.
+    /// Rename the session `target` to `name`; or, where the multiplexer names
+    /// them, the window or pane `target` (a tmux window, which a tmux pane's id
+    /// stands for; a Rex tab or block).
     fn rename(&mut self, target: &Target, name: &str) -> Result<(), MuxError>;
     /// Kill the session `target`. The surface has already asked.
     fn kill(&mut self, target: &Target) -> Result<(), MuxError>;

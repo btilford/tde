@@ -37,7 +37,9 @@ row has the bar (`▌`) in the first column and is drawn bold.
   program's icon, and the program only when the session has no name. Each agent
   tde knows has its own icon in every icon set (a letter in `ascii`: `L`, `T`, `D`,
   `M`), so the program still shows without color. A name too long for the row is
-  cut after a word (`Invoice…`), and the line under the row says it whole. tde reads the name from the
+  cut after a word (`Invoice…`), and the lines under the row say it whole, wrapped
+  (up to three lines), with the pane's title, when it says something else, on the
+  line after it. tde reads the name from the
   agent's own store (the session's transcript) on every refresh, so a rename shows
   without restarting the agent or the nav. No hook fires on a rename: it shows when
   the nav next reads, within about 10 seconds. opencode and Hermes store titles
@@ -58,6 +60,10 @@ row has the bar (`▌`) in the first column and is drawn bold.
   name whole: compared on one line, without case, and ignoring any leading
   characters that are not letters or digits (Claude Code's `✳ `). A name cut (`…`)
   repeats any title it begins.
+- **A pane's name** leads its row when it has one of its own: a Rex block's
+  label, or the name of a tmux window someone named (`deploy logs · fish mise`).
+  A tmux window that still follows its program's name (`nvim`) adds nothing, so
+  it is left out. It is what `R` renames ([Renaming](#renaming)).
 - **A pane's row** names its shell and what it runs: `fish mise` while `mise run
   build` runs, and still after it ends, until the next command. The shell hooks
   track a command's state too, so a command the nav lists as working or failed is an
@@ -130,6 +136,44 @@ row has the bar (`▌`) in the first column and is drawn bold.
 An action with `on:` whose event just happened in a pane ([suggestions](actions.md#suggestions-on-and-auto))
 is offered first in the footer, `! review api`. `!` runs it on that row, wherever the
 cursor is, and focus stays on the nav. `nothing suggested` when there is none.
+
+## Renaming
+
+`R` renames the row under the cursor where its name lives, not in tde: tde keeps
+no name of its own. A line opens at the foot of the nav, filled with the name the
+row has (`rename session › web`); `⏎` renames, `esc` cancels, and an empty name is
+refused with the line kept open. A pasted name is one line.
+
+| Row | What `R` renames |
+| --- | --- |
+| A session | the session: tmux `rename-session`, `rex session rename` |
+| A pane | tmux: the window it is in (`rename-window`: tmux names no pane). Rex: the block's label (`rex block rename`) |
+| A Claude Code agent | its session in the agent: `/rename <name>` typed into its pane |
+| Another agent | refused: rename it in the agent (pi's `/name`) |
+| A heading, a host that is down or cached | refused, with why |
+
+The name goes to tmux or Rex as one argument, never through a shell: `;`, `$(…)`
+or quotes in it are only characters. tmux reads formats in a new name, so a `#`
+is doubled for it and the name stays as typed. A name starting with `-`, or
+holding a control character, is refused. A Rex block tde opened (a layout's nav,
+a preview float) carries tde's marks in its label: it is never a row, and the Rex
+adapter refuses to rename it or to give any block a label that reads as tde's.
+
+**An agent is typed into only while it is idle at its prompt**: idle, or done with
+its turn. `R` on an agent that is working, stalled or asking something opens no
+line and says why (`claude in cli is busy (working): try later`). On `⏎` its state
+is checked again in the snapshot, then read once more from the status log, past
+every cache, right before `/rename` is typed: anything but idle or done, or a read
+that fails, types nothing. Text already typed at the agent's own prompt would be
+joined to the line, so rename from the nav when the prompt is empty. A rename of a
+Rex block that runs an agent renames the block's label; the agent's session keeps
+its name (its row's `R` renames that).
+
+**Both ways.** A rename made in tmux, in Rex or in the agent (`/rename` typed
+there) shows the same way as one made from the nav: each row reads its name from
+its source on every refresh, so the new name shows within one refresh, with no
+restart of the nav. `:rename @<session> <name>` in the command line renames a
+session too.
 
 ## Closing
 

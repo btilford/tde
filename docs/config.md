@@ -441,7 +441,7 @@ Send to agent has no key of its own: it is `a` in the actions menu, so **`a a`**
 normal mode is one chord (open the menu, then send). The `?` list shows it as `a a`
 beside the action, and the actions menu says so under its items.
 
-Rename is **`R`** in the portal (and `r` in the actions menu). Plain `r` replies
+Rename is **`R`** in the portal (and `r` in the actions menu) and in the nav ([nav.md](nav.md#renaming)). Plain `r` replies
 wherever an agent's card is open (below): one letter, one meaning on every surface.
 
 No preset binds `C-h`, `C-j`, `C-k` or `C-l` (decision 57). Navigator plugins such as

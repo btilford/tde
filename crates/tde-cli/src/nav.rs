@@ -167,6 +167,14 @@ impl NavSource for FakeSource {
         fake_blocked_on(Fake::sample(), agent, false)
     }
 
+    fn state_of(&self, agent: &ItemId) -> Result<Option<tde_core::State>, String> {
+        let items = Fake::sample().snapshot().map_err(|e| e.to_string())?;
+        Ok(items
+            .into_iter()
+            .find(|i| &i.id == agent)
+            .and_then(|i| i.state))
+    }
+
     fn now(&self) -> i64 {
         FAKE_NOW
     }
@@ -431,6 +439,10 @@ impl NavSource for LiveSource {
 
     fn blocked_on(&self, agent: &ItemId) -> tde_tui::card::Read {
         blocked_now(agent)
+    }
+
+    fn state_of(&self, agent: &ItemId) -> Result<Option<tde_core::State>, String> {
+        state_now(agent, timeouts(&self.config))
     }
 
     fn now(&self) -> i64 {
@@ -741,6 +753,19 @@ pub(crate) fn blocked_now(agent: &ItemId) -> tde_tui::card::Read {
         .find(|(key, st)| &Statuses::agent_id(&host, key, st) == agent)
         .filter(|(_, st)| st.state(now, Timeouts::default()) == tde_core::State::Blocked)
         .map(|(_, st)| block_of(st)))
+}
+
+/// `agent`'s state in the status log now, past every cache, for a rename's check
+/// right before `/rename` is typed: `Ok(None)` when the log has no such agent.
+pub(crate) fn state_now(agent: &ItemId, t: Timeouts) -> Result<Option<tde_core::State>, String> {
+    let host = LocalHost::new(SystemRunner, Profile::Personal)
+        .host_id()
+        .map_err(|e| format!("{e:#}"))?;
+    let s = statuses().map_err(|e| format!("{e:#}"))?;
+    let now = unix_now();
+    Ok(s.iter()
+        .find(|(key, st)| &Statuses::agent_id(&host, key, st) == agent)
+        .map(|(_, st)| st.state(now, t)))
 }
 
 /// A blocked status as the card's send guard knows it: the message and the time the

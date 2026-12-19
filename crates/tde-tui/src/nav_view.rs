@@ -209,6 +209,7 @@ pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine 
     // Hints, the first kept longest.
     let hints: Vec<String> = match (nav.input(), nav.overlay()) {
         (Some(Input::Reply { .. }), _) => vec!["esc cancel".into(), "⏎ send".into()],
+        (Some(Input::Rename { .. }), _) => vec!["esc cancel".into(), "⏎ rename".into()],
         (Some(Input::Filter(_)), _) => vec!["esc cancel".into(), "⏎ keep".into()],
         (Some(Input::Command(_)), _) => vec![
             "esc cancel".into(),
@@ -364,10 +365,12 @@ pub fn input_line(nav: &Nav, w: usize) -> Option<(NavLine, usize)> {
             text,
             ..
         } => (format!("reply {session}/{program} › "), text.clone()),
+        Input::Rename { of, text, .. } => (format!("rename {} › ", of.noun()), text.clone()),
     };
     // A narrow pane keeps room to type: the prompt shortens to its agent.
     let prompt = match nav.input()? {
         Input::Reply { program, .. } if prompt.width() * 2 > w => format!("{program} › "),
+        Input::Rename { .. } if prompt.width() * 2 > w => "rename › ".to_owned(),
         _ => prompt,
     };
     // The end of the text stays in view: a long reply scrolls left.

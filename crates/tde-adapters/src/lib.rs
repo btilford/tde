@@ -112,8 +112,9 @@ pub enum AdapterError {
         /// The id.
         id: ItemId,
     },
-    /// A name the multiplexer's CLI would misread: empty, or starting with `-`.
-    #[error("{adapter}: {name:?} is not a usable session name")]
+    /// A name the multiplexer's CLI would misread: empty, starting with `-`, or
+    /// (for a rename) holding a control character.
+    #[error("{adapter}: {name:?} is not a usable name")]
     BadName {
         /// The adapter.
         adapter: String,
@@ -140,6 +141,15 @@ pub enum AdapterError {
         why: String,
         /// The command line that does the action then.
         command: String,
+    },
+    /// The adapter will not do this to this target, and says why: a Rex block tde
+    /// opened keeps the label its marks are in.
+    #[error("{adapter}: {why}")]
+    Refused {
+        /// The adapter.
+        adapter: String,
+        /// Why not.
+        why: String,
     },
     /// The adapter does not do this yet.
     #[error("{adapter}: {operation} is not implemented")]

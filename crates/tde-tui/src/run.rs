@@ -1879,6 +1879,7 @@ impl NavDriver {
             crate::nav::NavRequest::Send { target, .. } => target.name.clone(),
             crate::nav::NavRequest::Jump(t)
             | crate::nav::NavRequest::Go(t)
+            | crate::nav::NavRequest::Rename { target: t, .. }
             | crate::nav::NavRequest::Run { target: t, .. } => t.name.clone(),
             crate::nav::NavRequest::Suggested(sug) => sug.shown.clone(),
             crate::nav::NavRequest::Peek | crate::nav::NavRequest::Close(_) => String::new(),
@@ -1948,6 +1949,7 @@ impl NavDriver {
                     )),
                 }
             }
+            NavRequest::Rename { target, of, name } => self.rename(mux, target, of, name),
             NavRequest::Send {
                 target,
                 text,
@@ -1959,6 +1961,34 @@ impl NavDriver {
                 mux.type_keys(target, text)
             }
             .map_err(|e| format!("send to {}: {e}", target.name)),
+        }
+    }
+
+    /// Rename `target` where its name lives. An agent's `/rename` is typed only
+    /// once a fresh read of its state, past every cache, finds it idle at its
+    /// prompt: never into its work or its question.
+    fn rename(
+        &self,
+        mux: &mut dyn MuxActions,
+        target: &tde_core::Target,
+        of: &crate::nav::Renaming,
+        name: &str,
+    ) -> Result<(), String> {
+        use crate::nav::Renaming;
+        let Renaming::Agent { agent, .. } = of else {
+            return mux
+                .rename(target, name)
+                .map_err(|e| format!("rename {}: {e}", target.name));
+        };
+        match self.source.state_of(agent) {
+            Ok(None) => Err(format!("nothing renamed · {} is gone", target.name)),
+            Ok(Some(state)) => match crate::nav::rename_refused(&target.name, Some(state)) {
+                Some(why) => Err(format!("nothing renamed · {why}")),
+                None => mux
+                    .send(target, &format!("/rename {name}"))
+                    .map_err(|e| format!("rename {}: {e}", target.name)),
+            },
+            Err(e) => Err(format!("nothing renamed · {e}")),
         }
     }
 
@@ -3464,6 +3494,85 @@ mod tests {
         assert_eq!(
             mux.calls,
             ["switch claude in api", "send claude in api go on"]
+        );
+    }
+
+    /// A rename goes where the name lives: a session or pane through the
+    /// multiplexer, an agent's as `/rename` typed into its pane, and only when a
+    /// fresh read, made right then, finds it idle at its prompt. Busy, asking,
+    /// gone or unread: not one key is typed.
+    #[test]
+    fn a_rename_types_into_an_agent_only_when_a_fresh_read_finds_it_idle() {
+        use crate::nav::{Nav, NavRequest, Renaming};
+        use tde_core::State;
+        struct Now(std::sync::Mutex<Result<Option<State>, String>>);
+        impl crate::nav::NavSource for Now {
+            fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+                Ok(crate::nav::NavData::default())
+            }
+            fn now(&self) -> i64 {
+                0
+            }
+            fn state_of(&self, _: &ItemId) -> Result<Option<State>, String> {
+                self.0.lock().expect("lock").clone()
+            }
+        }
+        let source = std::sync::Arc::new(Now(std::sync::Mutex::new(Ok(Some(State::Working)))));
+        let nav = Nav::new(tde_core::Lenses::default(), "host-project", 0);
+        let mut d = NavDriver::new(
+            nav,
+            std::sync::Arc::clone(&source) as std::sync::Arc<dyn crate::nav::NavSource>,
+            crate::preview::PreviewState::default,
+            true,
+        );
+        let mut mux = RecordingMux::sample();
+        let pane = Target {
+            id: ItemId::new("pane:host-a:%1"),
+            name: "claude in api".into(),
+            path: None,
+        };
+        let agent = Renaming::Agent {
+            agent: ItemId::new("agent:host-a:%1"),
+            program: "claude".into(),
+        };
+        let rename = |of: &Renaming, name: &str| NavRequest::Rename {
+            target: pane.clone(),
+            of: of.clone(),
+            name: name.into(),
+        };
+        for (now, said) in [
+            (Ok(Some(State::Working)), "busy (working): try later"),
+            (Ok(Some(State::Stalled)), "busy (stalled)"),
+            (Ok(Some(State::Blocked)), "is asking something"),
+            (Ok(None), "is gone"),
+            (Err("no status log".to_owned()), "no status log"),
+        ] {
+            *source.0.lock().expect("lock") = now;
+            d.run(&rename(&agent, "routing"), &mut mux);
+            let status = d.nav().status().unwrap_or_default().to_owned();
+            assert!(status.starts_with("nothing renamed"), "{status}");
+            assert!(status.contains(said), "{status}");
+        }
+        assert!(mux.calls.is_empty(), "nothing typed: {:?}", mux.calls);
+        for idle in [State::Idle, State::Done] {
+            *source.0.lock().expect("lock") = Ok(Some(idle));
+            d.run(&rename(&agent, "routing ADR"), &mut mux);
+            assert_eq!(
+                d.nav().status(),
+                Some("sent /rename routing ADR to claude in api")
+            );
+        }
+        // A session or pane is renamed by the multiplexer, with no read of an agent.
+        *source.0.lock().expect("lock") = Err("never read".into());
+        d.run(&rename(&Renaming::Pane, "logs"), &mut mux);
+        assert_eq!(d.nav().status(), Some("renamed claude in api to logs"));
+        assert_eq!(
+            mux.calls,
+            [
+                "send claude in api /rename routing ADR",
+                "send claude in api /rename routing ADR",
+                "rename claude in api logs",
+            ]
         );
     }
 

@@ -279,3 +279,23 @@ Shot nav-float-16-colors
 # session at the top level. 42 is the sidebar, 120 a wide terminal.
 @scene nav-lineage sizes=42,120 cmd=nav args=--lens lineage
 Shot nav-lineage
+
+# Renaming (story tde-nav-rename-items): `R` opens a line at the foot filled with
+# the row's name; on a Claude Code agent idle at its prompt it becomes `/rename`.
+# Nothing is renamed: the shots stop before `⏎`.
+@scene nav-rename sizes=42 cmd=nav
+Type "/"
+Type "docs"
+Enter
+Sleep 300ms
+Type "R"
+Sleep 200ms
+Shot nav-rename-session
+Escape
+Sleep 300ms
+Type "j"
+Sleep 300ms
+Type "R"
+Type "docs sync"
+Sleep 200ms
+Shot nav-rename-agent
