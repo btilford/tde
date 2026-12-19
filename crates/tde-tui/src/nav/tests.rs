@@ -5313,12 +5313,15 @@ fn a_rename_lines_footer_keeps_its_keys_and_a_refusal_stands_out() {
     n.key(Key::Char('R'));
     assert!(n.warned());
     let busy = n.status().expect("why").to_owned();
-    let style = style_at(&mut n, &busy[..busy.find(' ').expect("words")]);
-    assert_ne!(
+    assert!(busy.contains("busy:"), "{busy}");
+    // "busy:" is only in the message: the agent's row says `working`.
+    let style = style_at(&mut n, "busy:");
+    assert_eq!(
         style.fg,
-        style_at_muted(),
-        "a refusal is not drawn dim: {busy}"
+        look().state(tde_core::State::Stalled).fg,
+        "a refusal is drawn in the attention tone: {busy}"
     );
+    assert_ne!(style.fg, style_at_muted(), "not dim: {busy}");
     // The next key clears it, as any status.
     n.key(Key::Char('j'));
     assert!(!n.warned());
@@ -5354,4 +5357,39 @@ fn an_agent_name_that_claude_would_misread_keeps_the_line_open() {
     let why = n.status().unwrap_or_default().to_owned();
     assert_eq!(why, "pi: rename it in pi itself");
     assert!(why.width() <= 34, "{why}");
+}
+
+/// On Rex a pane row renames its block's label: the 34-column prompt is the noun
+/// alone, `block › `.
+#[test]
+fn a_rex_pane_row_renames_its_block_and_says_block() {
+    let infra = id("session:host-a:tmux/infra");
+    let pane = id("pane:host-a:%4");
+    let mut items = Fake::nav().snapshot().expect("snapshot");
+    for i in items.iter_mut().filter(|i| i.id == infra) {
+        if let tde_core::Detail::Session { mux, .. } = &mut i.detail {
+            *mux = "rex".to_owned();
+        }
+    }
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    n.set_data(NavData {
+        graph: Graph::build(items)
+            .expect("valid model")
+            .view(ProfileFilter::only(tde_core::Profile::Personal)),
+        ..NavData::default()
+    });
+    n.folds.insert(infra.clone(), true);
+    n.cursor = Some(LineKey::Pane(infra, pane));
+    n.key(Key::Char('R'));
+    assert_eq!(n.renaming_to(), Some("rex block label"));
+    assert!(
+        input_text(&n, 30).starts_with("block › "),
+        "{}",
+        input_text(&n, 30)
+    );
+    assert!(
+        input_text(&n, 38).starts_with("rename block › "),
+        "{}",
+        input_text(&n, 38)
+    );
 }
