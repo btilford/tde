@@ -12,6 +12,7 @@ pub mod bridge;
 pub mod events;
 pub mod place;
 pub mod poll;
+pub mod prompt;
 pub mod rex;
 pub mod rex_control;
 pub mod rex_poll;

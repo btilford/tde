@@ -151,6 +151,13 @@ in the default 34-column nav it keeps only the noun (`window › `, `claude › 
 and the footer shows the short count (`? 3`) so `⏎ rename` stays in view. A
 refusal is drawn in the attention colour.
 
+Text typed into an agent (an agent's `/rename`, and a reply with `r`) is never
+typed over a draft: right before, tde reads the agent's screen, and if its input
+line holds text you typed and have not sent, nothing is typed (`web has a draft in
+its prompt: send or clear it there first`). A grey or dim hint there is not a
+draft. A screen with no input line tde knows (an agent other than Claude Code, a
+question in its place) is typed into as before.
+
 | Row | What `R` renames |
 | --- | --- |
 | A session | the session: tmux `rename-session`, `rex session rename` |
