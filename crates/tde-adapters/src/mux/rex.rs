@@ -257,13 +257,14 @@ impl<R: Runner> Rex<R> {
     }
 
     /// One session's windows and their blocks, appended to `items`. Each terminal
-    /// block's index in `items` goes to `terminals`, for [`Rex::fill_processes`];
-    /// the block focused in the session's active window, if any, to `focused`.
+    /// block's index in `items` goes to `terminals`, with its id and its host's
+    /// `host_id`, for [`Rex::fill_processes`]; the block focused in the session's
+    /// active window, if any, to `focused`.
     fn windows(
         &self,
         session: &str,
         items: &mut Vec<Item>,
-        terminals: &mut Vec<(usize, String)>,
+        terminals: &mut Vec<(usize, String, Option<String>)>,
         focused: &mut Vec<String>,
     ) -> Result<(), AdapterError>
     where
@@ -307,7 +308,7 @@ impl<R: Runner> Rex<R> {
                 let id = json_str(b, &["block_id"])
                     .ok_or_else(|| self.ids.parse_error("block without a block_id"))?;
                 if json_str(b, &["creator_name"]).as_deref() == Some(TERMINAL) {
-                    terminals.push((items.len(), id.clone()));
+                    terminals.push((items.len(), id.clone(), json_str(b, &["host_id"])));
                 }
                 let name = json_str(b, &["label"]).unwrap_or_else(|| id.clone());
                 items.push(
@@ -337,26 +338,20 @@ impl<R: Runner> Rex<R> {
     fn fill_processes(
         &self,
         items: &mut [Item],
-        terminals: &[(usize, String, String)],
+        terminals: &[(usize, BlockRef)],
         focused: &[String],
     ) where
         R: Sync,
     {
-        let blocks: Vec<BlockRef> = terminals
-            .iter()
-            .map(|(_, s, b)| BlockRef {
-                session: s.clone(),
-                block: b.clone(),
-            })
-            .collect();
+        let blocks: Vec<BlockRef> = terminals.iter().map(|(_, b)| b.clone()).collect();
         let infos = self
             .poll
             .blocks(&|a: &[&str]| self.rex(a), &blocks, focused);
         let server = self.server.as_deref();
         let found: Vec<(usize, Found)> = terminals
             .iter()
-            .map(|(i, _, b)| {
-                let f = infos.get(b).map(|f| Found::from_info(f, server));
+            .map(|(i, b)| {
+                let f = infos.get(&b.block).map(|f| Found::from_info(f, server));
                 (*i, f.unwrap_or_default())
             })
             .collect();
@@ -558,7 +553,14 @@ impl<R: Runner + Sync> Rex<R> {
             match self.windows(id, &mut found, &mut blocks, &mut focused) {
                 Ok(()) => {
                     let base = items.len();
-                    terminals.extend(blocks.into_iter().map(|(i, b)| (base + i, id.clone(), b)));
+                    terminals.extend(blocks.into_iter().map(|(i, block, host)| {
+                        let block = BlockRef {
+                            session: id.clone(),
+                            block,
+                            host,
+                        };
+                        (base + i, block)
+                    }));
                     items.append(&mut found);
                 }
                 Err(e) => self.warnings.push(e),
@@ -1228,13 +1230,13 @@ mod tests {
          "layers": [{"layer_id": "layer:1", "kind": "tiled", "blocks": [
            {"block_id": "block:01a2-0111", "label": "shell",
             "creator_name": "com.superlogical.terminal",
-            "flavor": "com.superlogical.terminal.shell"}
+            "flavor": "com.superlogical.terminal.shell", "host_id": "host-own"}
          ]}]},
         {"window_id": "window:01a2-0012", "label": "run",
          "layers": [
            {"layer_id": "layer:2", "kind": "tiled", "blocks": [
              {"block_id": "block:01a2-0121", "label": "shell",
-              "creator_name": "com.superlogical.terminal"}]},
+              "creator_name": "com.superlogical.terminal", "host_id": "host-other"}]},
            {"layer_id": "layer:3", "kind": "floating", "blocks": [
              {"block_id": "block:01a2-0122", "label": "docs",
               "creator_name": "com.example.browser"}]}
@@ -1384,8 +1386,10 @@ mod tests {
     fn a_remote_blocks_start_is_read_on_its_host() {
         let batch = format!(
             r#"{{"block:01a2-0111": {{"process": {NVIM}}},
-                "block:01a2-0121": {{"process": {{"foreground": {{"pid": 12, "name": "sleep"}}}}}},
-                "etime": "   11       01:05\r\n"}}"#
+                "block:01a2-0121": {{"process": {{"foreground": {{"pid": 11, "name": "sleep"}}}}}},
+                "block:01a2-0211": {{"process": {{"foreground": {{"pid": 12, "name": "sleep"}}}}}},
+                "host": "host-own",
+                "etime": "   11       01:05\r\n   12       00:09\n"}}"#
         );
         let r = listing("-S host-b ").with(&remote_batch(), CommandOutput::ok(&batch));
         let before = super::super::started::unix_now();
@@ -1399,15 +1403,48 @@ mod tests {
             (before - 65 - 2..=after - 65 + 2).contains(&nvim),
             "{nvim} vs {before}"
         );
-        assert_eq!(
-            start_of(&items, "/block:01a2-0121"),
-            None,
-            "not listed: none"
-        );
+        // Pid 11 on another of the server's hosts is another process.
+        assert_eq!(start_of(&items, "/block:01a2-0121"), None, "another host");
+        // The listing does not say where pid 12 runs.
+        assert_eq!(start_of(&items, "/block:01a2-0211"), None, "host unknown");
     }
 
-    /// The host could not be asked (no `etime` in the answer, or the batch failed
-    /// and each block was read alone): no start, as before.
+    /// The batch with `-s` fails (the session ended, or the `ps` overran): it is
+    /// read once more without it, and the blocks are still listed, with no start.
+    #[test]
+    fn a_failed_start_read_still_lists_the_blocks() {
+        let batch = format!(r#"{{"block:01a2-0111": {{"process": {NVIM}}}}}"#);
+        let plain = format!(
+            "rex -S host-b do -e {} blocks={S1} block:01a2-0111,{S1} block:01a2-0121,{S2} block:01a2-0211",
+            super::super::rex_poll::BATCH
+        );
+        let r = listing("-S host-b ")
+            .with(
+                &remote_batch(),
+                CommandOutput::failed(1, "Error: timed out\n"),
+            )
+            .with(&plain, CommandOutput::ok(&batch));
+        let items = rex(r, Env::default())
+            .on_server("host-b")
+            .snapshot()
+            .expect("snapshot");
+        let nvim = items
+            .iter()
+            .find(|i| i.id.as_str().ends_with("/block:01a2-0111"))
+            .expect("listed");
+        match &nvim.detail {
+            Detail::Pane {
+                command,
+                foreground_started,
+                ..
+            } => {
+                assert_eq!(command.as_deref(), Some("nvim"), "read by the plain batch");
+                assert_eq!(*foreground_started, None);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn a_remote_block_whose_host_cannot_say_has_no_start() {
         let batch = format!(r#"{{"block:01a2-0111": {{"process": {NVIM}}}}}"#);

@@ -99,17 +99,46 @@ pub(crate) fn started_reusing<'a>(
     pids: &[&'a str],
     stats: &HashMap<&str, String>,
 ) -> HashMap<&'a str, i64> {
-    static BOOT: OnceLock<Boot> = OnceLock::new();
     started_with(
         runner,
         pids,
         stats,
         Clocks {
             seen: seen(),
-            boot: BOOT.get_or_init(Boot::default),
+            boot: boot(),
             now: unix_now,
         },
     )
+}
+
+fn boot() -> &'static Boot {
+    static BOOT: OnceLock<Boot> = OnceLock::new();
+    BOOT.get_or_init(Boot::default)
+}
+
+/// Now, seconds since the Unix epoch, on the clock [`started`] counts `/proc`
+/// starts on: the earliest `btime` read ([`Boot`]) plus the time since boot
+/// (`/proc/uptime`, which counts suspend too). A clock step does not move it, so a
+/// start counted back from it (another Rex server's `ps` age) stays where it was
+/// read before the step. Where there is no `/proc` (macOS), the wall clock.
+pub(crate) fn clock_now(runner: &impl Runner) -> i64 {
+    clock_now_with(runner, boot())
+}
+
+fn clock_now_with(runner: &impl Runner, boot: &Boot) -> i64 {
+    let btime = runner.read("/proc/stat").ok().and_then(|s| btime(&s));
+    let up = runner.read("/proc/uptime").ok().and_then(|s| uptime(&s));
+    match (btime, up) {
+        (Some(b), Some(up)) => boot.earliest(b) + up,
+        _ => unix_now(),
+    }
+}
+
+/// The whole seconds since boot in `/proc/uptime` (`<seconds>.<fraction> <idle>`).
+fn uptime(s: &str) -> Option<i64> {
+    let secs = s.split_whitespace().next()?;
+    let whole = secs.split_once('.').map_or(secs, |(w, _)| w);
+    digits(whole)
 }
 
 /// What [`started_with`] keeps between reads, and its clock: process-wide, or a
@@ -197,11 +226,18 @@ pub(crate) fn ps_column<'a>(
 
 /// `ps -o pid=,etime=`'s output as each pid's age in seconds. Lines that do not
 /// read as a pid and an age are left out (a terminal's output can hold others).
-pub(crate) fn parse_etimes(out: &str) -> HashMap<u64, i64> {
-    out.lines()
+/// Output `cut` short (truncated, or the command timed out) loses its last line,
+/// which may end mid-age (`1-06:2` would read as two seconds).
+pub(crate) fn parse_etimes(out: &str, cut: bool) -> HashMap<u64, i64> {
+    let mut lines: Vec<&str> = out.lines().collect();
+    if cut {
+        lines.pop();
+    }
+    lines
+        .into_iter()
         .filter_map(|line| {
             let mut f = line.split_whitespace();
-            let pid = f.next()?.parse().ok()?;
+            let pid = u64::try_from(digits(f.next()?)?).ok()?;
             let age = elapsed(f.next()?)?;
             f.next().is_none().then_some((pid, age))
         })
@@ -237,19 +273,32 @@ fn stat_starttime(stat: &str) -> Option<i64> {
     stat_field(stat, 22)?.parse().ok()
 }
 
-/// `ps`'s `etime`, `[[dd-]hh:]mm:ss`, in seconds.
+/// `ps`'s `etime`, `[[dd-]hh:]mm:ss`, in seconds. It can come from another host's
+/// terminal, so only ASCII digits are taken (no sign), and a value that does not
+/// fit is none.
 fn elapsed(etime: &str) -> Option<i64> {
     let (days, clock) = match etime.split_once('-') {
-        Some((d, rest)) => (d.parse::<i64>().ok()?, rest),
+        Some((d, rest)) => (digits(d)?, rest),
         None => (0, etime),
     };
-    let mut secs = 0;
+    let mut secs: i64 = 0;
     let mut parts = 0;
     for p in clock.split(':') {
-        secs = secs * 60 + p.parse::<i64>().ok()?;
+        secs = secs.checked_mul(60)?.checked_add(digits(p)?)?;
         parts += 1;
     }
-    (2..=3).contains(&parts).then_some(days * 86_400 + secs)
+    if !(2..=3).contains(&parts) {
+        return None;
+    }
+    days.checked_mul(86_400)?.checked_add(secs)
+}
+
+/// A run of ASCII digits that fits a `u32`, as a number.
+fn digits(s: &str) -> Option<i64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u32>().ok().map(i64::from)
 }
 
 #[cfg(test)]
@@ -415,10 +464,46 @@ mod tests {
 
     #[test]
     fn etimes_parse_from_a_terminals_output() {
-        let got = parse_etimes(" 7       01:05\r\n    8 1-02:03:04\nmotd text here\n9 garbage\n");
+        let out = " 7       01:05\r\n    8 1-02:03:04\nmotd text here\n9 garbage\n-3 00:01\n";
+        let got = parse_etimes(out, false);
         assert_eq!(got.get(&7), Some(&65));
         assert_eq!(got.get(&8), Some(&(86_400 + 2 * 3600 + 3 * 60 + 4)));
         assert_eq!(got.len(), 2);
+    }
+
+    /// Output cut short loses its last line: `1-06:2` is the start of an age, not
+    /// two seconds.
+    #[test]
+    fn a_cut_output_loses_its_last_line() {
+        let out = "    7       01:05\n    8  1-06:2";
+        assert_eq!(
+            parse_etimes(out, false).get(&8),
+            Some(&(86_400 + 6 * 60 + 2))
+        );
+        let got = parse_etimes(out, true);
+        assert_eq!(got.get(&7), Some(&65));
+        assert!(!got.contains_key(&8));
+    }
+
+    /// The clock [`clock_now`] gives does not move with a step: `btime` jumps, the
+    /// time since boot does not.
+    #[test]
+    fn the_start_clock_does_not_move_with_a_step() {
+        let boot = Boot::default();
+        let at = |btime: i64, up: &str| {
+            let r = FixtureRunner::new()
+                .with_file("/proc/stat", &format!("btime {btime}\n"))
+                .with_file("/proc/uptime", up);
+            clock_now_with(&r, &boot)
+        };
+        assert_eq!(at(1_700_000_000, "100.57 300.00\n"), 1_700_000_100);
+        // An hour's step forward, five seconds later.
+        assert_eq!(at(1_700_003_600, "105.01 301.00\n"), 1_700_000_105);
+        let none = clock_now_with(&FixtureRunner::new(), &boot);
+        assert!(
+            (unix_now() - 1..=unix_now()).contains(&none),
+            "no /proc: the wall clock"
+        );
     }
 
     #[test]
@@ -434,5 +519,18 @@ mod tests {
         assert_eq!(elapsed("2-00:00:00"), Some(172_800));
         assert_eq!(elapsed("7"), None);
         assert_eq!(elapsed("a:b"), None);
+        assert_eq!(elapsed("1--5:00"), None, "no sign");
+        assert_eq!(elapsed("-5:00"), None);
+        assert_eq!(elapsed("+1:00"), None);
+        assert_eq!(elapsed("99999999999-00:00"), None, "past u32");
+        let max = u32::MAX;
+        assert_eq!(
+            elapsed(&format!("{max}-00:00")),
+            Some(i64::from(max) * 86_400)
+        );
+        assert!(
+            elapsed(&format!("{max}:{max}:{max}")).is_some(),
+            "no overflow"
+        );
     }
 }

@@ -155,6 +155,15 @@ impl ExecBlocks {
         }
         open.contains(id)
     }
+
+    /// Forget every exec block: a new connection sees none of the old one's close
+    /// events, so a block still in the set would mute a block id forever.
+    fn clear(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
 }
 
 /// What a running source tells: [`Note`]s to the daemon, every line to the tap, and
@@ -186,6 +195,11 @@ impl Handler {
             poll,
             exec: ExecBlocks::default(),
         }
+    }
+
+    /// A connection starts: what an earlier one knew of exec blocks is dropped.
+    fn connected(&self) {
+        self.exec.clear();
     }
 
     /// Pass on one event: to the tap, and as a change when it is one.
@@ -380,6 +394,7 @@ pub fn unix_url_path(s: &str) -> Option<String> {
 
 /// `rex events --json --all`, read line by line.
 fn stream(server: Option<&str>, handler: Handler) -> Result<Events, String> {
+    handler.connected();
     let mut child = rex(server)
         .args(["events", "--json", "--all"])
         .stdin(Stdio::null())
@@ -460,6 +475,7 @@ mod control {
     /// Connect to the control API on the Unix socket `path`, attach to every
     /// session and follow its events on a thread of their own.
     pub(super) fn connect(path: &str, handler: Handler) -> Result<Events, Failed> {
+        handler.connected();
         let refused = |e: io::Error| Failed::Refused(format!("rex: {path}: {e}"));
         let stream = UnixStream::connect(path).map_err(refused)?;
         stream.set_read_timeout(Some(SETUP)).map_err(refused)?;
@@ -808,6 +824,24 @@ mod tests {
         assert!(!exec.ignores(&created("block:z", "shell")));
         assert!(!exec.ignores(&closed("block:z")));
         assert!(!exec.ignores(&json!({"type": "session_created"})));
+    }
+
+    /// A connection that starts again (the control API fell back to `rex events`)
+    /// forgets the exec blocks of the one before: their close may never come.
+    #[test]
+    fn a_new_connection_forgets_the_exec_blocks() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handler = Handler::new(None, None, tx, None);
+        let created = session_event(json!({"type": "block_created", "payload": {
+            "block_id": "block:x", "flavor": SHELL_FLAVOR, "label": EXEC_LABEL}}));
+        let changed = session_event(json!({"type": "block_event", "payload": {
+            "block_id": "block:x", "name": "process_changed"}}));
+        handler.handle(&created, "");
+        handler.handle(&changed, "");
+        assert!(rx.try_recv().is_err(), "an exec block's events are ignored");
+        handler.connected();
+        handler.handle(&changed, "");
+        assert!(rx.try_recv().is_ok(), "forgotten on a new connection");
     }
 
     #[test]

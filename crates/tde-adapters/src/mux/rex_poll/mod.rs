@@ -47,10 +47,14 @@ pub const PARALLEL: usize = 2;
 /// talks to a session only once attached to it.
 ///
 /// With `starts` (another server's blocks, whose processes tde cannot read) it also
-/// runs one `ps -o pid=,etime=` on the server's host, for every foreground pid it
-/// read, through `rex.exec.session` (run in the session `-s` names), and returns
-/// what `ps` printed as `etime`. That call is bounded by a timeout; any failure
-/// leaves `etime` out, and the blocks have no start, as before.
+/// runs one `ps -o pid=,etime=` on the server's own host, for every foreground pid
+/// it read, through `rex.exec.session` (run in the session `-s` names), and returns
+/// what `ps` printed as `etime`, the server's `host_id` as `host`, and whether the
+/// output was cut short (`etime_cut`: truncated, or timed out). The `ps` gets one
+/// second, well inside a daemon read's budget; any failure leaves `etime` out, and
+/// the blocks have no start, as before. A block on another of the server's hosts
+/// (`rex new --host`) has pids of that host, so only blocks whose `host_id` is the
+/// server's take a start from it.
 pub const BATCH: &str = r#"local t = "com.superlogical.terminal"
 local out, attached = {}, {}
 for pair in string.gmatch(rex.args.blocks or "", "[^,]+") do
@@ -71,7 +75,10 @@ for pair in string.gmatch(rex.args.blocks or "", "[^,]+") do
     out[b] = r
   end
 end
-if rex.args.starts then
+local okh, st = pcall(rex.call, "server.status")
+local host = okh and type(st) == "table" and st.host_id
+if rex.args.starts and type(host) == "string" then
+  out.host = host
   local pids = {}
   for _, r in pairs(out) do
     local v = r.process
@@ -85,9 +92,10 @@ if rex.args.starts then
   if #pids > 0 then
     local ok, r = pcall(rex.exec.session,
       { "ps", "-o", "pid=,etime=", "-p", table.concat(pids, ",") },
-      { timeout = 3, max_bytes = 65536 })
+      { timeout = 1, max_bytes = 65536 })
     if ok and type(r) == "table" and type(r.output) == "string" then
       out.etime = r.output
+      out.etime_cut = r.truncated == true or r.timed_out == true
     end
   end
 end
@@ -111,13 +119,17 @@ pub struct BlockInfo {
     pub started: Option<i64>,
 }
 
-/// One terminal block: its session and its id.
+/// One terminal block: its session, its id and the host it runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockRef {
     /// The session it is in.
     pub session: String,
     /// The block.
     pub block: String,
+    /// The `host_id` of the host its program runs on, as the window listing says:
+    /// the server's own, or another of its hosts (`rex new --host`). `None` when the
+    /// listing does not say, and then it takes no start from [`BATCH`]'s `ps`.
+    pub host: Option<String>,
 }
 
 impl BlockRef {
@@ -352,18 +364,29 @@ fn run_batch(
         .first()
         .map(|b| b.session.as_str())
         .filter(|_| starts);
-    let out = match session {
-        Some(s) => rex(&["do", "-s", s, "-e", BATCH, &arg, "starts=1"]),
-        None => rex(&["do", "-e", BATCH, &arg]),
-    }
-    .ok()?;
-    let now = super::started::unix_now();
-    let v: Value = serde_json::from_str(&out).ok()?;
-    let v = v.as_object()?;
+    let parse = |out: String| -> Option<serde_json::Map<String, Value>> {
+        match serde_json::from_str(&out).ok()? {
+            Value::Object(m) => Some(m),
+            _ => None,
+        }
+    };
+    let plain = || rex(&["do", "-e", BATCH, &arg]).ok().and_then(parse);
+    // The session named for the `ps` may have ended since it was listed, or the
+    // script failed: once more without it, and without starts.
+    let v = match session {
+        Some(s) => rex(&["do", "-s", s, "-e", BATCH, &arg, "starts=1"])
+            .ok()
+            .and_then(parse)
+            .or_else(plain),
+        None => plain(),
+    }?;
+    let now = super::started::clock_now(&crate::SystemRunner);
+    let host = v.get("host").and_then(Value::as_str);
+    let cut = v.get("etime_cut").and_then(Value::as_bool) == Some(true);
     let ages = v
         .get("etime")
         .and_then(Value::as_str)
-        .map(super::started::parse_etimes)
+        .map(|out| super::started::parse_etimes(out, cut))
         .unwrap_or_default();
     let object = |x: Option<&Value>| x.filter(|x| x.is_object()).cloned();
     let read: HashMap<String, BlockInfo> = blocks
@@ -373,6 +396,7 @@ fn run_batch(
             let process = object(entry.and_then(|e| e.get("process")));
             let started = process
                 .as_ref()
+                .filter(|_| host.is_some() && b.host.as_deref() == host)
                 .and_then(foreground_pid)
                 .and_then(|pid| ages.get(&pid))
                 .map(|age| now - age);
