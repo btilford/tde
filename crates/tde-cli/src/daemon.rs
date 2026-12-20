@@ -74,7 +74,7 @@ mod unix {
     use tde_adapters::tickets::{Held, TicketWork};
     use tde_adapters::{AdapterError, BoundedRunner};
     use tde_core::{Config, HostId, MuxKind, Profile, ProfileFilter, TicketId};
-    use tde_daemon::validate::{check_mux_server, is_pane_id};
+    use tde_daemon::validate::{MAX_SERVER_BYTES, check_mux_server, is_pane_id, strip};
     use tde_daemon::{Client, DaemonError, Hub, Provider, Pushed, Pushes, Server};
     use tde_proto::ipc::{
         AgentPhase, AgentStatusRecord, ContextReply, ErrorCode, Failure, Get, MuxSession,
@@ -1114,8 +1114,14 @@ mod unix {
                     ));
                 };
                 if let Some(s) = server {
-                    check_mux_server(kind, s)
-                        .inspect_err(|f| self.note_unserved(kind, server, &f.message))?;
+                    check_mux_server(kind, s).inspect_err(|f| {
+                        // Refused for what it holds: noted as `tde daemon status` can
+                        // print it, with no control character and no longer than the
+                        // longest server the daemon reads.
+                        let shown: String =
+                            strip(s, false).chars().take(MAX_SERVER_BYTES).collect();
+                        self.note_unserved(kind, Some(&shown), &f.message);
+                    })?;
                 } else if let Some(own) = &self.own[panes::kind_index(kind)] {
                     let why = format!(
                         "this daemon reads the {kind} server its environment names ({own}), \
@@ -2681,8 +2687,11 @@ mod unix {
         fn the_default_server_is_served_when_it_is_the_own() {
             let log = Arc::new(Mutex::new(Vec::new()));
             let empty = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let muxes = Muxes::with(Hub::new(), &Env::default(), rex_read(&log, &empty), |_| {});
-            assert_eq!(muxes.own[panes::kind_index(MuxKind::Rex)], None);
+            let mut muxes =
+                Muxes::with(Hub::new(), &Env::default(), rex_read(&log, &empty), |_| {});
+            // As outside Rex: the test process's own `$REX_SERVER` (run from a Rex
+            // pane) must not decide it.
+            muxes.own[panes::kind_index(MuxKind::Rex)] = None;
             let reply = muxes.serve(&[MuxKind::Rex], None, true).expect("served");
             assert_eq!(reply.sessions.len(), 1);
             assert_eq!(*lock(&log), [None]);
@@ -2739,6 +2748,17 @@ mod unix {
             assert_eq!(unserved.len(), 1, "{unserved:?}");
             assert_eq!(unserved[0].server.as_deref(), Some("my host"));
             assert!(lock(&log).is_empty());
+            // What `tde daemon status` prints of it holds no control character.
+            muxes
+                .serve(&[MuxKind::Rex], Some("/x\u{1b}]0;owned\u{7}"), false)
+                .expect_err("refused");
+            let unserved = muxes.held().unserved;
+            assert!(
+                unserved
+                    .iter()
+                    .any(|u| u.server.as_deref() == Some("/x]0;owned")),
+                "{unserved:?}"
+            );
         }
 
         /// `tde daemon status` lists what the daemon could not serve, and why.
