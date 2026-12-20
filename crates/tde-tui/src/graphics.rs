@@ -13,8 +13,10 @@
 //! them. A program tde has no label for keeps its whole name.
 //!
 //! Whether logos are drawn is decided once at startup ([`decide`]): `icons.agents`,
-//! then tmux's `allow-passthrough`, then a kitty graphics query (`a=q`) the terminal must
-//! answer. The terminal I/O of the query lives in [`mod@crate::run`]; everything here is
+//! then, inside tmux, `allow-passthrough` and the client terminal's name; outside
+//! tmux, a kitty graphics query (`a=q`) the terminal must answer. tmux is never
+//! queried: it hands the outer terminal's reply to its active pane, which need not be
+//! tde's, so the reply would land as typed text in another program (an agent's prompt). The terminal I/O of the query lives in [`mod@crate::run`]; everything here is
 //! pure, so tests check the bytes exactly.
 
 use std::time::{Duration, Instant};
@@ -290,11 +292,17 @@ pub fn decide_early(mode: AgentIconMode, env: &Env) -> Option<Decision> {
                 ));
             }
         }
-        // tmux answers the device attributes request that ends the probe itself, so
-        // inside tmux a terminal without kitty graphics would cost the whole timeout
-        // on every start. Ask only terminals known to draw them.
+        // No query inside tmux: the outer terminal's reply comes back as client input,
+        // and tmux delivers that to the active pane, which need not be this one. A
+        // nav started beside an agent, or a focus change during the wait, would type
+        // `Gi=31;OK` and `?62;22;52c` into the agent's prompt. The client terminal's
+        // name decides instead.
         match env.client_term.as_deref().filter(|t| !t.is_empty()) {
-            Some(t) if kitty_terminal(t) => {}
+            Some(t) if kitty_terminal(t) => {
+                return Some(Decision::image(format!(
+                    "tmux's client terminal {t} draws kitty graphics (not queried)"
+                )));
+            }
             Some(t) => {
                 return Some(Decision::text(format!(
                     "tmux's client terminal {t} is not one known to draw kitty graphics ({})",
@@ -394,15 +402,12 @@ pub fn decide(mode: AgentIconMode, env: &Env, probe: impl FnOnce() -> Reply) -> 
     if let Some(d) = decide_early(mode, env) {
         return d;
     }
-    let via = if env.tmux { " through tmux" } else { "" };
     match probe() {
-        Reply::Ok => Decision::image(format!(
-            "the terminal answered the kitty graphics query{via}"
-        )),
+        Reply::Ok => Decision::image("the terminal answered the kitty graphics query"),
         Reply::Error(e) => Decision::text(format!(
             "the terminal refused the kitty graphics query: {e}"
         )),
-        Reply::None => Decision::text(format!("no reply to the kitty graphics query{via}")),
+        Reply::None => Decision::text("no reply to the kitty graphics query"),
     }
 }
 

@@ -82,7 +82,7 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "Draw logos when the terminal answers a kitty graphics query, else text.",
+          "description": "Draw logos when the terminal answers a kitty graphics query (inside tmux, when\npassthrough is on and the client terminal is one known to draw them), else text.",
           "type": "string"
         },
         {
