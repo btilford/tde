@@ -229,22 +229,53 @@ pub fn spice(runner: &dyn Runner, path: &Path) -> Option<Spice> {
             ],
         )
         .ok()?;
-    let out = runner
+    spice_log(runner, path).ok()?
+}
+
+/// What [`spice`]'s answer for the checkout at `path` depends on: the commit of
+/// `refs/spice/data` (where git-spice keeps its stacks and change ids) and the ref
+/// `HEAD` names. While it is the same, so is git-spice's answer, and a caller may
+/// keep it instead of running git-spice again. One `git` run; `None` when the repo
+/// has no git-spice state, or git fails.
+pub fn spice_state(runner: &dyn Runner, path: &Path) -> Option<String> {
+    let dir = utf8(path).ok()?;
+    runner
         .stdout(
-            "git-spice",
+            "git",
             &[
                 "-C",
                 dir,
-                "--no-prompt",
-                "log",
-                "short",
-                "--json",
-                "--no-cr-status",
-                "--no-cr-comments",
+                "--no-optional-locks",
+                "rev-parse",
+                "refs/spice/data",
+                "--symbolic-full-name",
+                "HEAD",
+                "--",
             ],
         )
-        .ok()?;
-    parse_spice_log(&out)
+        .ok()
+}
+
+/// `git-spice log short` for the checkout at `path`, parsed ([`parse_spice_log`]).
+/// `Err` when git-spice could not run or failed, so a caller can tell that from an
+/// answer. Runs git-spice unconditionally: call it only where [`spice_state`] found
+/// git-spice's state, since `git-spice log` initializes a repo that has none.
+pub fn spice_log(runner: &dyn Runner, path: &Path) -> Result<Option<Spice>, AdapterError> {
+    let dir = utf8(path)?;
+    let out = runner.stdout(
+        "git-spice",
+        &[
+            "-C",
+            dir,
+            "--no-prompt",
+            "log",
+            "short",
+            "--json",
+            "--no-cr-status",
+            "--no-cr-comments",
+        ],
+    )?;
+    Ok(parse_spice_log(&out))
 }
 
 #[derive(Deserialize)]
