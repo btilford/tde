@@ -10,7 +10,7 @@
 //! a step forward makes every process read as started that much later, after an
 //! agent's last event stamped with the clock before the step, and a live agent
 //! would lose its row. So starts are counted from the earliest `btime` this process
-//! has read ([`Boot`]): never later than the process's start on any clock in force
+//! has read of that boot ([`Boot`], keyed by `boot_id`): never later than the process's start on any clock in force
 //! since, so a step can only keep a stale status a while longer, never drop a live
 //! one.
 //!
@@ -56,19 +56,31 @@ impl Seen {
     }
 }
 
-/// The earliest boot time (`btime`) this process has read: what `/proc` starts are
-/// counted from, so a clock step never moves them later. Process-wide, like
-/// [`Seen`].
+/// The earliest boot time (`btime`) this process has read of each boot, keyed by
+/// that boot's `/proc/sys/kernel/random/boot_id`: what `/proc` starts are counted
+/// from, so a clock step never moves them later. Process-wide, like [`Seen`]; keyed
+/// so that another machine's `/proc` (a runner over ssh) or a reboot never mixes
+/// with this one's.
 #[derive(Debug, Default)]
-struct Boot(Mutex<Option<i64>>);
+struct Boot(Mutex<HashMap<String, i64>>);
 
 impl Boot {
-    /// `btime`, as read now, or an earlier one read before it.
-    fn earliest(&self, btime: i64) -> i64 {
+    /// `btime` as `runner` reads it now, or an earlier one read before of the same
+    /// boot. A boot with no `boot_id` to read is not remembered: `btime` as read.
+    fn earliest(&self, runner: &impl Runner) -> Option<i64> {
+        let btime = runner.read("/proc/stat").ok().and_then(|s| btime(&s))?;
+        let Some(id) = runner
+            .read("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        else {
+            return Some(btime);
+        };
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let earliest = kept.map_or(btime, |k| k.min(btime));
-        *kept = Some(earliest);
-        earliest
+        let earliest = kept.get(&id).map_or(btime, |k| (*k).min(btime));
+        kept.insert(id, earliest);
+        Some(earliest)
     }
 }
 
@@ -126,10 +138,9 @@ pub(crate) fn clock_now(runner: &impl Runner) -> i64 {
 }
 
 fn clock_now_with(runner: &impl Runner, boot: &Boot) -> i64 {
-    let btime = runner.read("/proc/stat").ok().and_then(|s| btime(&s));
     let up = runner.read("/proc/uptime").ok().and_then(|s| uptime(&s));
-    match (btime, up) {
-        (Some(b), Some(up)) => boot.earliest(b) + up,
+    match (up.and_then(|_| boot.earliest(runner)), up) {
+        (Some(b), Some(up)) => b + up,
         _ => unix_now(),
     }
 }
@@ -160,11 +171,7 @@ fn started_with<'a>(
     if pids.is_empty() {
         return out;
     }
-    let boot = runner
-        .read("/proc/stat")
-        .ok()
-        .and_then(|s| btime(&s))
-        .map(|b| boot.earliest(b));
+    let boot = boot.earliest(runner);
     let mut ask = Vec::new();
     for &pid in pids {
         let at = boot.and_then(|boot| {
@@ -409,6 +416,7 @@ mod tests {
     fn proc(btime: i64) -> FixtureRunner {
         FixtureRunner::new()
             .with_file("/proc/stat", &format!("btime {btime}\n"))
+            .with_file("/proc/sys/kernel/random/boot_id", "boot-1\n")
             .with_file(
                 "/proc/42/stat",
                 "42 (claude) S 1 42 42 34817 42 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 0",
@@ -462,6 +470,37 @@ mod tests {
         assert_eq!(after["42"], 1_699_996_410);
     }
 
+    /// Another boot (another machine's `/proc` read over ssh, or a reboot) keeps a
+    /// `btime` of its own; one with no `boot_id` is read as it is.
+    #[test]
+    fn each_boot_keeps_its_own_btime() {
+        let (seen, boot) = (Seen::default(), Boot::default());
+        let none = HashMap::new();
+        started_with(
+            &proc(1_700_000_000),
+            &["42"],
+            &none,
+            clocks(&seen, &boot, 0),
+        );
+        let other = FixtureRunner::new()
+            .with_file("/proc/stat", "btime 1800000000\n")
+            .with_file("/proc/sys/kernel/random/boot_id", "boot-2\n")
+            .with_file(
+                "/proc/42/stat",
+                "42 (claude) S 1 42 42 34817 42 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 0",
+            );
+        let got = started_with(&other, &["42"], &none, clocks(&seen, &boot, 0));
+        assert_eq!(got["42"], 1_800_000_010);
+        let unkeyed = FixtureRunner::new()
+            .with_file("/proc/stat", "btime 1800000000\n")
+            .with_file(
+                "/proc/42/stat",
+                "42 (claude) S 1 42 42 34817 42 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 0",
+            );
+        let got = started_with(&unkeyed, &["42"], &none, clocks(&seen, &boot, 0));
+        assert_eq!(got["42"], 1_800_000_010);
+    }
+
     #[test]
     fn etimes_parse_from_a_terminals_output() {
         let out = " 7       01:05\r\n    8 1-02:03:04\nmotd text here\n9 garbage\n-3 00:01\n";
@@ -493,6 +532,7 @@ mod tests {
         let at = |btime: i64, up: &str| {
             let r = FixtureRunner::new()
                 .with_file("/proc/stat", &format!("btime {btime}\n"))
+                .with_file("/proc/sys/kernel/random/boot_id", "boot-1\n")
                 .with_file("/proc/uptime", up);
             clock_now_with(&r, &boot)
         };
