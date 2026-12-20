@@ -64,8 +64,8 @@ fn req(id: u64, op: Op) -> Request {
 
 #[test]
 fn version_and_limits() {
-    assert_eq!(IPC_VERSION, 5);
-    assert_eq!(SUPPORTED, VersionRange::new(1, 5));
+    assert_eq!(IPC_VERSION, 6);
+    assert_eq!(SUPPORTED, VersionRange::new(1, 6));
     assert_eq!(MAX_LINE_BYTES, 262_144);
     assert_eq!(MAX_SAFE_INTEGER, 9_007_199_254_740_991);
     assert!(check_version(1).is_ok());
@@ -73,10 +73,11 @@ fn version_and_limits() {
     assert!(check_version(3).is_ok());
     assert!(check_version(4).is_ok());
     assert!(check_version(5).is_ok());
-    let err = check_version(6).expect_err("mismatch");
+    assert!(check_version(6).is_ok());
+    let err = check_version(7).expect_err("mismatch");
     assert_eq!(
         err.to_string(),
-        "unsupported IPC version 6: this build speaks 1..=5"
+        "unsupported IPC version 7: this build speaks 1..=6"
     );
 }
 
@@ -99,16 +100,17 @@ fn version_ranges_negotiate_to_the_newest_in_common() {
         Ok(1),
         "an older client is met at its version"
     );
-    assert_eq!(negotiate(r(1, 9)), Ok(5), "a newer client steps down");
+    assert_eq!(negotiate(r(1, 9)), Ok(6), "a newer client steps down");
     assert_eq!(negotiate(r(0, 1)), Ok(1));
     assert_eq!(negotiate(r(1, 2)), Ok(2), "a version 2 client is met at 2");
     assert_eq!(negotiate(r(1, 3)), Ok(3), "a version 3 client is met at 3");
     assert_eq!(negotiate(r(1, 4)), Ok(4), "a version 4 client is met at 4");
-    let err = negotiate(r(6, 7)).expect_err("too new");
-    assert_eq!(err.theirs, r(6, 7));
+    assert_eq!(negotiate(r(1, 5)), Ok(5), "a version 5 client is met at 5");
+    let err = negotiate(r(7, 8)).expect_err("too new");
+    assert_eq!(err.theirs, r(7, 8));
     assert_eq!(
         err.to_string(),
-        "unsupported IPC version 6..=7: this build speaks 1..=5"
+        "unsupported IPC version 7..=8: this build speaks 1..=6"
     );
     let f = Failure::from(err);
     assert_eq!(f.code, ErrorCode::VersionMismatch);
@@ -117,7 +119,7 @@ fn version_ranges_negotiate_to_the_newest_in_common() {
 #[test]
 fn hello() {
     pin(
-        r#"{"v":1,"id":1,"op":"hello","client":"ci-watch","ipc":{"min":1,"max":5}}"#,
+        r#"{"v":1,"id":1,"op":"hello","client":"ci-watch","ipc":{"min":1,"max":6}}"#,
         &req(1, Op::hello("ci-watch")),
     );
     pin(
@@ -344,6 +346,59 @@ fn get_panes_of_the_default_server() {
                 }),
             )
         },
+    );
+}
+
+#[test]
+fn get_work_items() {
+    // Version 6: every source's list.
+    pin(
+        r#"{"v":6,"id":8,"op":"get","what":"work_items"}"#,
+        &Request {
+            v: 6,
+            ..req(
+                8,
+                Op::Get {
+                    what: Get::WorkItems,
+                },
+            )
+        },
+    );
+    for v in 1..6 {
+        let err = serde_json::from_str::<Request>(&format!(
+            r#"{{"v":{v},"id":8,"op":"get","what":"work_items"}}"#
+        ))
+        .expect_err("work_items before version 6");
+        assert!(
+            err.to_string().contains(&format!(
+                "unknown value `work_items` in `what` in version {v} (it is in version 6)"
+            )),
+            "{err}"
+        );
+    }
+    let ticket: tde_core::ticket::ListedTicket = serde_json::from_value(json!({
+        "ticket": {"id": "DEMO-7", "title": "Paint", "type": "story"},
+        "size": "M",
+        "plans": [{"name": "Plans/paint.md", "kind": "plan", "tasks": ["primer"]}],
+        "anchors": {"branches": ["feat/paint"]}
+    }))
+    .expect("listed ticket");
+    let mut reply = Response::reply(
+        Some(8),
+        Reply::WorkItems {
+            items: vec![ListedItem {
+                source: "notes".into(),
+                item: ticket,
+            }],
+            stale: Some("other: exited with 3".into()),
+            warnings: vec!["notes: entry 2 is skipped: expected a JSON object".into()],
+            pending: true,
+        },
+    );
+    reply.v = 6;
+    pin(
+        r#"{"v":6,"id":8,"ok":true,"result":{"type":"work_items","items":[{"source":"notes","item":{"ticket":{"id":"DEMO-7","title":"Paint","type":"story"},"size":"M","plans":[{"name":"Plans/paint.md","kind":"plan","tasks":["primer"]}],"anchors":{"branches":["feat/paint"]}}}],"stale":"other: exited with 3","warnings":["notes: entry 2 is skipped: expected a JSON object"],"pending":true}}"#,
+        &reply,
     );
 }
 

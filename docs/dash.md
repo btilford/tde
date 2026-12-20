@@ -104,8 +104,13 @@ is "in progress" with a stalled agent is a stalled card. Cards sort by that, the
 most recent change first, then by name.
 
 The kind, status, size and plan come from the work item source: the sample's with
-`--fake`. A real machine has no work item source yet, so a card there shows what the
-graph knows (its name and the system that owns it) and no `next:` or progress.
+`--fake`. On a real machine, the work items are those of the ticket sources that have
+a `list` command ([configuration](config.md#the-list-command-work-items-for-the-dashboard)):
+each listed item is a card, with its type, status and `size`, and the first plan task
+not done as `next:`. A work item tracks the worktrees its id is inferred for (the
+sidebar's rules) or that its `anchors` name; one that tracks none yet still has a
+card. With no source that lists, the dashboard is the empty state. When a list
+fails, its last good copy stays and the status line says why.
 
 ## Widths
 

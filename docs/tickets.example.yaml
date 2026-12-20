@@ -6,6 +6,9 @@ tickets:
     - name: notes
       command: ~/bin/md-ticket      # a name on PATH, or a path
       args: [/path/to/notes]        # the id is appended as one more argument
+      # Optional: a command that prints every open work item as a JSON array, for
+      # `tde dash` (docs/config.md#the-list-command-work-items-for-the-dashboard).
+      list: [/path/to/list-tickets, /path/to/notes]
       layout:
         groups:
           # A card: a titled, bordered block in the Ticket tab.

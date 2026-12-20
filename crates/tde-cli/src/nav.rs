@@ -238,6 +238,9 @@ pub(crate) struct LiveSource {
     /// The config file `:run` hands to `tde run` ([`crate::run_action::launch`]).
     /// None where no line runs actions.
     pub(crate) run_from: Option<std::path::PathBuf>,
+    /// The ticket sources' lists, added to each snapshot as work items (the
+    /// dashboard). None where no work item is added.
+    pub(crate) work: Option<crate::dash::LiveWork>,
 }
 
 /// An agent whose conversation is read: its status key, its program, and its turn
@@ -387,6 +390,9 @@ impl NavSource for LiveSource {
             problems.push(line);
         }
         let mut items = found.items;
+        if let (Some(work), Some(host)) = (&self.work, &self.host) {
+            work.add(host, &mut items, &mut problems);
+        }
         // The nav's own pane is where you are reading this: not a row. It stays in
         // the snapshot as tde's own (chrome), which no row shows, so a close knows
         // that its session holds this nav and that tmux keeps the session for it.
@@ -1065,6 +1071,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         status: status_line.then(|| (config_path.to_owned(), std::sync::Mutex::new(None))),
         seen: Some(seen),
         run_from: Some(config_path.to_owned()),
+        work: None,
     });
     // One capture source for every pane's preview state.
     let shared = Shared(Arc::new(PreviewSource::of(

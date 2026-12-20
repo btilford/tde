@@ -1858,6 +1858,7 @@ mod unix {
                     &self.config_dir,
                     &self.pushes.live(),
                 ),
+                Get::WorkItems => Ok(work_items_reply(&self.tickets)),
                 Get::Context { pane } => context_reply(pane, &self.pushes.live()),
                 Get::Panes {
                     mux,
@@ -1944,6 +1945,23 @@ mod unix {
             stale,
             pending,
         })
+    }
+
+    /// `get work_items`: the lists of `tickets`' sources, as held now. Never waits on
+    /// a list command: a run that is due starts in the background, and `changed:
+    /// work_items` says when it lands.
+    pub(crate) fn work_items_reply(tickets: &TicketWork) -> Reply {
+        let l = tickets.listing_here();
+        Reply::WorkItems {
+            items: l
+                .items
+                .into_iter()
+                .map(|(source, item)| tde_proto::ipc::ListedItem { source, item })
+                .collect(),
+            stale: l.stale,
+            warnings: l.warnings,
+            pending: l.running,
+        }
     }
 
     /// `get context`: what the hooks and `pushed` say of `pane` (checked as a pane
@@ -3316,6 +3334,75 @@ mod unix {
                 let f = work_dir(bad).expect_err(bad);
                 assert_eq!(f.code, ErrorCode::Refused, "{bad:?}");
             }
+        }
+
+        #[test]
+        fn work_items_answer_every_listed_item_with_its_source() {
+            use std::os::unix::fs::PermissionsExt as _;
+            use tde_adapters::tickets::{NO_LIST, TicketSetup};
+            use tde_core::ticket::{SourceConfig, TicketsConfig};
+
+            let dir = std::env::temp_dir().join(format!("tde-daemon-lists-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("scratch");
+            let script = dir.join("list-tickets");
+            std::fs::write(
+                &script,
+                "#!/bin/sh\necho '[{\"id\": \"DEMO-7\", \"size\": \"M\"}, 7]'\n",
+            )
+            .expect("script");
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+            let source = |list: Vec<String>| SourceConfig {
+                name: "notes".into(),
+                command: "show-ticket".into(),
+                args: Vec::new(),
+                list,
+                cache_ttl: "5m".parse().expect("span"),
+                timeout: "10s".parse().expect("span"),
+                map: std::collections::BTreeMap::new(),
+                hide: Vec::new(),
+                layout: tde_core::ticket::LayoutConfig::default(),
+            };
+            let config = Config::default();
+            let setup = |sources| TicketSetup {
+                tickets: TicketsConfig {
+                    sources,
+                    id_patterns: Vec::new(),
+                },
+                config_path: dir.join("config.yaml"),
+                path: config.worktree.path.clone(),
+                branch: None,
+                home: dir.clone(),
+                links: std::collections::HashMap::new(),
+                only: None,
+            };
+            let work =
+                TicketWork::new(setup(vec![source(vec![script.display().to_string()])])).blocking();
+            let Reply::WorkItems {
+                items,
+                stale,
+                warnings,
+                pending,
+            } = work_items_reply(&work)
+            else {
+                panic!("not work_items")
+            };
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].source, "notes");
+            assert_eq!(items[0].item.ticket.id.as_str(), "DEMO-7");
+            assert_eq!(items[0].item.size.as_deref(), Some("M"));
+            assert_eq!(stale, None);
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(!pending);
+            // No source lists: says so, so a surface with its own lists runs them.
+            let none = TicketWork::new(setup(vec![source(Vec::new())])).blocking();
+            let Reply::WorkItems { items, stale, .. } = work_items_reply(&none) else {
+                panic!("not work_items")
+            };
+            assert!(items.is_empty());
+            assert_eq!(stale.as_deref(), Some(NO_LIST));
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[test]

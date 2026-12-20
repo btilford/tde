@@ -28,10 +28,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 mod layout;
+mod list;
 pub use layout::{
     Card, Group, GroupChange, GroupKind, Layout, LayoutConfig, LayoutError, Page, RESERVED_TABS,
     Section, printable,
 };
+pub use list::{Anchors, ListedPlan, ListedTicket, MAX_LISTED, read_list};
 
 use crate::names::{TicketId, TicketIdError};
 use crate::work::{Check, CheckSource, CheckState, RefGroup, Reference, WorkItem};
@@ -647,8 +649,25 @@ impl Ticket {
         id: &TicketId,
         source: &SourceConfig,
     ) -> Result<Self, TicketError> {
-        let mut v: Value =
+        let v: Value =
             serde_json::from_str(stdout).map_err(|e| TicketError::Invalid(e.to_string()))?;
+        let t = Self::from_value(v, Some(id), source)?;
+        if &t.id != id {
+            return Err(TicketError::WrongId {
+                asked: id.clone(),
+                got: t.id,
+            });
+        }
+        Ok(t)
+    }
+
+    /// Read one ticket object `v` of `source`: apply its `map` and `hide`, fill in a
+    /// missing `id` with `fill` (when given), and validate.
+    pub(crate) fn from_value(
+        mut v: Value,
+        fill: Option<&TicketId>,
+        source: &SourceConfig,
+    ) -> Result<Self, TicketError> {
         let Value::Object(obj) = &mut v else {
             return Err(TicketError::Invalid("expected a JSON object".to_owned()));
         };
@@ -666,18 +685,14 @@ impl Ticket {
                 obj.remove(h);
             }
         }
-        obj.entry("id")
-            .or_insert_with(|| Value::from(id.as_str().to_owned()));
+        if let Some(id) = fill {
+            obj.entry("id")
+                .or_insert_with(|| Value::from(id.as_str().to_owned()));
+        }
         let skipped = drop_bad_activity(obj);
         let mut t: Self =
             serde_json::from_value(v).map_err(|e| TicketError::Invalid(e.to_string()))?;
         t.warnings = skipped;
-        if &t.id != id {
-            return Err(TicketError::WrongId {
-                asked: id.clone(),
-                got: t.id,
-            });
-        }
         let mut seen = BTreeSet::new();
         for f in &t.fields {
             if !seen.insert(f.name.as_str()) {
@@ -861,6 +876,12 @@ pub struct SourceConfig {
     /// default).
     #[serde(default = "default_timeout")]
     pub timeout: Span,
+    /// The command that prints every open work item of this source, as a JSON array
+    /// of tickets (`docs/tickets.md`): the program, then its arguments. argv only,
+    /// never `{id}`; the program resolves like `command`. Empty: the source only
+    /// looks tickets up by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub list: Vec<String>,
     /// Rename the source's top-level keys onto core ones: `{summary: title}`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub map: BTreeMap<String, String>,
@@ -896,6 +917,12 @@ pub enum TicketsConfigError {
         "tickets.sources[{0}]: `{1}` has `{{id}}` inside it; the id is only ever a whole argument (`{{id}}` alone)"
     )]
     PartialId(String, String),
+    /// A `list` whose program is empty.
+    #[error("tickets.sources[{0}].list: the first item, the program, cannot be empty")]
+    EmptyList(String),
+    /// `{id}` in a `list` command, which runs for no id.
+    #[error("tickets.sources[{0}].list: `{1}` has `{{id}}`; a list command runs for no id")]
+    ListId(String, String),
     /// A `map` target that is not a core key.
     #[error("tickets.sources[{0}].map: `{1}` is not a core ticket key ({keys})", keys = CORE_KEYS.join(", "))]
     MapTarget(String, String),
@@ -919,6 +946,12 @@ impl TicketsConfig {
                 if a.contains(ID_ARG) && a != ID_ARG {
                     return Err(TicketsConfigError::PartialId(s.name.clone(), a.clone()));
                 }
+            }
+            if s.list.first().is_some_and(|p| p.trim().is_empty()) {
+                return Err(TicketsConfigError::EmptyList(s.name.clone()));
+            }
+            if let Some(a) = s.list.iter().find(|a| a.contains(ID_ARG)) {
+                return Err(TicketsConfigError::ListId(s.name.clone(), a.clone()));
             }
             if s.command == ID_ARG {
                 return Err(TicketsConfigError::PartialId(

@@ -21,6 +21,7 @@ fn source(name: &str, script: &str, args: &[&str]) -> SourceConfig {
         name: name.to_owned(),
         command: fixture(script),
         args: args.iter().map(|a| (*a).to_owned()).collect(),
+        list: Vec::new(),
         cache_ttl: Span(Duration::from_secs(300)),
         timeout: Span(Duration::from_secs(10)),
         map: BTreeMap::new(),

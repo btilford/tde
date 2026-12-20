@@ -1124,6 +1124,19 @@
             "what"
           ],
           "type": "object"
+        },
+        {
+          "description": "The open work items of every ticket source with a `list` command. Version 6\non.",
+          "properties": {
+            "what": {
+              "const": "work_items",
+              "type": "string"
+            }
+          },
+          "required": [
+            "what"
+          ],
+          "type": "object"
         }
       ],
       "properties": {

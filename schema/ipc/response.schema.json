@@ -111,6 +111,27 @@
       ],
       "type": "object"
     },
+    "Anchors": {
+      "additionalProperties": false,
+      "description": "Where a work item is worked on, named outright: branches and worktree\ndirectories. Matched exactly, besides what tde infers from the branch and the\npath (`tickets.id_patterns`, `worktree.branch`, `worktree.path`).",
+      "properties": {
+        "branches": {
+          "description": "Branch names, for example `feat/DEMO-7`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "worktrees": {
+          "description": "Worktree directories: absolute, or under the home directory (`~/...`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "CheckRecord": {
       "description": "A CI or check status for a branch or a merge request.",
       "properties": {
@@ -1174,6 +1195,82 @@
       ],
       "type": "object"
     },
+    "ListedItem": {
+      "description": "One work item of a `work_items` reply.",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/ListedTicket",
+          "description": "The work item."
+        },
+        "source": {
+          "description": "The `tickets.sources[].name` that listed it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "item"
+      ],
+      "type": "object"
+    },
+    "ListedPlan": {
+      "additionalProperties": false,
+      "description": "A plan or handoff of a listed work item, and its tasks.",
+      "properties": {
+        "kind": {
+          "default": "plan",
+          "description": "`plan` (the default) or `handoff`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name, for example `Plans/api-v2.md`.",
+          "type": "string"
+        },
+        "tasks": {
+          "description": "Its tasks, in order: a string, or `{text, done}`.",
+          "items": {
+            "$ref": "#/$defs/Criterion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ListedTicket": {
+      "additionalProperties": false,
+      "description": "One entry of a list: a ticket, and what only a list says of it.",
+      "properties": {
+        "anchors": {
+          "$ref": "#/$defs/Anchors",
+          "description": "Where it is worked on, named outright."
+        },
+        "plans": {
+          "description": "Its plans and handoffs.",
+          "items": {
+            "$ref": "#/$defs/ListedPlan"
+          },
+          "type": "array"
+        },
+        "size": {
+          "description": "Its size, for example `M` or `5`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ticket": {
+          "$ref": "#/$defs/Ticket",
+          "description": "The ticket."
+        }
+      },
+      "required": [
+        "ticket"
+      ],
+      "type": "object"
+    },
     "Mux": {
       "description": "A multiplexer, as the wire names it: [`MuxKind`], plus `Unknown` for one a newer\ndaemon knows and this version does not. `MuxKind` itself stays closed, since the\nadapters match on it.",
       "oneOf": [
@@ -1700,6 +1797,45 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "To `get work_items`.",
+          "properties": {
+            "items": {
+              "description": "Each work item, with the source that listed it, in source order.",
+              "items": {
+                "$ref": "#/$defs/ListedItem"
+              },
+              "type": "array"
+            },
+            "pending": {
+              "description": "A list command runs now: `changed: work_items` says when it lands.\nAbsent when false.",
+              "type": "boolean"
+            },
+            "stale": {
+              "description": "Why some items are an older copy, or missing: each failing source's last\nerror. Absent when every list is current.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "work_items",
+              "type": "string"
+            },
+            "warnings": {
+              "description": "Entries the sources printed that were skipped, and why.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "items"
           ],
           "type": "object"
         },
