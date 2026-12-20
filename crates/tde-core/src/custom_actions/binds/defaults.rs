@@ -97,6 +97,7 @@ pub const NAV: &[(&str, &str)] = &[
     ("p", "nav:peek"),
     ("o", "nav:go"),
     ("r", "nav:reply"),
+    ("R", "nav:rename"),
     ("x", "nav:close"),
     ("X", "nav:close-now"),
     ("!", "nav:suggested"),

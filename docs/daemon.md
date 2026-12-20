@@ -61,8 +61,9 @@ Newline-delimited JSON, one message per line, at most 256 KiB. The message types
 their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
 
 1. The first message is `hello` with the versions the client speaks (this build: 1
-   to 4; version 2 adds `cwd` to `get work_item`, version 3 `server` to `get panes`,
-   version 4 `get pollers`).
+   to 5; version 2 adds `cwd` to `get work_item`, version 3 `server` to `get panes`,
+   version 4 `get pollers`, version 5 `default_server` to `get panes` and
+   `unserved` to the reply to `get pollers`).
    The daemon
    answers with the version it chose, or closes the connection if none is shared.
    Anything else first is refused and the connection closed.
@@ -88,9 +89,14 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
      -S` takes it): the session, window and pane tree of that multiplexer server, with
      each pane's process, cwd, title, whether it is active, and the agent that reported
      it (see [The multiplexer cache](#the-multiplexer-cache)). With no `server`, the
-     daemon reads the server its own environment names. A `server` without `mux`, one
-     for zellij, or one that is not a socket path or a Rex server (control characters,
-     whitespace or a leading `-` in a Rex server, over 1024 bytes) is `refused`. Asked
+     daemon reads the server its own environment names; from version 5, `mux` with
+     `default_server: true` asks for that multiplexer's default server instead (the
+     asking surface's environment names none), which a daemon whose own environment
+     names another server `refused`s rather than answer with that server's tree. A
+     `server` or `default_server` without `mux`, a `server` for zellij, or one that is
+     not a socket path or a Rex server (control characters, over 1024 bytes, a leading
+     `-` in a Rex server, or whitespace in one that is not a Unix socket: a Rex socket
+     path, `/...` or `unix:/...`, may hold spaces) is `refused`. Asked
      for one multiplexer whose read failed with nothing read before, the answer is an
      `internal` error; a later failure keeps the last tree and adds a line to
      `warnings`. Asked for every multiplexer, the reply also lists the daemon's
@@ -98,7 +104,11 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
      one (evicting the idlest at the bound).
    - `pollers` (version 4 on): what every poller holds now, as a `panes` reply with
      `pollers`. Not an ask: no server is read, no poller made, kept alive or evicted.
-     `tde daemon status` uses it.
+     From version 5 it also carries `unserved`: each multiplexer server a surface asked
+     for in the last 30 seconds that the daemon could not serve (it refused the
+     server, the read failed, or it found no sessions), so that surface reads the
+     multiplexer itself; with why, when it was last asked, and how often. `tde daemon
+     status` uses it.
    A connection has 10 seconds to send `hello`, and is closed after 10 minutes with no
    request: reconnect when you need the daemon again. At most 64 connections are open
    at once. A reply that would be over 256 KiB is sent as an `internal` error instead.
@@ -293,9 +303,14 @@ re-reads.
   daemon's answer (a wedged daemon is dropped) and tries it again every few seconds. A
   surface also reads for itself when the daemon holds no sessions of its multiplexer,
   answers with a failure, or refuses its server; and, from a daemon before version 3
-  (which cannot be told the server) or when the surface has no server to name (this
-  machine's default Rex server), when the daemon's tree is of another server. `tde jump`
-  always reads the multiplexer at once, so it finds a session created just before.
+  (which cannot be told the server) or, before version 5, when the surface has no
+  server to name (this machine's default Rex server), when the daemon's tree is of
+  another server. `tde jump` always reads the multiplexer at once, so it finds a
+  session created just before.
+- **Never unseen.** While a daemon answers but the surface reads the multiplexer
+  itself, the nav says so on its status line (`rex: this surface polls rex itself:`
+  and why), and `tde daemon status` lists the server under `not served`, with why.
+  With no daemon at all a surface reads for itself without a word, as before.
 - **zellij** has no event source here: it is polled about once a second while asked
   for, as before.
 - **Spawn lineage.** A session a read finds that the read before did not (every one,
@@ -365,7 +380,8 @@ To see the cache:
 ```sh
 tde daemon status          # the servers, their size, and every poller: its server,
                            # its event source or why it is down, missed changes,
-                           # last read, interval, last ask and age
+                           # last read, interval, last ask and age; then each
+                           # server it could not serve, and why
 tde daemon status --json   # the whole `get pollers` reply
 ```
 
@@ -470,10 +486,16 @@ arrives instead of waiting for their next tick.
 
 ### Limitations
 
-- **A surface on this machine's default Rex server** cannot name it (`get panes` has no
-  value for "the default"), so while the daemon's own environment names another Rex
-  server (`$REX_SERVER`), such a surface reads Rex itself. A Rex server the daemon reads
+- **A surface on this machine's default Rex server** (one whose environment has no
+  `$REX_SERVER`; when Rex sets it in its terminals, not a nav in Rex) asks for the
+  default (`default_server`), which a daemon whose own environment names another Rex
+  server cannot read: it refuses, and the surface reads Rex itself and says so. A
+  daemon started with no `$REX_SERVER` serves both. A Rex server the daemon reads
   by name is read as a remote one: the macOS `login` fallback for a block's process is
   only tried on the default server.
+- **Rex navs on macOS with a daemon started from tmux.** They were seen polling `rex`
+  themselves. The likely cause, to be confirmed by measuring on a Mac, is a Rex server
+  whose socket path holds a space, which the daemon used to refuse. Whatever the
+  cause, `tde daemon status` and the nav now say when a nav is not served, and why.
 - **tmux grouped sessions** share windows; the daemon's tree says which window is active
   in any of them, so focus in a grouped session can be the other session's.

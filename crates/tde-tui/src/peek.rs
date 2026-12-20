@@ -80,7 +80,7 @@ pub struct Head {
     /// Its name: `web/claude`, `api/zsh`, `notes`.
     pub name: String,
     /// An agent's program (`claude`): its glyph and color are the nav row's
-    /// ([`tde_core::Glyphs::agent_mark`]), not every agent's.
+    /// ([`tde_core::Glyphs::named_agent_mark`]), not every agent's.
     pub program: Option<String>,
     /// Its state, when it has one.
     pub state: Option<State>,
@@ -127,7 +127,7 @@ pub fn head_lines(
     // A row with no state starts at its kind's glyph, flush with the rest. An
     // agent's is its program's, in the color the nav's row draws it in.
     let (kind_glyph, kind_color) = match (&head.program, head.kind) {
-        (Some(p), EntityKind::Agent) => g.agent_mark(p),
+        (Some(p), EntityKind::Agent) => g.named_agent_mark(p),
         _ => (g.kind(head.kind), g.kind_color(head.kind)),
     };
     let glyph = head.state.map(|s| seg(format!("{} ", g.state(s)), tone));

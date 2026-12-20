@@ -24,8 +24,8 @@ use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile, Switc
 
 use super::rex_poll::{BlockInfo, BlockRef, RexCache, RexPoller};
 use super::{
-    Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, Warnings, check_name, json_list,
-    json_str, place, spawn,
+    Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, Warnings, check_name,
+    check_rename, json_list, json_str, place, spawn,
 };
 use crate::{Adapter, AdapterError, Runner};
 
@@ -707,8 +707,50 @@ impl<R: Runner + Sync> Mux for Rex<R> {
     }
 
     fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError> {
+        let refused = |why: &str| AdapterError::Refused {
+            adapter: MuxKind::Rex.name().to_owned(),
+            why: why.to_owned(),
+        };
+        match self.ids.parse(session)? {
+            (EntityKind::Window, key) => {
+                let (s, window) = key
+                    .split_once('/')
+                    .ok_or_else(|| self.ids.foreign(session))?;
+                check_rename(MuxKind::Rex, name)?;
+                return self.changing(|| {
+                    self.rex(&["window", "rename", "-s", s, window, name])?;
+                    Ok(session.clone())
+                });
+            }
+            (EntityKind::Pane, key) => {
+                let (s, block) = key
+                    .split_once('/')
+                    .ok_or_else(|| self.ids.foreign(session))?;
+                check_rename(MuxKind::Rex, name)?;
+                // tde's marks live in the labels of the blocks it opens: a label
+                // that reads as marks would make a user's block tde's own, and a
+                // block that carries them keeps them.
+                if tde_core::marks::rex_label_marks(name).is_some() {
+                    return Err(refused(&format!("{name:?} reads as tde's own block label")));
+                }
+                let v = self.json(&["block", "inspect", block, "--json"])?;
+                if json_str(&v, &["label"])
+                    .is_some_and(|l| tde_core::marks::rex_label_marks(&l).is_some())
+                {
+                    return Err(refused(
+                        "tde opened this block: its label holds tde's marks",
+                    ));
+                }
+                return self.changing(|| {
+                    self.rex(&["block", "rename", "-s", s, block, name])?;
+                    Ok(session.clone())
+                });
+            }
+            (EntityKind::Session, _) => {}
+            _ => return Err(self.ids.foreign(session)),
+        }
         let id = self.ids.session(session)?;
-        check_name(MuxKind::Rex, name)?;
+        check_rename(MuxKind::Rex, name)?;
         self.changing(|| {
             self.rex(&["session", "rename", id, name])?;
             // Keyed by Rex's id, which a rename keeps.
@@ -1678,6 +1720,46 @@ mod tests {
             "ids survive a rename"
         );
         x.kill(&id).expect("kill");
+    }
+
+    #[test]
+    fn tabs_and_blocks_rename_by_id_and_a_blocks_marks_are_kept() {
+        let r = FixtureRunner::new()
+            .with(
+                "rex window rename -s session:01a2-0001 window:01a2-0011 a;b $(x)",
+                CommandOutput::ok(""),
+            )
+            .with(
+                "rex block inspect block:01a2-0111 --json",
+                CommandOutput::ok(r#"{"block_id": "block:01a2-0111", "label": "shell"}"#),
+            )
+            .with(
+                "rex block rename -s session:01a2-0001 block:01a2-0111 logs",
+                CommandOutput::ok(""),
+            )
+            .with(
+                "rex block inspect block:01a2-0122 --json",
+                CommandOutput::ok(r#"{"block_id": "block:01a2-0122", "label": "tde · nav (dev)"}"#),
+            );
+        let x = rex(r, Env::default());
+        let tab = ItemId::new("window:host-a:rex/session:01a2-0001/window:01a2-0011");
+        assert_eq!(x.rename(&tab, "a;b $(x)").expect("tab"), tab, "ids survive");
+        let block = ItemId::new("pane:host-a:rex/session:01a2-0001/block:01a2-0111");
+        assert_eq!(x.rename(&block, "logs").expect("block"), block);
+        // A label that reads as tde's marks would make the user's block tde's own.
+        let err = x.rename(&block, "tde · nav").expect_err("a mark");
+        assert!(matches!(err, AdapterError::Refused { .. }), "{err}");
+        // tde's own block keeps the label its marks are in.
+        let ours = ItemId::new("pane:host-a:rex/session:01a2-0001/block:01a2-0122");
+        let err = x.rename(&ours, "logs").expect_err("tde's block");
+        assert!(err.to_string().contains("tde's marks"), "{err}");
+        for bad in ["", "-x", "a\nb"] {
+            let err = x.rename(&block, bad).expect_err("bad");
+            assert!(
+                matches!(err, AdapterError::BadName { .. }),
+                "{bad:?}: {err}"
+            );
+        }
     }
 
     #[test]

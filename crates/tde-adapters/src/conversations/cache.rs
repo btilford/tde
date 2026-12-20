@@ -20,7 +20,7 @@ use thiserror::Error;
 use super::{AgentKind, Conversation};
 
 /// The schema version, in `PRAGMA user_version`. Bump it to rebuild old caches.
-const VERSION: i32 = 2;
+const VERSION: i32 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS files (
@@ -170,11 +170,11 @@ impl Cache {
         })
     }
 
-    /// Remember the file at `path`. A failed write is ignored: the cache is
-    /// derived, and the cost is a full read next time.
-    pub fn put_file(&self, path: &str, row: &FileRow) {
+    /// Remember the file at `path`. Whether it was written: a failed write costs
+    /// only a full read next time, the cache being derived.
+    pub fn put_file(&self, path: &str, row: &FileRow) -> bool {
         let Ok(data) = serde_json::to_string(&row.conversation) else {
-            return;
+            return false;
         };
         let c = &row.conversation;
         self.with(|conn| {
@@ -195,7 +195,8 @@ impl Cache {
                     data
                 ],
             )
-        });
+        })
+        .is_some()
     }
 
     /// Forget `agent`'s files that are not in `keep` (deleted since).

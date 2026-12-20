@@ -124,6 +124,16 @@ pub fn pane_words(p: &PaneInfo, shell: Option<&PaneShell>) -> String {
     }
 }
 
+/// A pane's name worth a row's room: one that says more than what it runs
+/// (`words`, [`pane_words`]). A tmux window follows its program's name until
+/// someone names it, so `nvim` beside `nvim` is left out.
+pub fn pane_name<'a>(p: &'a PaneInfo, words: &str) -> Option<&'a str> {
+    let name = p.name.as_deref()?.trim();
+    let said = |w: &str| w.eq_ignore_ascii_case(name);
+    let repeats = p.command.as_deref().is_some_and(said) || words.split_whitespace().any(said);
+    (!name.is_empty() && !repeats).then_some(name)
+}
+
 /// A plain pane's glyph: its shell's, where the set has one, else a pane's.
 pub fn pane_glyph(g: Glyphs, p: &PaneInfo, shell: Option<&PaneShell>) -> &'static str {
     shell
@@ -171,6 +181,13 @@ pub trait NavSource: Send + Sync {
     /// this still matches the card, message and start time. `Err` when it cannot
     /// say: nothing is sent.
     fn blocked_on(&self, agent: &ItemId) -> crate::card::Read {
+        let _ = agent;
+        Err("cannot read the agent's state again".to_owned())
+    }
+    /// `agent`'s state now, read fresh, past any cache: `Ok(None)` when it is gone.
+    /// A rename is typed into an agent only while this says it is idle at its
+    /// prompt. `Err` when it cannot say: nothing is typed.
+    fn state_of(&self, agent: &ItemId) -> Result<Option<State>, String> {
         let _ = agent;
         Err("cannot read the agent's state again".to_owned())
     }
@@ -224,6 +241,10 @@ pub struct Agent {
     pub viewed: bool,
     /// What it works on, as its pane's title says, when the pane has one.
     pub title: Option<String>,
+    /// The name the user gave its session in the agent (Claude Code's `/rename`,
+    /// pi's `/name`), as the source read it on this refresh: the row shows it in
+    /// place of the program. `None` when it has none.
+    pub name: Option<String>,
     /// Whether its pane's directory is gone (a removed worktree): a leftover to
     /// close, drawn dim with `worktree gone`.
     pub gone: bool,
@@ -233,6 +254,11 @@ impl Agent {
     /// Whether it waits on the user now ([`Attention::needs_you`]).
     pub const fn needs_you(&self) -> bool {
         self.attention.needs_you()
+    }
+
+    /// What its row calls it: the name the user gave its session, else the program.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.program)
     }
 
     /// Whether it finished and the user has not looked: its last lines show.
@@ -369,10 +395,12 @@ impl Block {
                 .project()
                 .is_some_and(|p| p.to_lowercase().contains(needle))
             || self.host.as_str().to_lowercase().contains(needle)
-            || self
-                .agents
-                .iter()
-                .any(|a| a.program.to_lowercase().contains(needle))
+            || self.agents.iter().any(|a| {
+                a.program.to_lowercase().contains(needle)
+                    || a.name
+                        .as_ref()
+                        .is_some_and(|n| n.to_lowercase().contains(needle))
+            })
     }
 }
 
@@ -633,6 +661,7 @@ impl Parts<'_> {
             changed_at: e.changed_at,
             viewed,
             title: e.title.clone(),
+            name: e.agent_name.clone(),
             gone: e.gone,
         }
     }
@@ -1218,6 +1247,9 @@ pub enum NavAction {
     Go,
     /// Reply to the agent.
     Reply,
+    /// Rename the row where its name lives: the session, the pane's window or
+    /// block, or the agent's session in the agent.
+    Rename,
     /// Close the pane or session under the cursor, after asking.
     Kill,
     /// Close it without asking (still asks for a session holding tde's own panes).
@@ -1237,7 +1269,7 @@ pub enum NavAction {
 
 impl NavAction {
     /// Every action, in `tde keys` order.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Down,
         Self::Up,
         Self::Top,
@@ -1255,6 +1287,7 @@ impl NavAction {
         Self::Peek,
         Self::Go,
         Self::Reply,
+        Self::Rename,
         Self::Kill,
         Self::KillNow,
         Self::AttentionNext,
@@ -1284,6 +1317,7 @@ impl NavAction {
             Self::Peek => "nav:peek",
             Self::Go => "nav:go",
             Self::Reply => "nav:reply",
+            Self::Rename => "nav:rename",
             Self::Kill => "nav:close",
             Self::KillNow => "nav:close-now",
             Self::AttentionNext => "nav:attention-next",
@@ -1314,6 +1348,7 @@ impl NavAction {
             Self::Peek => "preview beside the nav",
             Self::Go => "go to the pane (back: tde nav --back)",
             Self::Reply => "reply to the agent",
+            Self::Rename => "rename the session, window, block or agent",
             Self::Kill => "close the pane or session, after asking",
             Self::KillNow => "close it now (asks for tde's own panes)",
             Self::AttentionNext => "next agent that needs you",
@@ -1375,6 +1410,7 @@ impl Default for NavKeys {
                 (c('p'), A::Peek),
                 (c('o'), A::Go),
                 (c('r'), A::Reply),
+                (c('R'), A::Rename),
                 (c('x'), A::Kill),
                 (c('X'), A::KillNow),
                 (c('!'), A::Suggested),
@@ -1510,6 +1546,83 @@ pub enum Input {
         /// What has been typed.
         text: String,
     },
+    /// `R`: a new name for the row, put where the name lives on `⏎`.
+    Rename {
+        /// What is renamed, and where to.
+        target: Target,
+        /// What kind of thing it is.
+        of: Renaming,
+        /// What has been typed: the name it has now, to begin with.
+        text: String,
+    },
+}
+
+/// What a rename renames: where the row's name lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Renaming {
+    /// A multiplexer session (`rename-session`, `rex session rename`).
+    Session,
+    /// A pane's own name: a Rex block's label; on tmux, its window's name.
+    Pane {
+        /// Where the name lives: [`PaneName::Window`] on tmux, which names no
+        /// pane, so every pane in the window shares it.
+        lives: PaneName,
+    },
+    /// An agent's session, in the agent itself: Claude Code's `/rename`, typed
+    /// into its pane only while it is idle at its prompt.
+    Agent {
+        /// The agent.
+        agent: ItemId,
+        /// Its program, for the prompt.
+        program: String,
+        /// Its session's name, for the prompt: `rename claude in web › `.
+        session: String,
+    },
+}
+
+/// Where a pane row's name lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneName {
+    /// A tmux window, shared by this many panes.
+    Window(usize),
+    /// A Rex block's label.
+    Block,
+    /// A multiplexer tde knows no more of: called a pane.
+    Pane,
+}
+
+impl Renaming {
+    /// What the prompt and the status line call it.
+    pub fn noun(&self) -> &str {
+        match self {
+            Self::Session => "session",
+            Self::Pane {
+                lives: PaneName::Window(_),
+            } => "window",
+            Self::Pane {
+                lives: PaneName::Block,
+            } => "block",
+            Self::Pane {
+                lives: PaneName::Pane,
+            } => "pane",
+            Self::Agent { program, .. } => program,
+        }
+    }
+}
+
+/// Why `name` cannot be typed as `/rename <name>` into Claude Code's prompt, or
+/// `None`. A control character would be a key (Enter, Escape); a trailing `\`
+/// makes the Enter after it a new line; `@` opens the prompt's file picker.
+pub fn agent_name_refused(name: &str) -> Option<&'static str> {
+    if name.chars().any(char::is_control) {
+        Some("a name is one line, with no control characters")
+    } else if name.ends_with('\\') {
+        Some("a name cannot end in \\: the agent reads it as a new line")
+    } else if name.contains('@') {
+        Some("no @ in an agent's name: it opens the file picker")
+    } else {
+        None
+    }
 }
 
 /// What the loop carries out for the nav.
@@ -1550,6 +1663,18 @@ pub enum NavRequest {
     },
     /// `!`: the suggested action, on its own row ([`NavSource::run_suggested`]).
     Suggested(Suggestion),
+    /// Rename `target` to `name`, where its name lives. An agent's is sent as
+    /// `/rename <name>` only once a fresh read finds it idle at its prompt
+    /// ([`NavSource::state_of`]). The row shows the new name when the next
+    /// snapshot reads it back: tde keeps no name of its own.
+    Rename {
+        /// The session, pane or agent's pane.
+        target: Target,
+        /// What it is.
+        of: Renaming,
+        /// The new name.
+        name: String,
+    },
 }
 
 /// A pane or a session to close.
@@ -1624,6 +1749,12 @@ pub struct Nav {
     /// not the status line, so nothing the loop says hides it.
     confirm: Option<(String, NavRequest)>,
     status: Option<String>,
+    /// Whether [`Nav::status`] is a refusal (a rename that did not happen), drawn
+    /// in the attention tone rather than dim. Cleared with the status by a key.
+    warned: bool,
+    /// Where an open rename line's name goes (`tmux window · shared by 2 panes`),
+    /// drawn over the line for as long as it is open.
+    goes: String,
     keys: NavKeys,
     /// The preview float: whether it is open, and what the nav draws of it itself.
     peek: PeekState,
@@ -1706,6 +1837,8 @@ impl Nav {
             filter: String::new(),
             overlay: None,
             status: None,
+            warned: false,
+            goes: String::new(),
             keys: NavKeys::default(),
             peek: PeekState::default(),
             said: HashMap::new(),
@@ -2002,6 +2135,22 @@ impl Nav {
         self.status.as_deref().or(self.data.problem.as_deref())
     }
 
+    /// Whether the status line is a refusal: nothing was done, and why.
+    pub const fn warned(&self) -> bool {
+        self.warned && self.status.is_some()
+    }
+
+    /// Where the open rename line's name goes, or `None` with no rename line open.
+    pub fn renaming_to(&self) -> Option<&str> {
+        matches!(self.input, Some(Input::Rename { .. })).then_some(self.goes.as_str())
+    }
+
+    /// Say `why` nothing was done, in the attention tone.
+    fn refuse(&mut self, why: String) {
+        self.status = Some(why);
+        self.warned = true;
+    }
+
     /// The keys.
     pub const fn keys(&self) -> &NavKeys {
         &self.keys
@@ -2105,7 +2254,7 @@ impl Nav {
                 pane: a.pane.clone()?,
                 head: Head {
                     kind: EntityKind::Agent,
-                    name: format!("{}/{}", block.name, a.program),
+                    name: format!("{}/{}", block.name, a.label()),
                     program: Some(a.program.clone()),
                     state: a.state,
                     age: age_of(self.now, a.changed_at),
@@ -2470,7 +2619,7 @@ impl Nav {
                 }
                 Ok(vec![pane(
                     p,
-                    format!("{} in {}", agent.program, block.name),
+                    format!("{} in {}", agent.label(), block.name),
                 )])
             }
             LineKey::Pane(_, p) => {
@@ -2510,7 +2659,7 @@ impl Nav {
                 .filter_map(|a| {
                     a.pane
                         .clone()
-                        .map(|p| (p, format!("{} in {}", a.program, b.name)))
+                        .map(|p| (p, format!("{} in {}", a.label(), b.name)))
                 })
                 .chain(b.panes.iter().filter(|p| p.gone).map(|p| {
                     let what = p
@@ -2626,7 +2775,7 @@ impl Nav {
                 let (_, a) = self.agent_at_cursor()?;
                 (
                     a.pane.clone().unwrap_or_else(|| a.id.clone()),
-                    format!("{} in {}", a.program, block.name),
+                    format!("{} in {}", a.label(), block.name),
                 )
             }
             LineKey::Pane(_, p) => (p.clone(), block.name.clone()),
@@ -2642,6 +2791,7 @@ impl Nav {
     /// Answer a key.
     pub fn key(&mut self, key: Key) -> NavOutcome {
         self.status = None;
+        self.warned = false;
         let held = self.held.take();
         // C-c closes from anywhere: a line being typed is dropped, nothing is sent.
         if key == Key::Ctrl('c') {
@@ -2789,6 +2939,7 @@ impl Nav {
                 };
             }
             NavAction::Reply => self.reply(),
+            NavAction::Rename => self.rename(),
             NavAction::Kill => return self.close(self.close_target(), true),
             NavAction::KillNow => return self.close(self.close_target(), false),
             NavAction::AttentionNext => {
@@ -2993,7 +3144,7 @@ impl Nav {
             return;
         }
         let Some(pane) = agent.pane.clone() else {
-            self.status = Some(format!("{} has no pane to type into", agent.program));
+            self.status = Some(format!("{} has no pane to type into", agent.label()));
             return;
         };
         if !self.reach.reply {
@@ -3022,7 +3173,7 @@ impl Nav {
             session: block.name.clone(),
             target: Target {
                 id: pane,
-                name: format!("{} in {}", agent.program, block.name),
+                name: format!("{} in {}", agent.label(), block.name),
                 path: block.path.clone(),
             },
             text: String::new(),
@@ -3047,7 +3198,7 @@ impl Nav {
         let message = agent.message.clone();
         let since = agent.changed_at;
         let aid = agent.id.clone();
-        let what = format!("{} in {}", agent.program, block.name);
+        let what = format!("{} in {}", agent.label(), block.name);
         let path = block.path.clone();
         let choice = match self.answers.press(&aid, message.as_deref(), d, clicked) {
             Press::NotACard | Press::NoSuch => return None,
@@ -3098,7 +3249,9 @@ impl Nav {
                     self.status = Some("pasted as one line: ⏎ runs it".to_owned());
                 }
             }
-            Some(Input::Filter(t) | Input::Reply { text: t, .. }) => {
+            Some(
+                Input::Filter(t) | Input::Reply { text: t, .. } | Input::Rename { text: t, .. },
+            ) => {
                 t.push_str(&clean);
                 if lines {
                     self.status = Some("pasted as one line: ⏎ sends it".to_owned());
@@ -3330,8 +3483,197 @@ impl Nav {
                     });
                 }
             },
+            Input::Rename {
+                target,
+                of,
+                mut text,
+            } => match key {
+                Key::Esc => self.status = Some("rename cancelled: nothing renamed".to_owned()),
+                Key::Enter => return self.renamed(target, of, text),
+                _ => {
+                    edit(&mut text);
+                    self.input = Some(Input::Rename { target, of, text });
+                }
+            },
         }
         NavOutcome::Continue
+    }
+
+    /// `⏎` on a rename: the name goes where it lives, unless it is empty or the
+    /// agent is busy now. An empty name keeps the line open to type one.
+    fn renamed(&mut self, target: Target, of: Renaming, text: String) -> NavOutcome {
+        let name = text.trim().to_owned();
+        if name.is_empty() {
+            self.refuse("a name cannot be empty: type one, or esc".to_owned());
+            self.input = Some(Input::Rename { target, of, text });
+            return NavOutcome::Continue;
+        }
+        if let Renaming::Agent { agent, .. } = &of {
+            if let Some(why) = agent_name_refused(&name) {
+                self.refuse(why.to_owned());
+                self.input = Some(Input::Rename { target, of, text });
+                return NavOutcome::Continue;
+            }
+            // What the latest snapshot says; the loop reads it again before typing.
+            if let Some(why) = self
+                .agent_by_id(agent)
+                .map_or(Some("it is gone".to_owned()), |a| busy(&a))
+            {
+                self.refuse(format!("nothing renamed · {why}"));
+                return NavOutcome::Continue;
+            }
+        }
+        NavOutcome::Run(NavRequest::Rename { target, of, name })
+    }
+
+    /// `R`: open the rename line on the cursor's row, filled with the name it has,
+    /// or say why the row cannot be renamed.
+    fn rename(&mut self) {
+        let Some(c) = self.cursor.clone() else {
+            self.status = Some("R renames a session, pane or agent row".to_owned());
+            return;
+        };
+        match self.rename_line(&c) {
+            Ok((input, goes)) => {
+                // Where the name goes: drawn over the line while it is open.
+                self.goes = goes;
+                self.input = Some(input);
+            }
+            Err(why) => self.refuse(why),
+        }
+    }
+
+    /// The multiplexer a block's session is on (`tmux`, `rex`), when it says.
+    fn mux_of(&self, block: &Block) -> Option<&str> {
+        match self.data.graph.get(&block.id).map(|i| &i.detail) {
+            Some(tde_core::Detail::Session { mux, .. }) => Some(mux.as_str()),
+            _ => None,
+        }
+    }
+
+    /// How many panes share the tmux window `pane` is in: 1 when it is in none.
+    fn window_panes(&self, pane: &ItemId) -> usize {
+        let g = &self.data.graph;
+        g.get(pane)
+            .and_then(|p| {
+                p.parents.iter().find(|w| {
+                    g.get(w)
+                        .is_some_and(|w| w.kind() == tde_core::EntityKind::Window)
+                })
+            })
+            .map_or(1, |w| {
+                g.children(w)
+                    .into_iter()
+                    .filter(|c| c.kind() == tde_core::EntityKind::Pane)
+                    .count()
+                    .max(1)
+            })
+    }
+
+    /// The rename line for row `c`, and where the name goes, for the status line.
+    fn rename_line(&self, c: &LineKey) -> Result<(Input, String), String> {
+        let block = match c {
+            LineKey::Group(_) => {
+                return Err("a heading is not renamed: R on a session, pane or agent".to_owned());
+            }
+            _ => self.block(c.block()).ok_or("the row is gone")?,
+        };
+        if block.cached() {
+            return Err(format!("{} is not reachable: nothing renamed", block.host));
+        }
+        let path = block.path.clone();
+        match c {
+            LineKey::Agent(_, a) => {
+                let agent = block
+                    .agents
+                    .iter()
+                    .find(|x| &x.id == a)
+                    .ok_or("the agent is gone")?;
+                if agent.program != "claude" {
+                    let p = &agent.program;
+                    return Err(format!("{p}: rename it in {p} itself"));
+                }
+                let pane = agent
+                    .pane
+                    .clone()
+                    .ok_or_else(|| format!("{} has no pane to type into", agent.label()))?;
+                if !self.reach.reply {
+                    return Err(
+                        "this multiplexer cannot type into the agent: rename it there".to_owned(),
+                    );
+                }
+                if let Some(why) = busy(agent) {
+                    return Err(why);
+                }
+                let who = format!("{} in {}", agent.label(), block.name);
+                let goes = format!("types /rename into {who}");
+                let input = Input::Rename {
+                    target: Target {
+                        id: pane,
+                        name: who,
+                        path,
+                    },
+                    of: Renaming::Agent {
+                        agent: agent.id.clone(),
+                        program: agent.program.clone(),
+                        session: block.name.clone(),
+                    },
+                    // A name the source cut short (`…`) is not the name: `⏎` on it
+                    // would rename the session to its cut form.
+                    text: agent
+                        .name
+                        .clone()
+                        .filter(|n| !n.ends_with('…'))
+                        .unwrap_or_default(),
+                };
+                Ok((input, goes))
+            }
+            LineKey::Pane(_, p) => {
+                let pane = block
+                    .panes
+                    .iter()
+                    .find(|x| &x.id == p)
+                    .ok_or("the pane is gone")?;
+                let name = pane.name.clone().unwrap_or_default();
+                let lives = match self.mux_of(block) {
+                    Some("tmux") => PaneName::Window(self.window_panes(&pane.id)),
+                    Some("rex") => PaneName::Block,
+                    _ => PaneName::Pane,
+                };
+                let goes = match lives {
+                    PaneName::Window(n) if n > 1 => format!("tmux window · shared by {n} panes"),
+                    PaneName::Window(_) => "tmux window".to_owned(),
+                    PaneName::Block => "rex block label".to_owned(),
+                    PaneName::Pane => "the pane's name".to_owned(),
+                };
+                let input = Input::Rename {
+                    target: Target {
+                        id: pane.id.clone(),
+                        name: if name.is_empty() {
+                            format!("a pane in {}", block.name)
+                        } else {
+                            name.clone()
+                        },
+                        path,
+                    },
+                    of: Renaming::Pane { lives },
+                    text: name,
+                };
+                Ok((input, goes))
+            }
+            _ if !block.session => Err(format!(
+                "{} is not a session: nothing to rename",
+                block.name
+            )),
+            _ => Ok((
+                Input::Rename {
+                    target: self.session_closing(block).target,
+                    of: Renaming::Session,
+                    text: block.name.clone(),
+                },
+                format!("{} session", self.mux_of(block).unwrap_or("the")),
+            )),
+        }
     }
 
     /// Run a `:` line: the nav's verbs of the one table
@@ -3519,6 +3861,8 @@ impl Nav {
             (req, &result),
             (NavRequest::Send { guard: Some(_), .. }, Ok(()))
         );
+        // A rename that did not happen is a refusal: the attention tone.
+        self.warned = matches!((req, &result), (NavRequest::Rename { .. }, Err(_)));
         self.status = Some(match (req, result) {
             (NavRequest::Jump(t), Ok(())) => format!("jumped to {}", t.name),
             (NavRequest::Go(t), Ok(())) => format!("went to {}: tde nav --back returns", t.name),
@@ -3534,6 +3878,10 @@ impl Nav {
             (NavRequest::Run { name, target }, Ok(())) => {
                 format!("opening {name} on {}", target.name)
             }
+            (NavRequest::Rename { target, of, name }, Ok(())) => match of {
+                Renaming::Agent { .. } => format!("sent /rename {name} to {}", target.name),
+                _ => format!("renamed {} to {name}", target.name),
+            },
             (NavRequest::Suggested(s), Ok(())) => {
                 // Acted on: gone here at once, not at the next snapshot.
                 let id = s.id();
@@ -3852,6 +4200,9 @@ fn gone_word(name_w: usize, rest_w: usize, w: usize) -> &'static str {
     }
 }
 
+/// The most lines a cut name takes under its row: past them it ends in `…`.
+const NAME_LINES: usize = 3;
+
 /// The fewest columns of a title worth showing, its `…` included: less reads as
 /// noise.
 const TITLE_MIN: usize = 8;
@@ -3859,13 +4210,58 @@ const TITLE_MIN: usize = 8;
 /// ` · <title>` in the room a row of `w` columns leaves after `left` and `right`:
 /// see [`cut_title`].
 fn title_in(title: &str, left: &[Seg], right: &[Seg], w: usize) -> Option<String> {
-    let used = |segs: &[Seg]| segs.iter().map(|s| s.text.width()).sum::<usize>();
-    // The cursor's bar takes a column, and a space keeps the two sides apart.
-    let gap = usize::from(!right.is_empty());
-    let room = w
-        .saturating_sub(1 + used(left) + gap + used(right))
-        .saturating_sub(" · ".width());
+    let room = row_room(left, right, w).saturating_sub(" · ".width());
     cut_title(title, room).map(|t| format!(" · {t}"))
+}
+
+/// The columns a row of `w` has left after `left` and `right`: the cursor's bar
+/// takes one, and a space keeps the two sides apart.
+fn row_room(left: &[Seg], right: &[Seg], w: usize) -> usize {
+    let used = |segs: &[Seg]| segs.iter().map(|s| s.text.width()).sum::<usize>();
+    let gap = usize::from(!right.is_empty());
+    w.saturating_sub(1 + used(left) + gap + used(right))
+}
+
+/// An agent's name in `room` columns that cannot hold it whole: cut after a word,
+/// as a title is ([`cut_title`]), else after as many characters as fit.
+fn cut_name(name: &str, room: usize) -> String {
+    // No room is no name: `…` alone would overflow the row by its one column.
+    if room == 0 {
+        return String::new();
+    }
+    if let Some(t) = cut_title(name, room) {
+        return t;
+    }
+    let mut out = String::new();
+    for c in name.chars() {
+        if out.width() + unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) + 1 > room {
+            break;
+        }
+        out.push(c);
+    }
+    format!("{out}…")
+}
+
+/// Whether pane title `title` only says agent name `name` again, so a row showing
+/// the name leaves it out. Both are put on one line and compared without case,
+/// past any leading characters that are not letters or digits (Claude Code's
+/// `✳ `); a name cut short (`…`) repeats any title it begins.
+pub(crate) fn repeats_name(title: &str, name: &str) -> bool {
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .trim_start_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let title = norm(title);
+    match name.strip_suffix('…') {
+        Some(cut) => {
+            let cut = norm(cut);
+            !cut.is_empty() && title.starts_with(&cut)
+        }
+        None => title == norm(name),
+    }
 }
 
 /// A pane title in `room` columns: whole, else its first words and `…`. `None`
@@ -3890,6 +4286,23 @@ pub(crate) fn cut_title(title: &str, room: usize) -> Option<String> {
         t = next;
     }
     (!t.is_empty() && t.width() + 1 >= TITLE_MIN).then(|| format!("{t}…"))
+}
+
+/// Why `/rename` cannot be typed into agent `a` now, or `None` when it is idle at
+/// its prompt (idle, or done with its turn). A working agent would take the line
+/// as its next message, and a blocked one as its answer: never typed into.
+pub(crate) fn busy(a: &Agent) -> Option<String> {
+    rename_refused(a.label(), a.state)
+}
+
+/// [`busy`] from a state: the rename's own words for each.
+pub fn rename_refused(who: &str, state: Option<State>) -> Option<String> {
+    match state {
+        Some(State::Idle | State::Done) => None,
+        Some(State::Blocked) => Some(format!("{who} is asking something: answer first")),
+        Some(_) => Some(format!("{who} is busy: try later")),
+        None => Some(format!("{who} reports no state: try later")),
+    }
 }
 
 /// The word an agent row shows: its state's name, `stalled` among them, so color is
@@ -4274,7 +4687,7 @@ fn block_lines(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>
             && l.label.is_none()
             && let Some(agent) = b.agents.iter().find(|x| &x.id == a)
         {
-            l.parents.push(agent.program.clone());
+            l.parents.push(agent.label().to_owned());
         }
         if let Some(p) = b.nest.project() {
             l.parents.insert(0, p.to_owned());
@@ -4621,11 +5034,20 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         let key = LineKey::Pane(b.id.clone(), p.id.clone());
         let shell = nav.data.shells.get(&p.id);
         let (glyph, tone) = pane_mark(g, p, shell);
-        let left = vec![
+        let words = pane_words(p, shell);
+        let mut left = vec![
             seg("  ".to_owned(), Tone::Muted),
             seg(format!("{glyph} "), tone),
-            seg(pane_words(p, shell), Tone::Muted),
         ];
+        // Its name first when it has one of its own (a Rex block's label, a tmux
+        // window someone named): what `R` renames, read from the multiplexer.
+        match pane_name(p, &words) {
+            Some(name) => {
+                left.push(seg(name.to_owned(), Tone::Plain));
+                left.push(seg(format!(" · {words}"), Tone::Muted));
+            }
+            None => left.push(seg(words, Tone::Muted)),
+        }
         // Padded by an agent row's age slot, so the words line up with theirs.
         let right = if p.gone {
             vec![seg(format!("{GONE}    "), Tone::Muted)]
@@ -4707,19 +5129,32 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
             tone,
         ),
         {
-            let (glyph, color) = g.agent_mark(&a.program);
+            let (glyph, color) = g.named_agent_mark(&a.program);
             seg(format!("{glyph} "), mark_tone(color))
         },
-        seg(
-            a.program.clone(),
-            if a.gone { Tone::Muted } else { Tone::Plain },
-        ),
     ];
-    // What it works on, after the program. Cut to the room the row has, and left
+    // The name, whole when the row has room for it, else cut after a word: then
+    // the line under the row says it all (story tde-agent-session-name). The
+    // program, short, stays whole.
+    let label = a.label();
+    let room = row_room(&left, &right, w);
+    let whole = a.name.is_none() || label.width() <= room;
+    left.push(seg(
+        if whole {
+            label.to_owned()
+        } else {
+            cut_name(label, room)
+        },
+        if a.gone { Tone::Muted } else { Tone::Plain },
+    ));
+    // What it works on, after the name. Cut to the room the row has, and left
     // out when too little of it would show: `claude…` would read as a cut program.
-    let inline = a
-        .title
-        .as_deref()
+    // A title that only repeats a whole name is left out; under a cut name, the
+    // title, or the name itself, goes whole on the line under the row.
+    let repeats = |t: &&str| a.name.as_deref().is_some_and(|n| repeats_name(t, n));
+    let title = a.title.as_deref().filter(|t| !repeats(t));
+    let inline = title
+        .filter(|_| whole)
         .and_then(|t| title_in(t, &left, &right, w));
     let titled = inline.is_some();
     if let Some(t) = inline {
@@ -4745,7 +5180,15 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
     // In the default 34-column nav the icon, the state word and the age leave a
     // title no room on the row: it gets a line of its own, so agents of one
     // program stay told apart.
-    if !titled && let Some(t) = a.title.as_deref().and_then(|t| cut_title(t, inner)) {
+    // A name cut on the row is said whole under it, wrapped (a name the user set
+    // with `/rename` included, whatever the pane's title says); the title, when it
+    // says something else, on the line after.
+    if !whole && let Some(name) = a.name.as_deref() {
+        for l in wrap(name, inner, NAME_LINES) {
+            out.push(sub(l, Tone::Plain));
+        }
+    }
+    if !titled && let Some(t) = title.and_then(|t| cut_title(t, inner)) {
         out.push(sub(t, Tone::Muted));
     }
     if st == Some(State::Blocked) {

@@ -669,6 +669,18 @@ impl MuxActions for MuxBridge {
     }
 
     fn rename(&mut self, target: &Target, name: &str) -> Result<(), MuxError> {
+        // A window or a pane is named by the multiplexer's own id, which a rename
+        // keeps: nothing here is keyed by its name.
+        let named = |k: tde_core::EntityKind| {
+            target
+                .id
+                .as_str()
+                .strip_prefix(k.name())
+                .is_some_and(|r| r.starts_with(':'))
+        };
+        if named(tde_core::EntityKind::Window) || named(tde_core::EntityKind::Pane) {
+            return self.mux.rename(&target.id, name).map(drop).map_err(error);
+        }
         let old = self.resolve(target)?;
         let new = self.mux.rename(&old, name).map_err(error)?;
         if self.pinned.contains_key(&target.id) {
@@ -754,6 +766,17 @@ impl MuxActions for MuxBridge {
             .or_else(|| self.agent_panes.get(&id).and_then(|p| p.first()))
             .unwrap_or(&id)
             .clone();
+        // Text and Enter over a draft the user left in the agent's input line would
+        // send the two as one message: nothing is typed then. A screen that cannot be
+        // read, or shows no input line tde knows, is typed into as before.
+        if let Ok(screen) = self.mux.capture(&to)
+            && super::prompt::has_draft(&screen.text) == Some(true)
+        {
+            return Err(MuxError::Unsupported(format!(
+                "{} has a draft in its prompt: send or clear it there first",
+                target.name
+            )));
+        }
         self.mux.send(&to, text).map_err(error)
     }
 
@@ -937,6 +960,7 @@ fn error(e: AdapterError) -> MuxError {
         AdapterError::Foreign { .. }
         | AdapterError::BadName { .. }
         | AdapterError::NoClient { .. }
+        | AdapterError::Refused { .. }
         | AdapterError::Unsupported { .. } => MuxError::Unsupported(e.to_string()),
         _ => MuxError::Failed(e.to_string()),
     }
@@ -1469,6 +1493,37 @@ mod tests {
             "ls",
         )
         .expect("plain session");
+    }
+
+    #[test]
+    fn send_types_nothing_over_a_draft_in_the_agents_prompt() {
+        let rule = "─".repeat(20);
+        let screen = |input: &str| CommandOutput::ok(format!("{rule}\n❯ {input}\n{rule}\n"));
+        let typed = [
+            key(&["send-keys", "-t", "%2", "-l", "--", "go on"]),
+            key(&["send-keys", "-t", "%2", "Enter"]),
+        ];
+        // A draft: refused, and nothing typed (the fixture answers no send-keys).
+        let r = FixtureRunner::new().with(
+            &key(&["capture-pane", "-p", "-e", "-t", "%2"]),
+            screen("half a thought"),
+        );
+        let mut b = bridge(r, inside());
+        let e = b
+            .send(&t(AGENT, "api", None), "go on")
+            .expect_err("a draft is in the way");
+        assert!(matches!(e, MuxError::Unsupported(_)), "{e:?}");
+        assert!(
+            e.to_string().contains("api has a draft in its prompt"),
+            "{e}"
+        );
+        // An empty input line: typed as before.
+        let r = FixtureRunner::new()
+            .with(&key(&["capture-pane", "-p", "-e", "-t", "%2"]), screen(""))
+            .with(&typed[0], ok())
+            .with(&typed[1], ok());
+        let mut b = bridge(r, inside());
+        b.send(&t(AGENT, "api", None), "go on").expect("no draft");
     }
 
     #[test]

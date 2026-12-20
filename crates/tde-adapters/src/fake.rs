@@ -635,6 +635,8 @@ impl Builder {
                 Detail::Agent {
                     program: program.to_owned(),
                     message: message.map(str::to_owned),
+                    name: None,
+                    name_set: false,
                 },
             )
             .with_state(state)
@@ -1251,7 +1253,7 @@ fn nav(b: &mut Builder) {
 }
 
 /// The titles Claude Code gives its panes: the conversation's title, beside the
-/// program in the nav. Other agents leave the title alone.
+/// program in the nav. Other agents leave the title alone. One session has a name.
 fn titles(b: &mut Builder) {
     for (pane, title) in [
         ("pane:host-b:1", "Move v1 handlers to v2 routes"),
@@ -1269,6 +1271,32 @@ fn titles(b: &mut Builder) {
         {
             *t = Some(title.to_owned());
         }
+    }
+    // Sessions the user renamed in Claude Code (`/rename`): their rows show the
+    // name in place of the program.
+    for (agent, n) in [
+        ("agent:host-a:%11", "ui-port"),
+        ("agent:host-c:%1", "gateway tests"),
+    ] {
+        if let Some(Detail::Agent { name, name_set, .. }) = b
+            .items
+            .iter_mut()
+            .find(|i| i.id.as_str() == agent)
+            .map(|i| &mut i.detail)
+        {
+            *name = Some(n.to_owned());
+            *name_set = true;
+        }
+    }
+    // A session Claude Code titled itself, never renamed: its name is its pane
+    // title, too long for the default nav's row.
+    if let Some(Detail::Agent { name, .. }) = b
+        .items
+        .iter_mut()
+        .find(|i| i.id.as_str() == "agent:host-a:%7")
+        .map(|i| &mut i.detail)
+    {
+        *name = Some("Invoice rounding fix".to_owned());
     }
 }
 
