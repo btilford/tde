@@ -32,7 +32,7 @@ bad=$(
     '*.PNG' '*.GIF' '*.JPG' '*.JPEG' |
     while IFS= read -r f; do
       case "$f" in
-        docs/demo.gif | docs/fixtures/*) continue ;;
+        (docs/demo.gif | docs/fixtures/*) continue ;;
       esac
       printf '%s\n' "$allowed" | grep -qxF "$f" || printf '%s\n' "$f"
     done
