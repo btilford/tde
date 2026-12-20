@@ -1576,16 +1576,22 @@ fn fill_windows<P: split::Panes>(
     let live: Vec<String> = windows.iter().map(|(w, _)| w.clone()).collect();
     panes.prune_seen(&live)?;
     let mut failed = Vec::new();
-    for (w, seen) in windows {
-        if seen {
-            continue;
-        }
-        let done = if has_nav(&w)? { Ok(()) } else { open(&w) };
-        match done {
-            Ok(()) => panes.set_seen(&w)?,
-            Err(e) => failed.push((w, e)),
-        }
-    }
+    // Marked seen together, once the windows are done: one write, not one each.
+    let mut handled = Vec::new();
+    let walked = windows
+        .into_iter()
+        .filter(|(_, seen)| !seen)
+        .try_for_each(|(w, _)| {
+            let done = if has_nav(&w)? { Ok(()) } else { open(&w) };
+            match done {
+                Ok(()) => handled.push(w),
+                Err(e) => failed.push((w, e)),
+            }
+            anyhow::Ok(())
+        });
+    // A look that failed part way still marks the windows handled before it.
+    panes.set_seen_many(&handled)?;
+    walked?;
     Ok(failed)
 }
 
@@ -1785,6 +1791,29 @@ mod tests {
         )
         .expect("fill");
         assert_eq!(again, ["@4"]);
+    }
+
+    /// A look at a window that fails stops the fill, but the windows handled
+    /// before it are still marked seen.
+    #[test]
+    fn a_fill_that_stops_keeps_the_windows_it_handled() {
+        let w = |ids: &[&str]| ids.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let panes = Windows {
+            all: w(&["@1", "@2", "@3"]),
+            seen: std::cell::RefCell::new(Vec::new()),
+        };
+        let stopped = fill_windows(
+            &panes,
+            |id| {
+                if id == "@2" {
+                    anyhow::bail!("no answer")
+                }
+                Ok(false)
+            },
+            |_| Ok(()),
+        );
+        assert!(stopped.is_err());
+        assert_eq!(*panes.seen.borrow(), ["@1"]);
     }
     use tde_store::{Event, Panes, Source, signal::Signal};
 

@@ -270,6 +270,21 @@ fn socket_path(server: Option<&str>) -> Option<String> {
         .then(|| unix_url_path(endpoint))?
 }
 
+/// The socket of the local default Rex server, from the environment alone, with no
+/// server asked: `$REX_RUNTIME_DIR/server.sock` when `rex_runtime` (that variable)
+/// is set, else `$XDG_RUNTIME_DIR/rex/server.sock` from `xdg_runtime`. `None` when
+/// neither is set, as on macOS, where only `rex server status` names it.
+pub fn local_socket(rex_runtime: Option<&str>, xdg_runtime: Option<&str>) -> Option<String> {
+    let dir = |d: Option<&str>| {
+        d.filter(|d| !d.is_empty())
+            .map(|d| d.trim_end_matches('/').to_owned())
+    };
+    if let Some(d) = dir(rex_runtime) {
+        return Some(format!("{d}/server.sock"));
+    }
+    dir(xdg_runtime).map(|d| format!("{d}/rex/server.sock"))
+}
+
 /// The path of a `unix://` or `unix:` server address, percent-decoded: Rex sets
 /// `$REX_SERVER` to a URL, so the space in macOS's `Application Support` arrives as
 /// `%20`. A `%` not followed by two hex digits stays as it is. `None` when `s` is not
@@ -729,6 +744,24 @@ mod tests {
         assert_eq!(unix_url_path("unix:///path/%FF.sock"), None);
         assert_eq!(unix_url_path("my-host"), None);
         assert_eq!(unix_url_path("tcp://192.0.2.1:7000"), None);
+    }
+
+    #[test]
+    fn the_local_socket_comes_from_the_runtime_dirs() {
+        assert_eq!(
+            local_socket(None, Some("/path/to/run/")).as_deref(),
+            Some("/path/to/run/rex/server.sock")
+        );
+        assert_eq!(
+            local_socket(Some("/path/to/rex-run"), Some("/path/to/run")).as_deref(),
+            Some("/path/to/rex-run/server.sock")
+        );
+        assert_eq!(
+            local_socket(Some(""), Some("/path/to/run")).as_deref(),
+            Some("/path/to/run/rex/server.sock")
+        );
+        assert_eq!(local_socket(None, None), None);
+        assert_eq!(local_socket(Some(""), Some("")), None);
     }
 
     #[cfg(unix)]

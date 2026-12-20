@@ -19,7 +19,7 @@
 //! - A marked block counts only while it still runs this tde binary, as Rex's
 //!   `process` reports it ([`RexPanes::marked`]).
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -65,7 +65,7 @@ pub(crate) struct RexPanes {
     /// gets its initial size.
     before: RefCell<HashMap<String, (u64, u64)>>,
     /// The server as the seen file keys it ([`server_key`]), found once per command.
-    server_key: std::cell::OnceCell<String>,
+    server_key: OnceCell<String>,
 }
 
 /// How long to wait for the app to draw a block just opened, before its terminal
@@ -79,6 +79,15 @@ const SETTLE_STEP: Duration = Duration::from_millis(50);
 /// More than that is a size the app has not caught up with, never padding.
 const CHROME_MAX: i64 = 8;
 
+/// Which Rex server a `rex` call talks to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Server {
+    /// The one `$REX_SERVER` names, or the default when it is unset.
+    Env,
+    /// The default one, whatever `$REX_SERVER` names.
+    Default,
+}
+
 impl RexPanes {
     /// The Rex this process runs in.
     pub(crate) fn current(env: &Env) -> Self {
@@ -89,38 +98,50 @@ impl RexPanes {
             opened: RefCell::default(),
             pads: RefCell::default(),
             before: RefCell::default(),
-            server_key: std::cell::OnceCell::new(),
+            server_key: OnceCell::new(),
         }
     }
 
     /// This command's server as the seen file keys it ([`server_key`]): the
     /// default one is asked for its endpoint only when `$REX_SERVER` names one.
+    /// The endpoint it gives is remembered ([`DEFAULT_FILE`]), for a later command
+    /// whose `rex server status` fails: on macOS no runtime dir names the default
+    /// socket, so that is how a toggle and a fill still agree there.
     fn seen_key(&self) -> &str {
         self.server_key.get_or_init(|| {
-            let raw = std::env::var("REX_SERVER").ok();
-            let runtime = std::env::var("XDG_RUNTIME_DIR").ok();
-            server_key(raw.as_deref(), runtime.as_deref(), || {
-                // The default server, as `rex` finds it with no `$REX_SERVER`.
-                let out = tde_adapters::runner::output_of("rex", |c| {
-                    c.env_remove("REX_SERVER").args([
-                        "--autostart=false",
-                        "--timeout",
-                        "3s",
-                        "server",
-                        "status",
-                        "--json",
-                    ]);
+            let var = |k| std::env::var(k).ok();
+            let local = tde_adapters::mux::rex_control::local_socket(
+                var("REX_RUNTIME_DIR").as_deref(),
+                var("XDG_RUNTIME_DIR").as_deref(),
+            );
+            server_key(var("REX_SERVER").as_deref(), local.as_deref(), || {
+                let remembered = tde_store::state_dir().ok().map(|d| d.join(DEFAULT_FILE));
+                default_endpoint(remembered.as_deref(), || {
+                    // The default server, as `rex` finds it with no `$REX_SERVER`.
+                    let out = self
+                        .run_on(
+                            &["--timeout", "3s", "server", "status", "--json"],
+                            Server::Default,
+                        )
+                        .ok()?;
+                    let v: Value = serde_json::from_str(&out).ok()?;
+                    str_at(&v, &["endpoint"])
                 })
-                .ok()?;
-                let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-                str_at(&v, &["endpoint"])
             })
         })
     }
 
     /// Run `rex` with `args` (after `--autostart=false`) and return what it printed.
     fn run(&self, args: &[&str]) -> Result<String> {
+        self.run_on(args, Server::Env)
+    }
+
+    /// [`RexPanes::run`] on `server`.
+    fn run_on(&self, args: &[&str], server: Server) -> Result<String> {
         let out = tde_adapters::runner::output_of("rex", |c| {
+            if server == Server::Default {
+                c.env_remove("REX_SERVER");
+            }
             c.arg("--autostart=false").args(args);
         })
         .context("running rex")?;
@@ -336,7 +357,11 @@ impl Panes for RexPanes {
     }
 
     fn set_seen(&self, window: &str) -> Result<()> {
-        add_seen(&seen_path()?, self.seen_key(), window)
+        self.set_seen_many(&[window.to_owned()])
+    }
+
+    fn set_seen_many(&self, windows: &[String]) -> Result<()> {
+        add_seen_many(&seen_path()?, self.seen_key(), windows)
     }
 
     fn prune_seen(&self, live: &[String]) -> Result<()> {
@@ -711,18 +736,55 @@ fn seen_path() -> Result<PathBuf> {
     Ok(tde_store::state_dir()?.join(SEEN_FILE))
 }
 
+/// The state file holding the endpoint the default Rex server last gave
+/// ([`default_endpoint`]).
+const DEFAULT_FILE: &str = "rex-default-endpoint";
+
+/// The default server's endpoint: what `ask` (its `rex server status`) gives, kept
+/// in the file at `remembered`; or, when `ask` gives none (no server answers, or
+/// it times out), what that file kept from the last time one did. A file that
+/// cannot be read or written is no endpoint, never an error.
+fn default_endpoint(
+    remembered: Option<&Path>,
+    ask: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let kept = || {
+        let s = std::fs::read_to_string(remembered?).ok()?;
+        let s = s.trim();
+        (!s.is_empty()).then(|| s.to_owned())
+    };
+    let Some(now) = ask() else {
+        return kept();
+    };
+    if let Some(path) = remembered
+        && kept().as_deref() != Some(now.as_str())
+    {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Through a rename, so a reader never sees it half written.
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, format!("{now}\n")).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+    Some(now)
+}
+
 /// A Rex server as the seen file keys it, one key per server however it is
 /// spelled: `raw` is `$REX_SERVER`. Unset, or naming the local server, it is the
-/// empty key, as an older build's line is. The local server is the one at Rex's
-/// own socket under `runtime` (`$XDG_RUNTIME_DIR/rex/server.sock`), or the endpoint
-/// `default` gives (what `rex` finds with no `$REX_SERVER`; asked only when `raw`
-/// is set and is not that socket). The first needs no server to answer, so a
-/// `rex server status` that fails or times out cannot give one command another key
-/// than the next. Any other is its socket path, percent-decoded from a `unix://`
-/// address, or the address as given when it is not a Unix socket.
+/// empty key, as an older build's line is. The local server is the one at `local`,
+/// the socket the environment names for it
+/// ([`tde_adapters::mux::rex_control::local_socket`]), or the endpoint `default`
+/// gives (what `rex` finds with no `$REX_SERVER`, or failing that what it found
+/// last; asked only when `raw` is set and is not `local`). The first needs no
+/// server to answer, so a `rex server status` that fails or times out cannot give
+/// one command another key than the next. Any other is its socket path,
+/// percent-decoded from a `unix://` address, or the address as given when it is
+/// not a Unix socket.
 fn server_key(
     raw: Option<&str>,
-    runtime: Option<&str>,
+    local: Option<&str>,
     default: impl FnOnce() -> Option<String>,
 ) -> String {
     let Some(raw) = raw.filter(|s| !s.is_empty()) else {
@@ -731,10 +793,7 @@ fn server_key(
     let path =
         |s: &str| tde_adapters::mux::rex_control::unix_url_path(s).unwrap_or_else(|| s.to_owned());
     let key = path(raw);
-    let local = runtime
-        .filter(|r| !r.is_empty())
-        .map(|r| format!("{}/rex/server.sock", r.trim_end_matches('/')));
-    if local.as_deref() == Some(key.as_str()) || default().is_some_and(|d| path(&d) == key) {
+    if local == Some(key.as_str()) || default().is_some_and(|d| path(&d) == key) {
         return String::new();
     }
     // A tab or newline would break the file's lines.
@@ -787,10 +846,26 @@ fn lock_seen(path: &Path) -> Result<std::fs::File> {
 }
 
 /// Mark `window` of `server` seen in the file at `path`, once.
+#[cfg(test)]
 fn add_seen(path: &Path, server: &str, window: &str) -> Result<()> {
+    add_seen_many(path, server, &[window.to_owned()])
+}
+
+/// Mark each of `windows` of `server` seen in the file at `path`, once: one lock,
+/// one read and one append for all of them.
+fn add_seen_many(path: &Path, server: &str, windows: &[String]) -> Result<()> {
     use std::io::Write as _;
+    if windows.is_empty() {
+        return Ok(());
+    }
     let _lock = lock_seen(path)?;
-    if read_seen(path, server)?.contains(window) {
+    let mut seen = read_seen(path, server)?;
+    let text: String = windows
+        .iter()
+        .filter(|w| seen.insert((*w).clone()))
+        .map(|w| format!("{server}\t{w}\n"))
+        .collect();
+    if text.is_empty() {
         return Ok(());
     }
     let mut f = std::fs::OpenOptions::new()
@@ -798,7 +873,7 @@ fn add_seen(path: &Path, server: &str, window: &str) -> Result<()> {
         .append(true)
         .open(path)
         .with_context(|| format!("opening {}", path.display()))?;
-    f.write_all(format!("{server}\t{window}\n").as_bytes())
+    f.write_all(text.as_bytes())
         .with_context(|| format!("writing {}", path.display()))
 }
 
@@ -1117,10 +1192,11 @@ mod tests {
         // The local server's own socket is the local key even when the status
         // that would name it fails, as it does with no server answering.
         let failed = || None;
+        let local = tde_adapters::mux::rex_control::local_socket(None, Some("/path/to/run/"));
         assert_eq!(
             super::server_key(
                 Some("unix:///path/to/run/rex/server.sock"),
-                Some("/path/to/run"),
+                local.as_deref(),
                 failed
             ),
             ""
@@ -1128,7 +1204,7 @@ mod tests {
         assert_eq!(
             super::server_key(
                 Some("/path/to/run/rex/server.sock"),
-                Some("/path/to/run/"),
+                local.as_deref(),
                 failed
             ),
             ""
@@ -1137,11 +1213,72 @@ mod tests {
         assert_eq!(
             super::server_key(
                 Some("/path/to/run/rex/other.sock"),
-                Some("/path/to/run"),
+                local.as_deref(),
                 failed
             ),
             "/path/to/run/rex/other.sock"
         );
+    }
+
+    /// On macOS no runtime dir names the default server's socket, and Rex spells
+    /// its `Application Support` folder `Application%20Support` in `$REX_SERVER`:
+    /// the endpoint a status gave is remembered, so a later command whose status
+    /// fails still gives the default server the local key, a toggle and a fill
+    /// the same one.
+    #[test]
+    fn the_default_endpoint_is_remembered_for_a_status_that_fails() {
+        let file = seen_file("default-endpoint");
+        let remembered = file.dir.join(super::DEFAULT_FILE);
+        let endpoint = "unix:///path/to/Library/Application%20Support/rex/server.sock";
+        let raw = Some("unix:///path/to/Library/Application%20Support/rex/server.sock");
+        let spaced = Some("/path/to/Library/Application Support/rex/server.sock");
+        // No status has answered yet, and none does: no endpoint to compare.
+        assert_eq!(super::default_endpoint(Some(&remembered), || None), None);
+        // A status that answers gives the key, and is remembered.
+        let answered = super::server_key(raw, None, || {
+            super::default_endpoint(Some(&remembered), || Some(endpoint.to_owned()))
+        });
+        assert_eq!(answered, "");
+        // Later ones fail: the same key, however `$REX_SERVER` spells the socket.
+        for spelling in [raw, spaced] {
+            let failed = super::server_key(spelling, None, || {
+                super::default_endpoint(Some(&remembered), || None)
+            });
+            assert_eq!(failed, "", "{spelling:?}");
+        }
+        // Another server still keeps its own key.
+        assert_eq!(
+            super::server_key(Some("unix:///path/to/other.sock"), None, || {
+                super::default_endpoint(Some(&remembered), || None)
+            }),
+            "/path/to/other.sock"
+        );
+        // A status that names another endpoint replaces the one kept.
+        let moved = "unix:///path/to/moved.sock";
+        assert_eq!(
+            super::default_endpoint(Some(&remembered), || Some(moved.to_owned())).as_deref(),
+            Some(moved)
+        );
+        assert_eq!(
+            super::default_endpoint(Some(&remembered), || None).as_deref(),
+            Some(moved)
+        );
+        // Nowhere to keep it: only what the status gives.
+        assert_eq!(super::default_endpoint(None, || None), None);
+    }
+
+    /// Many windows are marked seen in one write, each once.
+    #[test]
+    fn many_windows_are_marked_seen_at_once() {
+        let file = seen_file("many");
+        let path = &file.path;
+        super::add_seen(path, "", "$1 @1").expect("mark");
+        let w = |ids: &[&str]| ids.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        super::add_seen_many(path, "", &w(&["$1 @1", "$1 @2", "$1 @2", "$1 @3"]))
+            .expect("mark many");
+        super::add_seen_many(path, "", &[]).expect("mark none");
+        let text = std::fs::read_to_string(path).expect("read");
+        assert_eq!(text, "\t$1 @1\n\t$1 @2\n\t$1 @3\n");
     }
 
     /// The seen file keys each window by its server: a fill on one server prunes

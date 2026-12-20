@@ -350,6 +350,11 @@ pub(crate) trait Panes {
         let _ = window;
         Ok(())
     }
+    /// Mark each of `windows` seen: [`Panes::set_seen`] on each, or one write for
+    /// all where the marks share a file (Rex).
+    fn set_seen_many(&self, windows: &[String]) -> Result<()> {
+        windows.iter().try_for_each(|w| self.set_seen(w))
+    }
     /// Forget the seen windows not in `live`, where the mark outlives its window.
     fn prune_seen(&self, live: &[String]) -> Result<()> {
         let _ = live;
@@ -592,6 +597,13 @@ impl Panes for Here {
         }
     }
 
+    fn set_seen_many(&self, windows: &[String]) -> Result<()> {
+        match self {
+            Self::Tmux(t) => t.set_seen_many(windows),
+            Self::Rex(r) => r.set_seen_many(windows),
+        }
+    }
+
     fn prune_seen(&self, live: &[String]) -> Result<()> {
         match self {
             Self::Tmux(t) => t.prune_seen(live),
@@ -710,17 +722,18 @@ pub(crate) fn require_tmux(what: &str, env: &Env) -> Result<(), ExitCode> {
 /// [`marked_panes`] of a listing with `n` marks between the pane id and its
 /// commands: one list for each mark, in order.
 fn marked_panes_many(list: &str, n: usize, exe: &str, word: &str) -> Vec<Vec<Marked>> {
+    let rows: Vec<Vec<&str>> = list
+        .lines()
+        .map(|l| l.splitn(n + 3, '\t').collect::<Vec<_>>())
+        .filter(|f| f.len() == n + 3)
+        .collect();
     (0..n)
         .map(|i| {
-            let one: String = list
-                .lines()
-                .filter_map(|l| {
-                    let f: Vec<&str> = l.splitn(n + 3, '\t').collect();
-                    (f.len() == n + 3)
-                        .then(|| format!("{}\t{}\t{}\t{}\n", f[0], f[1 + i], f[n + 1], f[n + 2]))
-                })
-                .collect();
-            marked_panes(&one, exe, word)
+            marked_of(
+                rows.iter().map(|f| (f[0], f[1 + i], f[n + 1], f[n + 2])),
+                exe,
+                word,
+            )
         })
         .collect()
 }
@@ -746,26 +759,37 @@ fn windows_seen_of(rows: &str) -> Vec<(String, bool)> {
 /// and a command line given to tmux as one string starts with whatever ran first
 /// (`exec env … tde …`), so neither is one, even with a mark an older tde left on it.
 pub(crate) fn marked_panes(list: &str, exe: &str, word: &str) -> Vec<Marked> {
-    let word = format!(" {word}");
-    list.lines()
-        .filter_map(|l| {
+    marked_of(
+        list.lines().filter_map(|l| {
             let mut f = l.splitn(4, '\t');
             Some((f.next()?, f.next()?, f.next()?, f.next()?))
-        })
-        .filter(|(_, mark, cmd, start)| {
-            let program = start.strip_prefix('"').unwrap_or(start);
-            // A pane tmux has just forked reports `tmux` until the program execs:
-            // a second command right after the first must still find it.
-            !mark.is_empty()
-                && (*cmd == "tde" || *cmd == "tmux")
-                && program.starts_with(exe)
-                && start.contains(&word)
-        })
-        .map(|(id, mark, ..)| Marked {
-            id: id.to_owned(),
-            value: mark.to_owned(),
-        })
-        .collect()
+        }),
+        exe,
+        word,
+    )
+}
+
+/// [`marked_panes`] of rows already split into (id, mark, command, start command).
+fn marked_of<'a>(
+    rows: impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str)>,
+    exe: &str,
+    word: &str,
+) -> Vec<Marked> {
+    let word = format!(" {word}");
+    rows.filter(|(_, mark, cmd, start)| {
+        let program = start.strip_prefix('"').unwrap_or(start);
+        // A pane tmux has just forked reports `tmux` until the program execs:
+        // a second command right after the first must still find it.
+        !mark.is_empty()
+            && (*cmd == "tde" || *cmd == "tmux")
+            && program.starts_with(exe)
+            && start.contains(&word)
+    })
+    .map(|(id, mark, ..)| Marked {
+        id: id.to_owned(),
+        value: mark.to_owned(),
+    })
+    .collect()
 }
 
 #[cfg(test)]
