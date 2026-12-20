@@ -98,7 +98,8 @@ impl RexPanes {
     fn seen_key(&self) -> &str {
         self.server_key.get_or_init(|| {
             let raw = std::env::var("REX_SERVER").ok();
-            server_key(raw.as_deref(), || {
+            let runtime = std::env::var("XDG_RUNTIME_DIR").ok();
+            server_key(raw.as_deref(), runtime.as_deref(), || {
                 // The default server, as `rex` finds it with no `$REX_SERVER`.
                 let out = tde_adapters::runner::output_of("rex", |c| {
                     c.env_remove("REX_SERVER").args([
@@ -711,19 +712,29 @@ fn seen_path() -> Result<PathBuf> {
 }
 
 /// A Rex server as the seen file keys it, one key per server however it is
-/// spelled: `raw` is `$REX_SERVER`. Unset, or naming the server `default` gives
-/// (the endpoint `rex` finds with no `$REX_SERVER`; asked only when `raw` is set),
-/// it is the empty key, the local server's, as an older build's line is. Any other
-/// is its socket path, percent-decoded from a `unix://` address, or the address
-/// as given when it is not a Unix socket.
-fn server_key(raw: Option<&str>, default: impl FnOnce() -> Option<String>) -> String {
+/// spelled: `raw` is `$REX_SERVER`. Unset, or naming the local server, it is the
+/// empty key, as an older build's line is. The local server is the one at Rex's
+/// own socket under `runtime` (`$XDG_RUNTIME_DIR/rex/server.sock`), or the endpoint
+/// `default` gives (what `rex` finds with no `$REX_SERVER`; asked only when `raw`
+/// is set and is not that socket). The first needs no server to answer, so a
+/// `rex server status` that fails or times out cannot give one command another key
+/// than the next. Any other is its socket path, percent-decoded from a `unix://`
+/// address, or the address as given when it is not a Unix socket.
+fn server_key(
+    raw: Option<&str>,
+    runtime: Option<&str>,
+    default: impl FnOnce() -> Option<String>,
+) -> String {
     let Some(raw) = raw.filter(|s| !s.is_empty()) else {
         return String::new();
     };
     let path =
         |s: &str| tde_adapters::mux::rex_control::unix_url_path(s).unwrap_or_else(|| s.to_owned());
     let key = path(raw);
-    if default().is_some_and(|d| path(&d) == key) {
+    let local = runtime
+        .filter(|r| !r.is_empty())
+        .map(|r| format!("{}/rex/server.sock", r.trim_end_matches('/')));
+    if local.as_deref() == Some(key.as_str()) || default().is_some_and(|d| path(&d) == key) {
         return String::new();
     }
     // A tab or newline would break the file's lines.
@@ -1071,29 +1082,65 @@ mod tests {
     fn a_server_has_one_key_however_it_is_spelled() {
         let default = || Some("unix:///path/to/run/rex/server.sock".to_owned());
         let none = || -> Option<String> { panic!("asked the default for an unset server") };
-        assert_eq!(super::server_key(None, none), "");
-        assert_eq!(super::server_key(Some(""), none), "");
+        assert_eq!(super::server_key(None, None, none), "");
+        assert_eq!(super::server_key(Some(""), None, none), "");
         assert_eq!(
-            super::server_key(Some("unix:///path/to/run/rex/server.sock"), default),
+            super::server_key(Some("unix:///path/to/run/rex/server.sock"), None, default),
             ""
         );
         assert_eq!(
-            super::server_key(Some("/path/to/run/rex/server.sock"), default),
+            super::server_key(Some("/path/to/run/rex/server.sock"), None, default),
             ""
         );
         let other = || Some("unix:///path/to/run/rex/server.sock".to_owned());
         assert_eq!(
-            super::server_key(Some("unix:///path/to/Application%20Support/s.sock"), other),
+            super::server_key(
+                Some("unix:///path/to/Application%20Support/s.sock"),
+                None,
+                other
+            ),
             "/path/to/Application Support/s.sock"
         );
         assert_eq!(
-            super::server_key(Some("unix:///path/to/Application Support/s.sock"), other),
+            super::server_key(
+                Some("unix:///path/to/Application Support/s.sock"),
+                None,
+                other
+            ),
             "/path/to/Application Support/s.sock"
         );
         // No default server answers: an explicit address keeps its own key.
         assert_eq!(
-            super::server_key(Some("unix:///path/to/run/rex/server.sock"), || None),
+            super::server_key(Some("unix:///path/to/run/rex/server.sock"), None, || None),
             "/path/to/run/rex/server.sock"
+        );
+        // The local server's own socket is the local key even when the status
+        // that would name it fails, as it does with no server answering.
+        let failed = || None;
+        assert_eq!(
+            super::server_key(
+                Some("unix:///path/to/run/rex/server.sock"),
+                Some("/path/to/run"),
+                failed
+            ),
+            ""
+        );
+        assert_eq!(
+            super::server_key(
+                Some("/path/to/run/rex/server.sock"),
+                Some("/path/to/run/"),
+                failed
+            ),
+            ""
+        );
+        // Another server under the same runtime dir keeps its own key.
+        assert_eq!(
+            super::server_key(
+                Some("/path/to/run/rex/other.sock"),
+                Some("/path/to/run"),
+                failed
+            ),
+            "/path/to/run/rex/other.sock"
         );
     }
 
