@@ -111,6 +111,26 @@
       ],
       "type": "object"
     },
+    "Anchors": {
+      "description": "Where a work item is worked on, named outright: branches and worktree\ndirectories. Matched exactly, besides what tde infers from the branch and the\npath (`tickets.id_patterns`, `worktree.branch`, `worktree.path`).\n\nIt travels in a daemon's `work_items` reply, so it ignores unknown keys; a\nsource's own output is read strictly ([`read_list`]).",
+      "properties": {
+        "branches": {
+          "description": "Branch names, for example `feat/DEMO-7`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "worktrees": {
+          "description": "Worktree directories: absolute, or under the home directory (`~/...`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "CheckRecord": {
       "description": "A CI or check status for a branch or a merge request.",
       "properties": {
@@ -1174,6 +1194,80 @@
       ],
       "type": "object"
     },
+    "ListedItem": {
+      "description": "One work item of a `work_items` reply.",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/ListedTicket",
+          "description": "The work item. An older copy when its source is in the reply's `failed`."
+        },
+        "source": {
+          "description": "The `tickets.sources[].name` that listed it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "item"
+      ],
+      "type": "object"
+    },
+    "ListedPlan": {
+      "description": "A plan or handoff of a listed work item, and its tasks. Ignores unknown keys,\nlike [`Anchors`].",
+      "properties": {
+        "kind": {
+          "default": "plan",
+          "description": "What it is: free text, `plan` when unset (for example `handoff`).",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name, for example `Plans/api-v2.md`.",
+          "type": "string"
+        },
+        "tasks": {
+          "description": "Its tasks, in order: a string, or `{text, done}`.",
+          "items": {
+            "$ref": "#/$defs/Criterion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ListedTicket": {
+      "description": "One entry of a list: a ticket, and what only a list says of it. Ignores\nunknown keys, like [`Anchors`]; the ticket itself stays strict (its own format).",
+      "properties": {
+        "anchors": {
+          "$ref": "#/$defs/Anchors",
+          "description": "Where it is worked on, named outright."
+        },
+        "plans": {
+          "description": "Its plans and handoffs.",
+          "items": {
+            "$ref": "#/$defs/ListedPlan"
+          },
+          "type": "array"
+        },
+        "size": {
+          "description": "Its size, for example `M` or `5`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ticket": {
+          "$ref": "#/$defs/Ticket",
+          "description": "The ticket."
+        }
+      },
+      "required": [
+        "ticket"
+      ],
+      "type": "object"
+    },
     "Mux": {
       "description": "A multiplexer, as the wire names it: [`MuxKind`], plus `Unknown` for one a newer\ndaemon knows and this version does not. `MuxKind` itself stays closed, since the\nadapters match on it.",
       "oneOf": [
@@ -1704,6 +1798,50 @@
           "type": "object"
         },
         {
+          "description": "To `get work_items`.",
+          "properties": {
+            "failed": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "The last error of each source whose last run failed, by source name:\nits items are an older copy, or missing. Absent when every list is\ncurrent.",
+              "type": "object"
+            },
+            "items": {
+              "description": "Each work item, with the source that listed it, in source order.",
+              "items": {
+                "$ref": "#/$defs/ListedItem"
+              },
+              "type": "array"
+            },
+            "lists": {
+              "default": false,
+              "description": "Whether any of the daemon's ticket sources has a `list` command. False:\n`items` is empty, and a client with list sources of its own runs them.",
+              "type": "boolean"
+            },
+            "pending": {
+              "description": "A list command runs now: `changed: work_items` says when it lands.\nAbsent when false.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "work_items",
+              "type": "string"
+            },
+            "warnings": {
+              "description": "Entries the sources printed that were skipped, and why; and, when the\nlisting would not fit in one line ([`MAX_LINE_BYTES`]), how many items\nwere left out of `items` (the last ones).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "items"
+          ],
+          "type": "object"
+        },
+        {
           "description": "To `get needs_you`.",
           "properties": {
             "agents": {
@@ -2106,7 +2244,7 @@
       "oneOf": [
         {
           "const": "work_items",
-          "description": "Tickets, and links and notes attached to them.",
+          "description": "Tickets, and links and notes attached to them, and the ticket sources' lists\n(version 6).",
           "type": "string"
         },
         {

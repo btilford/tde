@@ -6,9 +6,11 @@
 //! through the pane, its session or its worktree ([`Anchor`]), in that order, and
 //! shows whatever the source has: a tab or a section with no data is not drawn.
 //!
-//! Two sources exist: the fake adapter's, and the ticket sources of
+//! Three sources exist: the fake adapter's; the ticket sources of
 //! [`crate::ticket`], which run a configured command and also look a ticket id up
-//! from the pane's branch and worktree ([`Locus`]).
+//! from the pane's branch and worktree ([`Locus`]); and, for the dashboard, the work
+//! items those sources' `list` commands report, found by their graph item
+//! ([`WorkItemSource::by_item`]).
 
 use std::path::PathBuf;
 
@@ -313,7 +315,7 @@ pub trait WorkItemSource {
     }
 }
 
-/// A source with no work items: what a machine has until a real source exists.
+/// A source with no work items.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoWork;
 

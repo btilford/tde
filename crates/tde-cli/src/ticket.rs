@@ -144,6 +144,33 @@ impl tde_adapters::tickets::Remote for ViaDaemon {
     fn ask(&self, _: &TicketId) -> Option<tde_adapters::tickets::Held> {
         None
     }
+
+    #[cfg(unix)]
+    fn list(&self) -> Option<tde_adapters::tickets::Listing> {
+        use tde_proto::ipc::{Get, Reply};
+        // A daemon before version 6 has no lists: run them here.
+        let reply = crate::daemon_link::get_when(|ipc| (ipc >= 6).then_some(Get::WorkItems))?;
+        match reply {
+            Ok(Reply::WorkItems {
+                items,
+                lists,
+                failed,
+                warnings,
+                pending,
+            }) => Some(tde_adapters::tickets::Listing {
+                items: items.into_iter().map(|i| (i.source, i.item)).collect(),
+                lists,
+                failed,
+                warnings,
+                running: pending,
+            }),
+            Err(_) => None,
+            Ok(_) => {
+                crate::daemon_link::forget();
+                None
+            }
+        }
+    }
 }
 
 /// `--branch`: a branch given by the user is checked, never rewritten.

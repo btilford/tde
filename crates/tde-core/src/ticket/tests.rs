@@ -8,16 +8,7 @@ fn id(s: &str) -> TicketId {
 }
 
 fn source() -> SourceConfig {
-    SourceConfig {
-        name: "notes".to_owned(),
-        command: "show-ticket".to_owned(),
-        args: Vec::new(),
-        cache_ttl: default_ttl(),
-        timeout: default_timeout(),
-        map: BTreeMap::new(),
-        hide: Vec::new(),
-        layout: LayoutConfig::default(),
-    }
+    SourceConfig::new("notes", "show-ticket")
 }
 
 fn read(json: &str) -> Result<Ticket, TicketError> {
@@ -278,6 +269,9 @@ fn bad_tickets_config_is_an_error() {
     assert!(msg(&src("      args: ['--id={id}']\n")).contains("whole argument"));
     assert!(msg(&src("      map: {summary: headline}\n")).contains("not a core ticket key"));
     assert!(msg(&src("      timeout: 10\n")).contains("not a duration"));
+    assert!(msg(&src("      list: [x, '{id}']\n")).contains("runs for no id"));
+    assert!(msg(&src("      list: ['', --open]\n")).contains("program, cannot be empty"));
+    config(&src("      list: [/path/to/list-tickets, --open]\n")).expect("a list is fine");
     assert!(msg(&src("    - name: a\n      command: y\n")).contains("two sources are named `a`"));
     assert!(
         msg("tickets:\n  id_patterns: ['[A-Z]+']\n").contains("no named `id` group"),

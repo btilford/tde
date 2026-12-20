@@ -71,14 +71,15 @@ mod unix {
     use tde_adapters::mux::tmux::Tmux;
     use tde_adapters::mux::tmux_control::Control;
     use tde_adapters::mux::{self, Env, Rex};
-    use tde_adapters::tickets::{Held, TicketWork};
+    use tde_adapters::tickets::{Held, Listing, TicketWork};
     use tde_adapters::{AdapterError, BoundedRunner};
     use tde_core::{Config, HostId, MuxKind, Profile, ProfileFilter, TicketId};
     use tde_daemon::validate::{MAX_SERVER_BYTES, check_mux_server, is_pane_id, strip};
     use tde_daemon::{Client, DaemonError, Hub, Provider, Pushed, Pushes, Server};
     use tde_proto::ipc::{
-        AgentPhase, AgentStatusRecord, ContextReply, ErrorCode, Failure, Get, MuxSession,
-        PanesReply, PollerRecord, Record, Reply, Target, Topic, UnservedRecord,
+        AgentPhase, AgentStatusRecord, ContextReply, ErrorCode, Failure, Get, ListedItem,
+        MAX_LINE_BYTES, MuxSession, PanesReply, PollerRecord, Record, Reply, Target, Topic,
+        UnservedRecord,
     };
     use tde_store::{EventLog, PUSH_QUEUE, Panes, Phase, Status};
 
@@ -1858,6 +1859,7 @@ mod unix {
                     &self.config_dir,
                     &self.pushes.live(),
                 ),
+                Get::WorkItems => Ok(work_items_reply(&self.tickets)),
                 Get::Context { pane } => context_reply(pane, &self.pushes.live()),
                 Get::Panes {
                     mux,
@@ -1944,6 +1946,78 @@ mod unix {
             stale,
             pending,
         })
+    }
+
+    /// `get work_items`: the lists of `tickets`' sources, as held now. Never waits on
+    /// a list command: a run that is due starts in the background, and `changed:
+    /// work_items` says when it lands.
+    pub(crate) fn work_items_reply(tickets: &TicketWork) -> Reply {
+        work_items_of(tickets.listing_here())
+    }
+
+    /// The most a `work_items` reply may take on its line, leaving room for the
+    /// envelope around it (`v`, `id`, `ok`) and the newline.
+    const WORK_ITEMS_BUDGET: usize = tde_proto::ipc::MAX_LINE_BYTES - 1024;
+
+    /// The most skipped-entry warnings a `work_items` reply carries; the rest are
+    /// counted in one more.
+    const WORK_ITEMS_WARNINGS: usize = 20;
+
+    /// What the first warning of a `work_items` reply says when `left` of `total`
+    /// items do not fit on its line.
+    fn left_out(left: usize, total: usize) -> String {
+        format!(
+            "{left} of {total} work items are left out: the listing is larger than the \
+             daemon's {MAX_LINE_BYTES}-byte reply"
+        )
+    }
+
+    /// `l` as a `work_items` reply that fits one IPC line: each item with its
+    /// source, each failing source's error once, at most
+    /// [`WORK_ITEMS_WARNINGS`] skipped-entry warnings, and, when the items do not
+    /// fit, the first ones that do, with a first warning saying how many were left
+    /// out. A reply over the line limit is never sent: the daemon would answer
+    /// `internal`, and every surface would run the lists itself.
+    pub(crate) fn work_items_of(l: Listing) -> Reply {
+        let mut warnings = l.warnings;
+        if warnings.len() > WORK_ITEMS_WARNINGS {
+            let more = warnings.len() - WORK_ITEMS_WARNINGS;
+            warnings.truncate(WORK_ITEMS_WARNINGS);
+            warnings.push(format!("and {more} more skipped entries"));
+        }
+        let items: Vec<ListedItem> = l
+            .items
+            .into_iter()
+            .map(|(source, item)| ListedItem { source, item })
+            .collect();
+        let reply = |items: Vec<ListedItem>, warnings: Vec<String>| Reply::WorkItems {
+            items,
+            lists: l.lists,
+            failed: l.failed.clone(),
+            warnings,
+            pending: l.running,
+        };
+        let size = |r: &Reply| serde_json::to_vec(r).map_or(usize::MAX, |v| v.len());
+        // What the reply takes without items, with room for a warning about them.
+        let mut with_note = warnings.clone();
+        with_note.push(left_out(items.len(), items.len()));
+        let mut room = WORK_ITEMS_BUDGET.saturating_sub(size(&reply(Vec::new(), with_note)));
+        let total = items.len();
+        let mut kept = Vec::new();
+        for item in items {
+            // Each item costs its JSON and a comma.
+            let cost = serde_json::to_vec(&item).map_or(usize::MAX, |v| v.len()) + 1;
+            if cost > room {
+                break;
+            }
+            room -= cost;
+            kept.push(item);
+        }
+        if kept.len() < total {
+            // First: the dashboard's status line shows the first warning.
+            warnings.insert(0, left_out(total - kept.len(), total));
+        }
+        reply(kept, warnings)
     }
 
     /// `get context`: what the hooks and `pushed` say of `pane` (checked as a pane
@@ -3316,6 +3390,134 @@ mod unix {
                 let f = work_dir(bad).expect_err(bad);
                 assert_eq!(f.code, ErrorCode::Refused, "{bad:?}");
             }
+        }
+
+        #[test]
+        fn work_items_answer_every_listed_item_with_its_source() {
+            use std::os::unix::fs::PermissionsExt as _;
+            use tde_adapters::tickets::TicketSetup;
+            use tde_core::ticket::{SourceConfig, TicketsConfig};
+
+            let dir = std::env::temp_dir().join(format!("tde-daemon-lists-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("scratch");
+            let script = dir.join("list-tickets");
+            std::fs::write(
+                &script,
+                "#!/bin/sh\necho '[{\"id\": \"DEMO-7\", \"size\": \"M\"}, 7]'\n",
+            )
+            .expect("script");
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+            let source = |list: Vec<String>| SourceConfig {
+                list,
+                ..SourceConfig::new("notes", "show-ticket")
+            };
+            let config = Config::default();
+            let setup = |sources| TicketSetup {
+                tickets: TicketsConfig {
+                    sources,
+                    id_patterns: Vec::new(),
+                },
+                config_path: dir.join("config.yaml"),
+                path: config.worktree.path.clone(),
+                branch: None,
+                home: dir.clone(),
+                links: std::collections::HashMap::new(),
+                only: None,
+            };
+            let work =
+                TicketWork::new(setup(vec![source(vec![script.display().to_string()])])).blocking();
+            let Reply::WorkItems {
+                items,
+                lists,
+                failed,
+                warnings,
+                pending,
+            } = work_items_reply(&work)
+            else {
+                panic!("not work_items")
+            };
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].source, "notes");
+            assert_eq!(items[0].item.ticket.id.as_str(), "DEMO-7");
+            assert_eq!(items[0].item.size.as_deref(), Some("M"));
+            assert!(lists);
+            assert!(failed.is_empty());
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(!pending);
+            // No source lists: says so, so a surface with its own lists runs them.
+            let none = TicketWork::new(setup(vec![source(Vec::new())])).blocking();
+            let Reply::WorkItems { items, lists, .. } = work_items_reply(&none) else {
+                panic!("not work_items")
+            };
+            assert!(items.is_empty());
+            assert!(!lists);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_listing_too_large_for_one_line_is_cut_and_says_so() {
+            use tde_core::ticket::ListedTicket;
+            let item = |n: usize| -> ListedTicket {
+                serde_json::from_value(serde_json::json!({
+                    "ticket": {"id": format!("DEMO-{n}"), "description": "x".repeat(2000)}
+                }))
+                .expect("listed")
+            };
+            let l = Listing {
+                items: (0..300)
+                    .map(|n| (if n == 0 { "a" } else { "b" }.to_owned(), item(n)))
+                    .collect(),
+                failed: [("a".to_owned(), "exited with 3".to_owned())].into(),
+                warnings: (0..50).map(|n| format!("entry {n} is skipped")).collect(),
+                ..Listing::default()
+            };
+            let reply = work_items_of(l);
+            let mut line = tde_proto::ipc::Response::reply(Some(u64::MAX >> 11), reply.clone());
+            line.v = tde_proto::ipc::IPC_VERSION;
+            let bytes = serde_json::to_vec(&line).expect("json").len() + 1;
+            assert!(bytes <= MAX_LINE_BYTES, "{bytes} bytes");
+            let Reply::WorkItems {
+                items,
+                failed,
+                warnings,
+                ..
+            } = reply
+            else {
+                panic!("not work_items")
+            };
+            assert!(items.len() > 100 && items.len() < 300, "{}", items.len());
+            // The failing source's error is said once, not on each of its items.
+            assert_eq!(
+                failed,
+                [("a".to_owned(), "exited with 3".to_owned())].into()
+            );
+            assert_eq!(warnings.len(), WORK_ITEMS_WARNINGS + 2, "{warnings:?}");
+            assert_eq!(
+                warnings[WORK_ITEMS_WARNINGS + 1],
+                "and 30 more skipped entries"
+            );
+            let last = &warnings[0];
+            assert!(
+                last.starts_with(&format!(
+                    "{} of 300 work items are left out",
+                    300 - items.len()
+                )),
+                "{last}"
+            );
+            // A listing that fits is answered whole, with no note.
+            let Reply::WorkItems {
+                items, warnings, ..
+            } = work_items_of(Listing {
+                items: vec![("a".to_owned(), item(1))],
+                ..Listing::default()
+            })
+            else {
+                panic!("not work_items")
+            };
+            assert_eq!(items.len(), 1);
+            assert!(warnings.is_empty());
         }
 
         #[test]

@@ -35,6 +35,8 @@ pub struct Repo {
     pub main: String,
     /// `origin`'s url, when there is one.
     pub remote: Option<String>,
+    /// The branch checked out there; `None` when detached or unreadable.
+    pub branch: Option<String>,
 }
 
 /// [`repo_of`]'s answers by directory, kept for a while.
@@ -154,7 +156,29 @@ fn repo_in(runner: &dyn Runner, out: &str) -> Option<Repo> {
         worktree: worktree.to_owned(),
         main,
         remote,
+        branch: branch_of(runner, worktree),
     })
+}
+
+/// The branch checked out in `worktree`, read from its `HEAD` file rather than
+/// asked of git: a linked worktree's `.git` is a file naming its git directory, a
+/// main checkout's is the directory itself. `None` when detached or unreadable.
+fn branch_of(runner: &dyn Runner, worktree: &str) -> Option<String> {
+    let dot = Path::new(worktree).join(".git");
+    let gitdir = match runner.read(&dot.to_string_lossy()) {
+        Ok(file) => {
+            let named = Path::new(file.trim().strip_prefix("gitdir:")?.trim());
+            if named.is_absolute() {
+                named.to_owned()
+            } else {
+                Path::new(worktree).join(named)
+            }
+        }
+        Err(_) => dot,
+    };
+    let head = runner.read(&gitdir.join("HEAD").to_string_lossy()).ok()?;
+    let branch = head.trim().strip_prefix("ref: refs/heads/")?;
+    (!branch.is_empty()).then(|| branch.to_owned())
 }
 
 /// The directory of `session`: its first pane's, past tde's own panes and panes
@@ -248,7 +272,7 @@ pub fn link_sessions(runner: &(dyn Runner + Sync), cache: &RepoCache, items: &mu
                     profile,
                     Detail::Worktree {
                         path: repo.worktree.clone(),
-                        branch: None,
+                        branch: repo.branch.clone(),
                         ahead: 0,
                         behind: 0,
                         changed: 0,
@@ -341,6 +365,15 @@ mod tests {
                 &format!("{main}/.git/config"),
                 "[remote \"origin\"]\n\turl = git@example.com:team/api.git\n",
             )
+            .with_file(&format!("{main}/.git/HEAD"), "ref: refs/heads/main\n")
+            .with_file(
+                &format!("{lint}/.git"),
+                &format!("gitdir: {main}/.git/worktrees/api-lint\n"),
+            )
+            .with_file(
+                &format!("{main}/.git/worktrees/api-lint/HEAD"),
+                "ref: refs/heads/feat/lint\n",
+            )
             .with(
                 "git -C /path/to/scratch --no-optional-locks rev-parse \
                  --path-format=absolute --show-toplevel --git-common-dir",
@@ -378,8 +411,11 @@ mod tests {
             &h(),
             "/path/to/worktrees/api/api-lint",
         );
-        assert_eq!(parent("tmux/api"), [main_wt]);
-        assert_eq!(parent("tmux/\u{f418} api-lint"), [lint_wt]);
+        assert_eq!(parent("tmux/api"), std::slice::from_ref(&main_wt));
+        assert_eq!(
+            parent("tmux/\u{f418} api-lint"),
+            std::slice::from_ref(&lint_wt)
+        );
         assert!(parent("tmux/scratch").is_empty(), "in no checkout");
         let p = graph.get(&project).expect("one project");
         assert_eq!(p.name, "api");
@@ -389,6 +425,12 @@ mod tests {
             .map(|w| w.name.as_str())
             .collect();
         assert_eq!(clones, ["api", "api-lint"]);
+        let branch = |w: &ItemId| match &graph.get(w).expect("worktree").detail {
+            Detail::Worktree { branch, .. } => branch.clone(),
+            _ => None,
+        };
+        assert_eq!(branch(&main_wt).as_deref(), Some("main"));
+        assert_eq!(branch(&lint_wt).as_deref(), Some("feat/lint"));
     }
 
     #[test]

@@ -259,14 +259,14 @@ mod tests {
         let mut s = Session::default();
         let got = step(
             &mut s,
-            r#"{"v":6,"id":1,"op":"hello","client":"t","ipc":{"min":1,"max":6}}"#,
+            r#"{"v":7,"id":1,"op":"hello","client":"t","ipc":{"min":1,"max":7}}"#,
         );
         let Step::Reply(r) = got else {
             panic!("{got:?}")
         };
         // The newest both speak: this build's newest.
-        assert_eq!(r.v, 5);
-        assert!(matches!(r.result, Ok(Some(Reply::Hello { ipc: 5, .. }))));
+        assert_eq!(r.v, 6);
+        assert!(matches!(r.result, Ok(Some(Reply::Hello { ipc: 6, .. }))));
     }
 
     #[test]

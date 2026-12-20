@@ -526,14 +526,8 @@ const GROUPED: &str = r#"{
 
 fn grouped_with(layout: tde_core::ticket::LayoutConfig) -> Sidebar {
     let src = tde_core::ticket::SourceConfig {
-        name: "notes".into(),
-        command: "x".into(),
-        args: Vec::new(),
-        cache_ttl: "5m".parse().expect("span"),
-        timeout: "10s".parse().expect("span"),
-        map: Default::default(),
-        hide: Vec::new(),
         layout,
+        ..tde_core::ticket::SourceConfig::new("notes", "x")
     };
     let id = tde_core::TicketId::new("DEMO-7").expect("id");
     let t = tde_core::ticket::Ticket::from_source(GROUPED, &id, &src).expect("ticket");
@@ -764,16 +758,7 @@ fn the_footer_drops_whole_hints_from_the_least_needed_at_42_columns() {
 /// A sidebar over a ticket given as JSON.
 fn over(json: &str) -> Sidebar {
     let id = tde_core::TicketId::new("DEMO-7").expect("id");
-    let src = tde_core::ticket::SourceConfig {
-        name: "notes".into(),
-        command: "x".into(),
-        args: Vec::new(),
-        cache_ttl: "5m".parse().expect("span"),
-        timeout: "10s".parse().expect("span"),
-        map: Default::default(),
-        hide: Vec::new(),
-        layout: Default::default(),
-    };
+    let src = tde_core::ticket::SourceConfig::new("notes", "x");
     let t = tde_core::ticket::Ticket::from_source(json, &id, &src).expect("ticket");
     let mut s = Sidebar::new(graph(), FAKE_NOW);
     s.show(Some(&refactor_pane()), &Fixed(t), &|_| Vec::new());

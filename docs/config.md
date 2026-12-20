@@ -1462,6 +1462,7 @@ tickets:
     - name: notes                 # unique; `tde ticket show --source notes`
       command: ~/bin/md-ticket    # a name on PATH, or a path (~ and relative work)
       args: [/path/to/notes]      # the id is appended as one more argument
+      list: [/path/to/list-tickets, --open]   # optional: every open work item, for `tde dash`
       cache_ttl: 5m               # default 5m
       timeout: 10s                # default 10s; then it is killed with all it started
       map: {summary: title}       # rename the source's keys onto core ones
@@ -1518,6 +1519,57 @@ is not an ISO 8601 date or date-time, such as `2026-13-45`) is skipped, and the 
 of the ticket loads. Each skipped entry is a warning: `tde ticket show` prints it on
 stderr, and the context pane marks the ticket and lists it at the end of the Ticket
 tab.
+
+### The list command: work items for the dashboard
+
+A source looks one ticket up by id. With `list`, it can also say which work items are
+open, and `tde dash` shows a card for each, sessions or not. `list` is the program and
+its arguments (argv only, no shell, no `{id}`; the program resolves like `command`).
+It runs with the source's `timeout`, killed with its process group like `command`,
+and its answer is kept for `cache_ttl`. With a daemon, the daemon runs it once for
+every surface; without one, the dashboard runs it itself, in the background.
+
+It prints a JSON array. Each entry is a ticket in the format below (`id` required;
+`map`, `hide` and `layout` apply to each), plus three keys only a list has:
+
+```json
+[
+  {"id": "DEMO-7", "title": "Paint the bikeshed", "type": "story",
+   "status": "in-progress", "size": "M",
+   "plans": [{"name": "Plans/paint.md", "kind": "plan",
+              "tasks": [{"text": "primer", "done": true}, "two coats"]}],
+   "anchors": {"branches": ["paint-it"], "worktrees": ["~/src/paint"]}}
+]
+```
+
+- `size`: a string or a number, shown as `size M` after the type and status.
+- `plans`: `{name, kind?, tasks}`; `kind` is free text, `plan` when unset (a
+  `handoff`, say), and a task is a string or `{text, done}`. The card's `next:` is
+  the first task not done, and its progress counts them all.
+- `anchors`: the branches and worktree directories (absolute, or `~/...`) the work
+  item is on, matched exactly.
+
+An unknown key inside `plans` or `anchors` skips the entry, like an unknown ticket
+key: map or hide it.
+
+These three keys are taken out of an entry before `map` runs, so `map` cannot
+rename a source's own key onto them: the list command must print them under these
+names. `hide: [size]` (or `plans`, `anchors`) drops one.
+
+A work item **tracks** each worktree whose ticket id tde infers as the sidebar does
+([below](#which-ticket-a-pane-shows): the stored link, the branch, then the path), and
+each worktree its `anchors` name. Its agents are the ones in those worktrees'
+sessions. A work item that tracks nothing yet still gets a card.
+
+The output is untrusted. More than 4 MiB is an error. An entry that is not valid, or
+repeats an id, is skipped and the rest load; the dashboard's status line says why.
+Past 1000 entries the rest are skipped. Through a daemon, the whole listing must also
+fit in one 256 KiB IPC line: when it does not, the daemon answers the first items that
+fit and the status line says how many were left out (keep descriptions and comments
+out of a list; the sidebar fetches them by id). When a later run fails, that source's
+last good list stays, its items marked stale; other sources' items are not. When two
+sources list one id, the first source wins. A source with no `list` adds no work
+items; a source with only `list` still needs `command`.
 
 ### Layout: cards and tabs
 

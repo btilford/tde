@@ -2065,6 +2065,13 @@
           "$ref": "#/$defs/LayoutConfig",
           "description": "Add, rename, reorder or hide the ticket's layout groups and move fields\nbetween them. Wins over the groups the source sends."
         },
+        "list": {
+          "description": "The command that prints every open work item of this source, as a JSON array\nof tickets (`docs/config.md#the-list-command-work-items-for-the-dashboard`):\nthe program, then its arguments. argv only, never `{id}`; the program\nresolves like `command`. Empty: the source only looks tickets up by id.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "map": {
           "additionalProperties": {
             "type": "string"

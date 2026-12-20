@@ -73,6 +73,13 @@
 //!   pollers` carries `unserved`: the asks the daemon could not serve, whose
 //!   surfaces read the multiplexer themselves. A request of version 4 or before with
 //!   `default_server` is rejected as an unknown field.
+//! - 6: `get work_items`, the open work items of every ticket source with a `list`
+//!   command, answered as `work_items`: each item with the source that listed it,
+//!   each failing source's error once (`failed`), cut to fit one line, with a
+//!   warning saying how many were left out.
+//!   The daemon runs the list commands for every surface, by the sources'
+//!   `cache_ttl`, and says `changed: work_items` when the listing changed. A
+//!   request of version 5 or before with it is rejected as an unknown value.
 //!
 //! Each type has a JSON Schema, committed under `schema/ipc/` (see [`schemas`]). The
 //! request schema is closed (`unevaluatedProperties: false`); the others are open.
@@ -90,15 +97,17 @@
 //! (ticket ids, control characters, limits) belongs to the daemon, which refuses
 //! (code `refused`) and never rewrites; these types only describe the shape.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use tde_core::ticket::Ticket;
+use tde_core::ticket::{ListedTicket, Ticket};
 use tde_core::{MuxKind, State};
 
 /// The newest IPC wire version this build speaks.
-pub const IPC_VERSION: u32 = 5;
+pub const IPC_VERSION: u32 = 6;
 
 /// The oldest IPC wire version this build speaks.
 pub const IPC_MIN_VERSION: u32 = 1;
@@ -408,6 +417,9 @@ impl Op {
     fn newer_value(&self) -> Option<(&'static str, &'static str, u32)> {
         match self {
             Self::Get { what: Get::Pollers } => Some(("what", "pollers", 4)),
+            Self::Get {
+                what: Get::WorkItems,
+            } => Some(("what", "work_items", 6)),
             _ => None,
         }
     }
@@ -481,6 +493,18 @@ pub enum Get {
     /// with `pollers`. Not an ask: no server is read, no poller made, kept alive or
     /// evicted. Version 4 on.
     Pollers,
+    /// The open work items of every ticket source with a `list` command. Version 6
+    /// on.
+    WorkItems,
+}
+
+/// One work item of a `work_items` reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListedItem {
+    /// The `tickets.sources[].name` that listed it.
+    pub source: String,
+    /// The work item. An older copy when its source is in the reply's `failed`.
+    pub item: ListedTicket,
 }
 
 // ── Push records ───────────────────────────────────────────────────────────────
@@ -699,7 +723,8 @@ pub struct NoteRecord {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Topic {
-    /// Tickets, and links and notes attached to them.
+    /// Tickets, and links and notes attached to them, and the ticket sources' lists
+    /// (version 6).
     WorkItems,
     /// Agent statuses.
     Agents,
@@ -1027,6 +1052,29 @@ pub enum Reply {
         stale: Option<String>,
         /// A ticket source runs for this id now: the answer may change, and
         /// `changed: work_items` says when it did. Absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pending: bool,
+    },
+    /// To `get work_items`.
+    WorkItems {
+        /// Each work item, with the source that listed it, in source order.
+        items: Vec<ListedItem>,
+        /// Whether any of the daemon's ticket sources has a `list` command. False:
+        /// `items` is empty, and a client with list sources of its own runs them.
+        #[serde(default)]
+        lists: bool,
+        /// The last error of each source whose last run failed, by source name:
+        /// its items are an older copy, or missing. Absent when every list is
+        /// current.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        failed: BTreeMap<String, String>,
+        /// Entries the sources printed that were skipped, and why; and, when the
+        /// listing would not fit in one line ([`MAX_LINE_BYTES`]), how many items
+        /// were left out of `items` (the last ones).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
+        /// A list command runs now: `changed: work_items` says when it lands.
+        /// Absent when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pending: bool,
     },

@@ -2,10 +2,9 @@
 //! shell scripts, so these tests are Unix-only.
 #![cfg(unix)]
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use tde_core::ticket::{FieldValue, LayoutConfig, Span};
+use tde_core::ticket::{FieldValue, Span};
 
 use super::*;
 
@@ -18,14 +17,8 @@ fn fixture(name: &str) -> String {
 
 fn source(name: &str, script: &str, args: &[&str]) -> SourceConfig {
     SourceConfig {
-        name: name.to_owned(),
-        command: fixture(script),
         args: args.iter().map(|a| (*a).to_owned()).collect(),
-        cache_ttl: Span(Duration::from_secs(300)),
-        timeout: Span(Duration::from_secs(10)),
-        map: BTreeMap::new(),
-        hide: Vec::new(),
-        layout: LayoutConfig::default(),
+        ..SourceConfig::new(name, fixture(script))
     }
 }
 

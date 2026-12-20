@@ -21,7 +21,7 @@
 //! [`TicketWork`] that runs the commands, by the same rules, for every surface. When
 //! the remote does not answer, the sources run here as above.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -31,7 +31,8 @@ use std::time::{Duration, Instant};
 
 use tde_core::config::resolve_config_path;
 use tde_core::ticket::{
-    Clues, IdOrigin, Inference, SourceConfig, Ticket, TicketError, TicketsConfig,
+    Clues, IdOrigin, Inference, ListedTicket, SourceConfig, Ticket, TicketError, TicketsConfig,
+    read_list,
 };
 use tde_core::worktree::{BranchTemplate, PathTemplate};
 use tde_core::{Anchor, Locus, TicketId, WorkItem, WorkItemSource};
@@ -123,7 +124,12 @@ pub enum FetchError {
 /// The program a source runs: a name on `PATH` as is, a path resolved like other
 /// config paths (`~`, relative to the config file).
 pub fn program(source: &SourceConfig, config_path: &Path) -> PathBuf {
-    let c = &source.command;
+    resolve(&source.command, config_path)
+}
+
+/// A program as config names it: a name on `PATH` as is, a path resolved like other
+/// config paths.
+fn resolve(c: &str, config_path: &Path) -> PathBuf {
     if c.starts_with('~') || c.contains('/') || c.contains(std::path::MAIN_SEPARATOR) {
         resolve_config_path(c, config_path)
     } else {
@@ -205,10 +211,49 @@ pub fn run_source_in(
             });
         }
     }
-    let prog = program(source, config_path);
+    let stdout = run_argv(
+        &program(source, config_path),
+        &source.argv(id),
+        source.timeout.0,
+        cwd,
+    )?;
+    Ticket::from_source(&String::from_utf8_lossy(&stdout.1), id, source).map_err(|e| {
+        FetchError::Invalid {
+            program: stdout.0,
+            source: e,
+        }
+    })
+}
+
+/// Run `source`'s list command, in this process's directory, and read its work
+/// items: the ones that are valid, and why each other one was skipped. A source
+/// with no `list` lists nothing.
+pub fn run_list(
+    source: &SourceConfig,
+    config_path: &Path,
+) -> Result<(Vec<ListedTicket>, Vec<String>), FetchError> {
+    let Some((prog, args)) = source.list.split_first() else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let (name, stdout) = run_argv(&resolve(prog, config_path), args, source.timeout.0, None)?;
+    read_list(&String::from_utf8_lossy(&stdout), source).map_err(|e| FetchError::Invalid {
+        program: name,
+        source: e,
+    })
+}
+
+/// Run `prog` with `args` (argv only, standard input closed, in `cwd` when given),
+/// as the leader of its own process group, killed with the group after `timeout`:
+/// its name and its standard output, at most [`MAX_OUTPUT`] bytes.
+fn run_argv(
+    prog: &Path,
+    args: &[String],
+    timeout: Duration,
+    cwd: Option<&Path>,
+) -> Result<(String, Vec<u8>), FetchError> {
     let name = prog.display().to_string();
-    let mut cmd = Command::new(&prog);
-    cmd.args(source.argv(id))
+    let mut cmd = Command::new(prog);
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -221,7 +266,6 @@ pub fn run_source_in(
     })?;
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
-    let timeout = source.timeout.0;
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -287,12 +331,7 @@ pub fn run_source_in(
             stderr: line.chars().take(200).collect(),
         });
     }
-    Ticket::from_source(&String::from_utf8_lossy(&stdout), id, source).map_err(|e| {
-        FetchError::Invalid {
-            program: name,
-            source: e,
-        }
-    })
+    Ok((name, stdout))
 }
 
 /// The config a [`TicketWork`] reads.
@@ -410,6 +449,63 @@ pub trait Remote: Send + Sync + std::fmt::Debug {
     /// What the remote holds of `id`, without waiting on a source. `None` when it
     /// does not answer: the sources then run here.
     fn ask(&self, id: &TicketId) -> Option<Held>;
+
+    /// What the remote holds of the sources' lists, without waiting on one. `None`
+    /// when it does not answer (or cannot: an older daemon): the lists then run here.
+    fn list(&self) -> Option<Listing> {
+        None
+    }
+}
+
+/// The open work items of every source with a `list` command: what the dashboard
+/// adds to the graph, and what a daemon answers `get work_items` with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listing {
+    /// Each work item and the source that listed it, in source order. An id that
+    /// an earlier source listed is left out.
+    pub items: Vec<(String, ListedTicket)>,
+    /// Whether any source has a `list` command. A surface whose daemon answers
+    /// false, while it has list sources of its own, runs them itself.
+    pub lists: bool,
+    /// The last error of each source whose last run failed, by source name: its
+    /// items in `items` are an older copy, the other sources' are not.
+    pub failed: BTreeMap<String, String>,
+    /// Entries the sources printed that were skipped, and why.
+    pub warnings: Vec<String>,
+    /// A list command runs now.
+    pub running: bool,
+}
+
+impl Listing {
+    /// Why some items are an older copy, or missing: each failed source's last
+    /// error, `source: error`, joined. `None` when every list is current.
+    pub fn stale(&self) -> Option<String> {
+        (!self.failed.is_empty()).then(|| {
+            self.failed
+                .iter()
+                .map(|(s, e)| format!("{s}: {e}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+    }
+
+    /// The same listing as if no list command ran now: what says whether a run
+    /// changed anything.
+    fn settled(mut self) -> Self {
+        self.running = false;
+        self
+    }
+}
+
+/// One source's last list.
+#[derive(Debug, Clone, Default)]
+struct ListEntry {
+    /// The last good list, and its warnings.
+    items: Option<(Vec<ListedTicket>, Vec<String>)>,
+    /// The last run's error, `None` when it succeeded.
+    error: Option<String>,
+    /// When it last ran; `None` forces a run.
+    ran: Option<Instant>,
 }
 
 /// Called when what is held of an id changed after a run.
@@ -438,6 +534,10 @@ struct State {
     shown_loading: HashSet<Key>,
     last: Option<Key>,
     changed: bool,
+    /// The sources' lists, by source name.
+    lists: HashMap<String, ListEntry>,
+    /// A run of the list commands is in flight.
+    list_running: bool,
 }
 
 struct Shared {
@@ -581,6 +681,111 @@ impl Shared {
         }
     }
 
+    /// The sources that list.
+    fn listers(&self) -> impl Iterator<Item = &SourceConfig> {
+        self.setup.sources().filter(|s| !s.list.is_empty())
+    }
+
+    /// Whether a list is due: one never run, forced, or older than its source's
+    /// TTL (never sooner than the failure floor after a failure).
+    fn list_due(&self, st: &State, now: Instant) -> bool {
+        self.listers().any(|s| self.list_due_one(st, s, now))
+    }
+
+    /// Whether `s`'s list is due at `now`.
+    fn list_due_one(&self, st: &State, s: &SourceConfig, now: Instant) -> bool {
+        let Some(e) = st.lists.get(&s.name) else {
+            return true;
+        };
+        let Some(ran) = e.ran else { return true };
+        let wait = if e.error.is_some() {
+            s.cache_ttl.0.max(self.failure_floor)
+        } else {
+            s.cache_ttl.0
+        };
+        now.duration_since(ran) >= wait
+    }
+
+    /// Run every due list command, in order, and record each answer. Announced
+    /// when the listing changed.
+    fn run_lists(&self) {
+        /// Clears `list_running` however the run ends, a panicking list included, so
+        /// a later call can start one again.
+        struct Done<'a>(&'a Shared);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.lock().list_running = false;
+            }
+        }
+        let done = Done(self);
+        let before = self.listing(&self.lock()).settled();
+        for s in self.listers() {
+            if !self.list_due_one(&self.lock(), s, Instant::now()) {
+                continue;
+            }
+            let got = run_list(s, &self.setup.config_path);
+            let mut st = self.lock();
+            let e = st.lists.entry(s.name.clone()).or_default();
+            e.ran = Some(Instant::now());
+            match got {
+                Ok(list) => {
+                    e.items = Some(list);
+                    e.error = None;
+                }
+                Err(err) => e.error = Some(err.to_string()),
+            }
+        }
+        drop(done);
+        let mut st = self.lock();
+        st.changed = true;
+        let after = self.listing(&st).settled();
+        drop(st);
+        if before != after
+            && let Some(f) = self.on_change.get()
+        {
+            f();
+        }
+    }
+
+    /// The listing as held now: every source's last good list, the first source to
+    /// list an id winning, and the errors of those whose last run failed.
+    fn listing(&self, st: &State) -> Listing {
+        if self.listers().next().is_none() {
+            return Listing::default();
+        }
+        let mut seen = HashSet::new();
+        let mut out = Listing {
+            lists: true,
+            running: st.list_running,
+            ..Listing::default()
+        };
+        for s in self.listers() {
+            let Some(e) = st.lists.get(&s.name) else {
+                continue;
+            };
+            if let Some(err) = &e.error {
+                out.failed.insert(s.name.clone(), err.clone());
+            }
+            let Some((items, warnings)) = &e.items else {
+                continue;
+            };
+            out.warnings
+                .extend(warnings.iter().map(|w| format!("{}: {w}", s.name)));
+            for t in items {
+                if seen.insert(t.ticket.id.clone()) {
+                    out.items.push((s.name.clone(), t.clone()));
+                } else {
+                    out.warnings.push(format!(
+                        "{}: `{}` is skipped: an earlier source lists it",
+                        s.name,
+                        t.ticket.id.as_str()
+                    ));
+                }
+            }
+        }
+        out
+    }
+
     /// When the ticket [`Self::held`] gives for `key` was fetched: `None` for an
     /// entry forced to run again, or for none.
     fn ran(&self, st: &State, key: &Key) -> Option<Instant> {
@@ -703,6 +908,41 @@ impl TicketWork {
         (held, self.shared.ran(&st, &key))
     }
 
+    /// The open work items of the sources' list commands: the remote's when it
+    /// answers, else the ones held here, starting a run when one is due (in the
+    /// background unless [`Self::blocking`]).
+    pub fn listing(&self) -> Listing {
+        if let Some(remote) = &self.remote
+            && let Some(l) = remote.list()
+            && (l.lists || self.shared.listers().next().is_none())
+        {
+            return l;
+        }
+        self.listing_here()
+    }
+
+    /// [`Self::listing`], never asking the remote: what a daemon answers with.
+    pub fn listing_here(&self) -> Listing {
+        let start = {
+            let mut st = self.shared.lock();
+            let start = !st.list_running && self.shared.list_due(&st, Instant::now());
+            if start {
+                st.list_running = true;
+            }
+            start
+        };
+        if start {
+            if self.background {
+                let shared = Arc::clone(&self.shared);
+                thread::spawn(move || shared.run_lists());
+            } else {
+                self.shared.run_lists();
+                self.shared.lock().changed = false;
+            }
+        }
+        self.shared.listing(&self.shared.lock())
+    }
+
     /// The least time between two runs of a failed source, for tests.
     #[cfg(test)]
     fn failure_floor(mut self, floor: Duration) -> Self {
@@ -813,6 +1053,9 @@ fn clues(at: &Locus) -> Clues<'_> {
         worktree: at.worktree.as_deref(),
     }
 }
+
+mod listed;
+pub use listed::{ListedWork, add_work_items, work_item_id};
 
 #[cfg(test)]
 mod tests;
