@@ -3618,7 +3618,13 @@ impl Nav {
                         program: agent.program.clone(),
                         session: block.name.clone(),
                     },
-                    text: agent.name.clone().unwrap_or_default(),
+                    // A name the source cut short (`…`) is not the name: `⏎` on it
+                    // would rename the session to its cut form.
+                    text: agent
+                        .name
+                        .clone()
+                        .filter(|n| !n.ends_with('…'))
+                        .unwrap_or_default(),
                 };
                 Ok((input, goes))
             }
