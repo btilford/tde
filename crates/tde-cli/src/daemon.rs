@@ -174,24 +174,26 @@ mod unix {
             AgentTap::new(log.clone(), &state),
         );
         if config.nav.every_window {
-            let filler = Filler::new(config_path, &state, &socket);
-            muxes.new_windows = Box::new(move |kind| filler.kick(kind));
-            muxes.keep_own = true;
-        }
-        let muxes = Arc::new(muxes);
-        if config.nav.every_window {
-            // Read from now on, so a window that appears with no nav open anywhere
-            // still gets one: the multiplexer this daemon was started in, only. One
+            // The multiplexer this daemon was started in, only: a nav on another
+            // one asking this daemon for its panes never makes it fill there. One
             // started outside tmux and Rex fills nothing.
             match tde_adapters::mux::detect(&Env::from_process(), None, &tde_adapters::SystemRunner)
             {
                 Some(kind @ (MuxKind::Tmux | MuxKind::Rex)) => {
-                    muxes.ask(kind, None);
+                    let filler = Filler::new(config_path, &state, &socket);
+                    muxes.new_windows = Box::new(move |kind| filler.kick(kind));
+                    muxes.fill = Some(kind);
                 }
                 other => eprintln!(
                     "tde daemon: nav.every_window: not started in tmux or Rex ({other:?}); no navs placed"
                 ),
             }
+        }
+        let muxes = Arc::new(muxes);
+        if let Some(kind) = muxes.fill {
+            // Read from now on, so a window that appears with no nav open anywhere
+            // still gets one.
+            muxes.ask(kind, None);
         }
         {
             let hub = hub.clone();
@@ -443,12 +445,15 @@ mod unix {
         /// spawn lineage infers a parent for one tde did not make
         /// ([`crate::lineage::Infer`]; none in tests).
         infer: InferFn,
-        /// Told of new windows on this daemon's own servers: where
-        /// `nav.every_window` runs `tde nav --fill` ([`Filler`]; none in tests).
+        /// Told of new windows on this daemon's own server of [`Muxes::fill`]:
+        /// where `nav.every_window` runs `tde nav --fill` ([`Filler`]; none in
+        /// tests).
         new_windows: WindowsFn,
-        /// Keep this daemon's own servers read even when nobody asks or follows:
-        /// `nav.every_window` must see a window appear with no nav open anywhere.
-        keep_own: bool,
+        /// With `nav.every_window`, the multiplexer this daemon was started in:
+        /// its own server there is kept read even when nobody asks or follows
+        /// (`nav.every_window` must see a window appear with no nav open anywhere),
+        /// is never evicted, and is the only one whose new windows are told.
+        fill: Option<MuxKind>,
         /// How long a poller may go unasked before it is no longer read and is
         /// dropped ([`PANES_IDLE`]; shorter in tests).
         idle: Duration,
@@ -555,31 +560,61 @@ mod unix {
     }
 
     /// Runs `tde nav --fill <mux>` for `nav.every_window`, one run at a time: a
-    /// kick while one runs runs it once more after, however many kicks came.
+    /// kick while one runs runs it once more after, however many kicks came. A run
+    /// that leaves a window without a nav (one Rex does not show yet, one too small
+    /// to split) is run again on a timer, [`FILL_RETRY`] doubled after each such
+    /// run up to [`FILL_RETRY_MAX`], until one leaves none: a window that only
+    /// becomes shown is no new window, so no read would kick a fill for it.
     struct Filler {
-        config_path: PathBuf,
-        /// This daemon's state directory and socket, given to each fill and by it
-        /// to the navs it opens: they talk to this daemon, never start another.
-        state: PathBuf,
-        socket: PathBuf,
+        /// Runs one fill: whether it left a window to try again.
+        run: Box<dyn Fn(MuxKind) -> Fill + Send + Sync>,
+        /// The first wait before a retry ([`FILL_RETRY`]; shorter in tests).
+        retry: Duration,
         fill: Mutex<FillState>,
+    }
+
+    /// What one fill did.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Fill {
+        /// Every window has a nav or was seen.
+        Done,
+        /// A window was left without one, to be tried again.
+        Left,
     }
 
     #[derive(Default)]
     struct FillState {
         running: bool,
         again: Vec<MuxKind>,
+        /// The next wait before a retry of each multiplexer whose last fill left a
+        /// window; one with a retry pending is in `waiting` too.
+        backoff: Vec<(MuxKind, Duration)>,
+        waiting: Vec<MuxKind>,
     }
 
     /// The longest one `tde nav --fill` may run before it is killed.
     const FILL_LIMIT: Duration = Duration::from_secs(60);
 
+    /// The first wait before a fill that left a window is run again.
+    const FILL_RETRY: Duration = Duration::from_secs(5);
+
+    /// The longest wait between such retries.
+    const FILL_RETRY_MAX: Duration = Duration::from_secs(300);
+
     impl Filler {
         fn new(config_path: &Path, state: &Path, socket: &Path) -> Arc<Self> {
+            let (config_path, state, socket) =
+                (config_path.to_owned(), state.to_owned(), socket.to_owned());
+            Self::with(
+                Box::new(move |kind| run_fill(&config_path, &state, &socket, kind)),
+                FILL_RETRY,
+            )
+        }
+
+        fn with(run: Box<dyn Fn(MuxKind) -> Fill + Send + Sync>, retry: Duration) -> Arc<Self> {
             Arc::new(Self {
-                config_path: config_path.to_owned(),
-                state: state.to_owned(),
-                socket: socket.to_owned(),
+                run,
+                retry,
                 fill: Mutex::new(FillState::default()),
             })
         }
@@ -608,7 +643,8 @@ mod unix {
                             }
                             st.again.remove(0)
                         };
-                        me.run(next);
+                        let fill = (me.run)(next);
+                        me.after(next, fill);
                     }
                 });
             if let Err(e) = spawned {
@@ -618,46 +654,95 @@ mod unix {
             }
         }
 
-        fn run(&self, kind: MuxKind) {
-            let mux = match kind {
-                MuxKind::Tmux => "tmux",
-                MuxKind::Rex => "rex",
-                _ => return,
-            };
-            let argv = match crate::split::tde_argv(&self.config_path, &["nav", "--fill", mux]) {
-                Ok(a) => a,
-                Err(e) => {
-                    eprintln!("tde daemon: nav --fill: {e:#}");
+        /// After a fill of `kind`: none left, the retries stop; else one is due
+        /// after the wait, unless one is due already.
+        fn after(self: &Arc<Self>, kind: MuxKind, fill: Fill) {
+            let wait = {
+                let mut st = lock(&self.fill);
+                let at = st.backoff.iter().position(|(k, _)| *k == kind);
+                if fill == Fill::Done {
+                    if let Some(i) = at {
+                        st.backoff.swap_remove(i);
+                    }
                     return;
                 }
-            };
-            let child = Command::new(&argv[0])
-                .args(&argv[1..])
-                .env("TDE_STATE_DIR", &self.state)
-                .env(tde_daemon::SOCKET_VAR, &self.socket)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .spawn();
-            let mut child = match child {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("tde daemon: nav --fill: {e}");
+                if st.waiting.contains(&kind) {
                     return;
                 }
+                let wait = at.map_or(self.retry, |i| st.backoff[i].1);
+                let next = (wait * 2).min(FILL_RETRY_MAX.max(self.retry));
+                match at {
+                    Some(i) => st.backoff[i].1 = next,
+                    None => st.backoff.push((kind, next)),
+                }
+                st.waiting.push(kind);
+                wait
             };
-            let start = Instant::now();
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => return,
-                    Ok(None) if start.elapsed() < FILL_LIMIT => {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                    _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        eprintln!("tde daemon: nav --fill {mux}: killed after {FILL_LIMIT:?}");
-                        return;
-                    }
+            let me = Arc::clone(self);
+            let spawned = std::thread::Builder::new()
+                .name("nav-fill-retry".to_owned())
+                .spawn(move || {
+                    std::thread::sleep(wait);
+                    lock(&me.fill).waiting.retain(|k| *k != kind);
+                    me.kick(kind);
+                });
+            if let Err(e) = spawned {
+                lock(&self.fill).waiting.retain(|k| *k != kind);
+                eprintln!("tde daemon: nav --fill: {e}");
+            }
+        }
+    }
+
+    /// Run `tde nav --fill` on `kind` with this daemon's state directory and
+    /// socket, given to each fill and by it to the navs it opens: they talk to this
+    /// daemon, never start another.
+    fn run_fill(config_path: &Path, state: &Path, socket: &Path, kind: MuxKind) -> Fill {
+        let mux = match kind {
+            MuxKind::Tmux => "tmux",
+            MuxKind::Rex => "rex",
+            MuxKind::Zellij => return Fill::Done,
+        };
+        let argv = match crate::split::tde_argv(config_path, &["nav", "--fill", mux]) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("tde daemon: nav --fill: {e:#}");
+                return Fill::Done;
+            }
+        };
+        let child = Command::new(&argv[0])
+            .args(&argv[1..])
+            .env("TDE_STATE_DIR", state)
+            .env(tde_daemon::SOCKET_VAR, socket)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("tde daemon: nav --fill: {e}");
+                return Fill::Done;
+            }
+        };
+        let start = Instant::now();
+        loop {
+            match child.try_wait() {
+                // A run that failed outright (a bad config) is not tried again
+                // until a window appears: only one that left a window is.
+                Ok(Some(status)) => {
+                    return if status.code() == Some(i32::from(crate::nav::FILL_LEFT)) {
+                        Fill::Left
+                    } else {
+                        Fill::Done
+                    };
+                }
+                Ok(None) if start.elapsed() < FILL_LIMIT => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    eprintln!("tde daemon: nav --fill {mux}: killed after {FILL_LIMIT:?}");
+                    return Fill::Left;
                 }
             }
         }
@@ -751,7 +836,7 @@ mod unix {
                 fold,
                 infer: Box::new(|_, _, _| {}),
                 new_windows: Box::new(|_| {}),
-                keep_own: false,
+                fill: None,
                 idle: PANES_IDLE,
                 max: MAX_POLLERS,
                 pollers: Mutex::new(Vec::new()),
@@ -779,6 +864,8 @@ mod unix {
                 && let Some(idlest) = pollers
                     .iter()
                     .enumerate()
+                    // The server `nav.every_window` fills is kept, asked or not.
+                    .filter(|(_, w)| !self.fills(w))
                     .min_by_key(|(_, w)| lock(&w.asked).unwrap_or(w.made))
                     .map(|(i, _)| i)
             {
@@ -825,6 +912,12 @@ mod unix {
                 .expect("asked for")
         }
 
+        /// Whether `w` is the server `nav.every_window` fills: this daemon's own,
+        /// of the multiplexer it was started in.
+        fn fills(&self, w: &Watched) -> bool {
+            w.own && self.fill == Some(w.kind)
+        }
+
         /// The pollers kept now.
         fn pollers(&self) -> Vec<Arc<Watched>> {
             lock(&self.pollers).clone()
@@ -835,7 +928,7 @@ mod unix {
         fn keep_wanted(&self, following: bool) -> Vec<Arc<Watched>> {
             let mut pollers = lock(&self.pollers);
             pollers.retain(|w| {
-                (self.keep_own && w.own)
+                self.fills(w)
                     || lock(&w.asked).is_some_and(|t| following || t.elapsed() < self.idle)
             });
             pollers.clone()
@@ -974,7 +1067,7 @@ mod unix {
                         .cloned()
                         .collect();
                     (self.infer)(w.kind, named, &new);
-                    if w.own && has_new_window(&last.sessions, &view.sessions) {
+                    if self.fills(w) && has_new_window(&last.sessions, &view.sessions) {
                         (self.new_windows)(w.kind);
                     }
                     view.warnings = tree
@@ -2198,6 +2291,122 @@ mod unix {
             assert!(!has_new_window(&ab, &a));
             // The same window id in another session is a window of its own.
             assert!(has_new_window(&a, &mux(&[("$2", "@1")])));
+        }
+
+        /// A read of one session holding one window, on whatever multiplexer and
+        /// server it is asked for.
+        fn windowed_read() -> ReadFn {
+            use tde_core::{Detail, EntityKind, Item, ItemId};
+            Box::new(|kind, _| {
+                let host = HostId::new("host-a");
+                let mux = kind.name();
+                let session = ItemId::on_host(EntityKind::Session, &host, &format!("{mux}/s1"));
+                Ok(Tree {
+                    items: vec![
+                        Item::new(
+                            session.clone(),
+                            "s1",
+                            host.clone(),
+                            Profile::Personal,
+                            Detail::Session {
+                                mux: mux.into(),
+                                attached: false,
+                                key: Some("$1".into()),
+                                server_started: None,
+                            },
+                        ),
+                        Item::new(
+                            ItemId::on_host(EntityKind::Window, &host, &format!("{mux}/@1")),
+                            "w",
+                            host.clone(),
+                            Profile::Personal,
+                            Detail::Window { index: 0 },
+                        )
+                        .child_of(&session),
+                    ],
+                    ..Tree::default()
+                })
+            })
+        }
+
+        /// `nav.every_window` fills the multiplexer the daemon was started in only:
+        /// a nav on another one asking for its own server's panes makes a poller
+        /// that is neither told of new windows nor kept once nobody asks.
+        #[test]
+        fn only_the_multiplexer_it_was_started_in_is_filled() {
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let mut muxes = Muxes::with(Hub::new(), &Env::default(), windowed_read(), |_| {});
+            muxes.idle = Duration::from_millis(100);
+            muxes.fill = Some(MuxKind::Rex);
+            {
+                let told = Arc::clone(&told);
+                muxes.new_windows = Box::new(move |kind| lock(&told).push(kind));
+            }
+            let tmux = muxes.view(MuxKind::Tmux, None);
+            assert_eq!(tmux.sessions.len(), 1, "{tmux:?}");
+            assert_eq!(tmux.sessions[0].windows.len(), 1, "{tmux:?}");
+            muxes.view(MuxKind::Rex, None);
+            assert_eq!(*lock(&told), [MuxKind::Rex]);
+            std::thread::sleep(Duration::from_millis(200));
+            let kept: Vec<MuxKind> = muxes.keep_wanted(false).iter().map(|w| w.kind).collect();
+            assert_eq!(kept, [MuxKind::Rex]);
+        }
+
+        /// The server `nav.every_window` fills is never the one evicted, however
+        /// long ago it was asked about.
+        #[test]
+        fn the_filled_server_is_never_evicted() {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let mut muxes = Muxes::with(Hub::new(), &Env::default(), logged_read(&log), |_| {});
+            muxes.max = 2;
+            muxes.fill = Some(MuxKind::Tmux);
+            muxes.view(MuxKind::Tmux, None);
+            for n in 0..3 {
+                std::thread::sleep(Duration::from_millis(5));
+                muxes.view(MuxKind::Tmux, Some(&format!("/path/to/tmux-1000/s{n}")));
+            }
+            let pollers = muxes.pollers();
+            assert_eq!(pollers.len(), 2);
+            assert!(
+                pollers.iter().any(|w| muxes.fills(w)),
+                "the filled one was evicted"
+            );
+        }
+
+        /// A fill that left a window is run again on a timer, waiting longer each
+        /// time, until one leaves none; then the timer stops.
+        #[test]
+        fn a_fill_that_left_a_window_is_tried_again() {
+            let runs = Arc::new(Mutex::new(Vec::new()));
+            let filler = {
+                let runs = Arc::clone(&runs);
+                Filler::with(
+                    Box::new(move |kind| {
+                        let mut runs = lock(&runs);
+                        runs.push((kind, Instant::now()));
+                        if runs.len() < 3 {
+                            Fill::Left
+                        } else {
+                            Fill::Done
+                        }
+                    }),
+                    Duration::from_millis(40),
+                )
+            };
+            filler.kick(MuxKind::Rex);
+            let start = Instant::now();
+            while lock(&runs).len() < 3 && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            let runs = lock(&runs).clone();
+            assert_eq!(runs.len(), 3, "{runs:?}");
+            assert!(runs.iter().all(|(k, _)| *k == MuxKind::Rex));
+            // The second wait is twice the first.
+            let first = runs[1].1 - runs[0].1;
+            let second = runs[2].1 - runs[1].1;
+            assert!(first >= Duration::from_millis(40), "{first:?}");
+            assert!(second >= Duration::from_millis(80), "{second:?}");
         }
 
         /// Spawn lineage infers a parent once per session: on the first read it is

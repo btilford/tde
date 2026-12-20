@@ -312,6 +312,61 @@ Type "clear"
 Enter
 Sleep 300ms
 
+## A nav in every window: each new window gets one, and a nav you close stays closed (tde-nav-every-window)
+# A private tmux with `nav.every_window` on. The daemon runs `tde nav --fill` when a
+# window appears; here a tmux hook stands in for it, and `--fake` gives the navs the
+# sample data. The shell in each pane is `sh`, its status line names no host.
+Hide
+Type `printf 'nav:\n  every_window: true\n' > "$XDG_CONFIG_HOME/every.yaml"`
+Enter
+Type `tmux -L tde-every -f /dev/null new-session -d -s demo -x 120 -y 31 sh`
+Enter
+Type `tmux -L tde-every set -g default-command sh \; set -g status-right '' \; set -g status-style 'bg=colour237,fg=colour250'`
+Enter
+Type `tmux -L tde-every set-hook -g after-new-window "run-shell -b 'tde --config $XDG_CONFIG_HOME/every.yaml nav --fill tmux --fake'"`
+Enter
+Type `tmux -L tde-every run-shell "tde --config $XDG_CONFIG_HOME/every.yaml nav --fill tmux --fake"`
+Enter
+Sleep 1.5s
+Type "clear && tmux -L tde-every attach -t demo"
+Enter
+Sleep 1.5s
+Show
+Sleep 1.5s
+# A new window (prefix c): its nav opens beside the shell, the focus stays put.
+Ctrl+B
+Type "c"
+Sleep 2.5s
+Ctrl+B
+Type "c"
+Sleep 2s
+# Close this window's nav: it stays closed.
+Ctrl+B
+Left
+Sleep 500ms
+Ctrl+B
+Type "x"
+Sleep 400ms
+Type "y"
+Sleep 1.5s
+# Another new window gets its nav; back in the one before, none came back.
+Ctrl+B
+Type "c"
+Sleep 2s
+Ctrl+B
+Type "p"
+Sleep 2s
+Hide
+Ctrl+B
+Type ":"
+Type "kill-server"
+Enter
+Sleep 800ms
+Type "clear"
+Enter
+Sleep 300ms
+Show
+
 ## Status bar: one line, segments drop as it narrows, the need-you count stays (tde-status-bar)
 Type "tde status --line --fake"
 Sleep 500ms

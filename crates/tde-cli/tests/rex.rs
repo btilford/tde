@@ -165,6 +165,7 @@ fn rex_program_status_reaches_the_event_log() {
     let hook = clean(env!("CARGO_BIN_EXE_tde"))
         .args(["hook", "rex", "events"])
         .env("TDE_STATE_DIR", &state)
+        .env_remove("TDE_SOCKET")
         .stdin(Stdio::from(events.stdout.take().expect("stdout")))
         .stderr(Stdio::piped())
         .spawn()

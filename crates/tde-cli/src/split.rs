@@ -166,8 +166,9 @@ impl Tmux {
         }
         a.extend(["-f", "-l", &size, "-P", "-F", "#{pane_id}", "-t", window].map(str::to_owned));
         // This process's home, state and daemon, not the tmux server's: a nav the
-        // daemon opens must reach that daemon (Rex's blocks get the same).
-        a.extend(crate::peek::passed_on_args());
+        // daemon opens must reach that daemon (Rex's blocks get the same). The
+        // daemon only to a pane that runs tde.
+        a.extend(crate::peek::passed_on_args(argv));
         a.extend(place::tmux_argv(argv));
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
         let id = self.run(&a)?.trim().to_owned();
@@ -284,6 +285,19 @@ pub(crate) trait Panes {
     fn marked_by_any(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
         self.marked(window, mark, word)
     }
+    /// [`Panes::marked_by_any`] for each of `marks`, in order, from one look at
+    /// the window where the multiplexer allows.
+    fn marked_many_by_any(
+        &self,
+        window: &str,
+        marks: &[&str],
+        word: &str,
+    ) -> Result<Vec<Vec<Marked>>> {
+        marks
+            .iter()
+            .map(|m| self.marked_by_any(window, m, word))
+            .collect()
+    }
     /// [`Tmux::window_size`].
     fn window_size(&self, window: &str) -> Result<(u16, u16)>;
     /// [`Tmux::open`].
@@ -320,14 +334,18 @@ pub(crate) trait Panes {
     fn all_windows(&self) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
-    /// Whether `nav.every_window` has seen `window`: given it a nav, or found one,
-    /// or `tde nav --toggle` acted there. A seen window never gets another
-    /// automatically, so a nav closed in it stays closed.
-    fn seen(&self, window: &str) -> Result<bool> {
-        let _ = window;
-        Ok(false)
+    /// [`Panes::all_windows`], each with whether `nav.every_window` has seen it:
+    /// given it a nav, or found one, or `tde nav --toggle` acted there. A seen
+    /// window never gets another automatically, so a nav closed in it stays
+    /// closed. One look for every window, not one each.
+    fn windows_seen(&self) -> Result<Vec<(String, bool)>> {
+        Ok(self
+            .all_windows()?
+            .into_iter()
+            .map(|w| (w, false))
+            .collect())
     }
-    /// Mark `window` seen ([`Panes::seen`]).
+    /// Mark `window` seen ([`Panes::windows_seen`]).
     fn set_seen(&self, window: &str) -> Result<()> {
         let _ = window;
         Ok(())
@@ -339,7 +357,7 @@ pub(crate) trait Panes {
     }
 }
 
-/// The tmux window option that marks a window [`Panes::seen`].
+/// The tmux window option that marks a window seen ([`Panes::windows_seen`]).
 pub(crate) const SEEN: &str = "@tde-nav-seen";
 
 /// `list-windows -a` rows made with [`with_control`], tde's control session's left
@@ -379,6 +397,20 @@ impl Panes for Tmux {
         Tmux::marked_by_any(self, window, mark, word)
     }
 
+    /// One `list-panes` for every mark.
+    fn marked_many_by_any(
+        &self,
+        window: &str,
+        marks: &[&str],
+        word: &str,
+    ) -> Result<Vec<Vec<Marked>>> {
+        let fields: String = marks.iter().map(|m| format!("#{{{m}}}\t")).collect();
+        let format =
+            format!("#{{pane_id}}\t{fields}#{{pane_current_command}}\t#{{pane_start_command}}");
+        let list = self.run(&["list-panes", "-t", window, "-F", &format])?;
+        Ok(marked_panes_many(&list, marks.len(), "", word))
+    }
+
     fn other_sessions_windows(&self, window: &str) -> Result<Vec<String>> {
         // Never tde's control session: a nav there is a pane nobody sees.
         let format = with_control("#{session_id}\t#{window_active}\t#{window_id}");
@@ -398,9 +430,11 @@ impl Panes for Tmux {
         Ok(out)
     }
 
-    fn seen(&self, window: &str) -> Result<bool> {
-        let v = self.run(&["show-options", "-wqv", "-t", window, SEEN])?;
-        Ok(v.trim() == "1")
+    /// One `list-windows` for every window and its mark.
+    fn windows_seen(&self) -> Result<Vec<(String, bool)>> {
+        let format = with_control(&format!("#{{window_id}}\t#{{{SEEN}}}"));
+        let list = self.run(&["list-windows", "-a", "-F", &format])?;
+        Ok(windows_seen_of(&user_rows(&list)))
     }
 
     fn set_seen(&self, window: &str) -> Result<()> {
@@ -459,6 +493,18 @@ impl Panes for Here {
         match self {
             Self::Tmux(t) => t.marked_by_any(window, mark, word),
             Self::Rex(r) => r.marked_by_any(window, mark, word),
+        }
+    }
+
+    fn marked_many_by_any(
+        &self,
+        window: &str,
+        marks: &[&str],
+        word: &str,
+    ) -> Result<Vec<Vec<Marked>>> {
+        match self {
+            Self::Tmux(t) => Panes::marked_many_by_any(t, window, marks, word),
+            Self::Rex(r) => r.marked_many_by_any(window, marks, word),
         }
     }
 
@@ -532,10 +578,10 @@ impl Panes for Here {
         }
     }
 
-    fn seen(&self, window: &str) -> Result<bool> {
+    fn windows_seen(&self) -> Result<Vec<(String, bool)>> {
         match self {
-            Self::Tmux(t) => t.seen(window),
-            Self::Rex(r) => r.seen(window),
+            Self::Tmux(t) => t.windows_seen(),
+            Self::Rex(r) => r.windows_seen(),
         }
     }
 
@@ -667,6 +713,38 @@ pub(crate) fn require_tmux(what: &str, env: &Env) -> Result<(), ExitCode> {
 /// has one). A shell where someone ran the surface by hand was started as the shell,
 /// and a command line given to tmux as one string starts with whatever ran first
 /// (`exec env … tde …`), so neither is one, even with a mark an older tde left on it.
+/// [`marked_panes`] of a listing with `n` marks between the pane id and its
+/// commands: one list for each mark, in order.
+fn marked_panes_many(list: &str, n: usize, exe: &str, word: &str) -> Vec<Vec<Marked>> {
+    (0..n)
+        .map(|i| {
+            let one: String = list
+                .lines()
+                .filter_map(|l| {
+                    let f: Vec<&str> = l.splitn(n + 3, '\t').collect();
+                    (f.len() == n + 3)
+                        .then(|| format!("{}\t{}\t{}\t{}\n", f[0], f[1 + i], f[n + 1], f[n + 2]))
+                })
+                .collect();
+            marked_panes(&one, exe, word)
+        })
+        .collect()
+}
+
+/// Each window of `list-windows` rows `<id>\t<seen mark>`, once, and whether the
+/// mark says it was seen.
+fn windows_seen_of(rows: &str) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    // Grouped sessions share windows: each once.
+    for row in rows.lines() {
+        let (id, mark) = row.split_once('\t').unwrap_or((row, ""));
+        if !id.is_empty() && !out.iter().any(|(w, _)| w == id) {
+            out.push((id.to_owned(), mark.trim() == "1"));
+        }
+    }
+    out
+}
+
 pub(crate) fn marked_panes(list: &str, exe: &str, word: &str) -> Vec<Marked> {
     let word = format!(" {word}");
     list.lines()
@@ -701,6 +779,34 @@ mod tests {
         assert_eq!(super::other_sessions_windows_of(list, "@1"), ["@3"]);
         assert_eq!(super::other_sessions_windows_of(list, "@3"), ["@2"]);
         assert!(super::other_sessions_windows_of("", "@1").is_empty());
+    }
+
+    /// `--fill` reads every window's seen mark from one `list-windows`, each
+    /// window once however many sessions share it.
+    #[test]
+    fn every_window_and_its_seen_mark_from_one_listing() {
+        let rows = "@1\t1\n@2\t\n@1\t1\n@3\t0\n\n";
+        assert_eq!(
+            super::windows_seen_of(rows),
+            [
+                ("@1".to_owned(), true),
+                ("@2".to_owned(), false),
+                ("@3".to_owned(), false)
+            ]
+        );
+    }
+
+    /// Both marks of a nav from one `list-panes`, each read as [`marked_panes`]
+    /// reads one.
+    #[test]
+    fn several_marks_from_one_listing() {
+        let list = "%1\t1\t\ttde\t/old/tde nav\n%2\t\tdev/nav\ttde\t/new/tde nav\n\
+                    %3\t1\t\tzsh\t/new/tde nav\n%4\t\t\ttde\t/new/tde nav\n";
+        let ids = |marks: Vec<super::Marked>| marks.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        let mut both = super::marked_panes_many(list, 2, "", "nav").into_iter();
+        assert_eq!(ids(both.next().expect("first")), ["%1"]);
+        assert_eq!(ids(both.next().expect("second")), ["%2"]);
+        assert!(both.next().is_none());
     }
 
     /// `nav.every_window` counts a nav from any tde build as a nav; a toggle only

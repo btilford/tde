@@ -38,7 +38,7 @@ replaces it.
 
 | Path | When |
 | ---- | ---- |
-| `$TDE_SOCKET` | set: the daemon gives it to the navs it opens (`nav.every_window`) |
+| `$TDE_SOCKET` | set: the daemon gives it to the navs it opens (`nav.every_window`), and they to the tde panes they open, never to a pane running your command |
 | `$XDG_RUNTIME_DIR/tde/tde.sock` | `XDG_RUNTIME_DIR` is set (most Linux sessions) |
 | `<state dir>/run/tde.sock` | otherwise (macOS) |
 

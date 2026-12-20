@@ -292,39 +292,27 @@ impl Panes for RexPanes {
         Ok(out)
     }
 
-    /// Rex has no window options: the seen windows are lines of a file in the
-    /// state dir ([`SEEN_FILE`]).
-    fn seen(&self, window: &str) -> Result<bool> {
-        Ok(read_seen()?.iter().any(|w| w == window))
+    /// Every window and whether it was seen: one read of the seen file. Rex has
+    /// no window options: the seen windows are lines of a file in the state dir
+    /// ([`SEEN_FILE`]).
+    fn windows_seen(&self) -> Result<Vec<(String, bool)>> {
+        let windows = self.all_windows()?;
+        let seen = read_seen(&seen_path()?, &server_key())?;
+        Ok(windows
+            .into_iter()
+            .map(|w| {
+                let s = seen.contains(&w);
+                (w, s)
+            })
+            .collect())
     }
 
-    /// An append: a line under the size of a pipe buffer is written whole, so two
-    /// processes marking at once lose neither.
     fn set_seen(&self, window: &str) -> Result<()> {
-        use std::io::Write as _;
-        if read_seen()?.iter().any(|w| w == window) {
-            return Ok(());
-        }
-        let path = seen_path()?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        }
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .with_context(|| format!("opening {}", path.display()))?;
-        f.write_all(format!("{window}\n").as_bytes())
-            .with_context(|| format!("writing {}", path.display()))
+        add_seen(&seen_path()?, &server_key(), window)
     }
 
     fn prune_seen(&self, live: &[String]) -> Result<()> {
-        let seen = read_seen()?;
-        let kept: Vec<String> = seen.iter().filter(|w| live.contains(w)).cloned().collect();
-        if kept.len() != seen.len() {
-            write_seen(&kept)?;
-        }
-        Ok(())
+        prune_seen(&seen_path()?, &server_key(), live)
     }
 
     /// Not the status bar: the Rex app gives a block at least about 5 rows, so a
@@ -343,11 +331,35 @@ impl Panes for RexPanes {
     }
 
     fn marked_by_any(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
+        Ok(self
+            .marked_many_by_any(window, &[mark], word)?
+            .pop()
+            .unwrap_or_default())
+    }
+
+    /// One view of the window for every mark, and each block's program asked once.
+    fn marked_many_by_any(
+        &self,
+        window: &str,
+        marks: &[&str],
+        word: &str,
+    ) -> Result<Vec<Vec<Marked>>> {
         let (_, w) = self.window_view(window)?;
-        // Any program counts; a server that cannot say is taken at the label's word.
-        Ok(labeled(&w, mark, word)
-            .into_iter()
-            .filter(|m| !matches!(self.child(&m.id), Ok(None)))
+        let mut runs: HashMap<String, bool> = HashMap::new();
+        Ok(marks
+            .iter()
+            .map(|mark| {
+                labeled(&w, mark, word)
+                    .into_iter()
+                    // Any program counts; a server that cannot say is taken at the
+                    // label's word.
+                    .filter(|m| {
+                        *runs
+                            .entry(m.id.clone())
+                            .or_insert_with(|| !matches!(self.child(&m.id), Ok(None)))
+                    })
+                    .collect()
+            })
             .collect())
     }
 
@@ -370,9 +382,12 @@ impl Panes for RexPanes {
         let (cols, rows) = self.size_of(&w)?;
         let whole = if split.side.beside() { cols } else { rows };
         let word = surface_word(argv);
-        let options = block_options(argv, std::env::current_dir().ok().as_deref(), |k| {
-            std::env::var(k).ok().filter(|v| !v.is_empty())
-        });
+        let options = block_options(
+            argv,
+            crate::peek::runs_tde(argv),
+            std::env::current_dir().ok().as_deref(),
+            |k| std::env::var(k).ok().filter(|v| !v.is_empty()),
+        );
         let input = json!({
             "session_id": session,
             "anchor_id": anchor,
@@ -579,10 +594,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// - Without a login shell the block gets the server's environment, so it gets this
 ///   command's `PATH` (git, rex and the rest, found as here), `$REX_SERVER` (the
 ///   surface talks to this server), and what a tmux split gets passed on
-///   ([`crate::peek::PASSED_ON`]: the same home, state and config); `$REX_BIN_DIR`
-///   goes in front of `PATH`, for `rex`.
+///   ([`crate::peek::passed_on`]: the same home, state and config, and the daemon
+///   when `tde` says the block runs tde); `$REX_BIN_DIR` goes in front of `PATH`,
+///   for `rex`.
 fn block_options(
     argv: &[String],
+    tde: bool,
     cwd: Option<&Path>,
     var: impl Fn(&str) -> Option<String>,
 ) -> Value {
@@ -591,9 +608,12 @@ fn block_options(
         options["cwd"] = json!(cwd.display().to_string());
     }
     let mut env = serde_json::Map::new();
-    for k in ["PATH", "REX_SERVER"].iter().chain(&crate::peek::PASSED_ON) {
+    for k in ["PATH", "REX_SERVER"]
+        .into_iter()
+        .chain(crate::peek::passed_on(tde))
+    {
         if let Some(v) = var(k) {
-            env.insert((*k).to_owned(), json!(v));
+            env.insert(k.to_owned(), json!(v));
         }
     }
     if !env.is_empty() {
@@ -644,7 +664,6 @@ fn labeled(window: &Value, mark: &str, word: &str) -> Vec<Marked> {
         .collect()
 }
 
-/// The window `id` of a session's view.
 /// The ids of a session view's windows.
 fn window_ids(view: &Value) -> impl Iterator<Item = String> + '_ {
     view.get("windows")
@@ -655,37 +674,105 @@ fn window_ids(view: &Value) -> impl Iterator<Item = String> + '_ {
 }
 
 /// The state file of the Rex windows `nav.every_window` has seen, one
-/// `<session id> <window id>` a line.
+/// `<server>\t<session id> <window id>` a line, `<server>` as `$REX_SERVER` names
+/// it ([`server_key`]). A line with no tab (an older build's) is the local
+/// server's.
 const SEEN_FILE: &str = "nav-seen-rex";
 
 fn seen_path() -> Result<PathBuf> {
     Ok(tde_store::state_dir()?.join(SEEN_FILE))
 }
 
-fn read_seen() -> Result<Vec<String>> {
-    let path = seen_path()?;
-    match std::fs::read_to_string(&path) {
+/// The Rex server this command talks to, as the seen file keys it: `$REX_SERVER`,
+/// or empty for the local one.
+fn server_key() -> String {
+    std::env::var("REX_SERVER")
+        .ok()
+        .filter(|s| !s.is_empty() && !s.contains(['\t', '\n']))
+        .unwrap_or_default()
+}
+
+/// The lines of the seen file at `path` as (server, window).
+fn read_seen_lines(path: &Path) -> Result<Vec<(String, String)>> {
+    match std::fs::read_to_string(path) {
         Ok(s) => Ok(s
             .lines()
             .filter(|l| !l.is_empty())
-            .map(str::to_owned)
+            .map(|l| match l.split_once('\t') {
+                Some((server, w)) => (server.to_owned(), w.to_owned()),
+                None => (String::new(), l.to_owned()),
+            })
             .collect()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
 }
 
-/// Replace the file with `seen` through a rename, so a reader never sees it half
-/// written.
-fn write_seen(seen: &[String]) -> Result<()> {
-    let path = seen_path()?;
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut text = seen.join("\n");
-    text.push('\n');
-    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))
+/// The windows of `server` the seen file at `path` holds.
+fn read_seen(path: &Path, server: &str) -> Result<std::collections::HashSet<String>> {
+    Ok(read_seen_lines(path)?
+        .into_iter()
+        .filter(|(s, _)| s == server)
+        .map(|(_, w)| w)
+        .collect())
 }
 
+/// The seen file at `path` locked for this process alone, until the guard is
+/// dropped: a prune's read and rename, and a mark's read and append, never
+/// interleave, so neither loses the other's line. The lock is on a file of its
+/// own, since a prune replaces the seen file.
+fn lock_seen(path: &Path) -> Result<std::fs::File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let lock = path.with_extension("lock");
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)
+        .with_context(|| format!("opening {}", lock.display()))?;
+    f.lock()
+        .with_context(|| format!("locking {}", lock.display()))?;
+    Ok(f)
+}
+
+/// Mark `window` of `server` seen in the file at `path`, once.
+fn add_seen(path: &Path, server: &str, window: &str) -> Result<()> {
+    use std::io::Write as _;
+    let _lock = lock_seen(path)?;
+    if read_seen(path, server)?.contains(window) {
+        return Ok(());
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    f.write_all(format!("{server}\t{window}\n").as_bytes())
+        .with_context(|| format!("writing {}", path.display()))
+}
+
+/// Forget the windows of `server` not in `live`; every other server's lines are
+/// kept as they are.
+fn prune_seen(path: &Path, server: &str, live: &[String]) -> Result<()> {
+    let _lock = lock_seen(path)?;
+    let lines = read_seen_lines(path)?;
+    let kept: Vec<&(String, String)> = lines
+        .iter()
+        .filter(|(s, w)| s != server || live.contains(w))
+        .collect();
+    if kept.len() == lines.len() {
+        return Ok(());
+    }
+    // Through a rename, so a reader never sees it half written.
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let text: String = kept.iter().map(|(s, w)| format!("{s}\t{w}\n")).collect();
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// The window `id` of a session's view.
 fn window_in<'a>(view: &'a Value, id: &str) -> Option<&'a Value> {
     view.get("windows")?
         .as_array()?
@@ -919,6 +1006,77 @@ fn path_to<'a>(node: &'a Value, block: &str, path: &mut Vec<(&'a Value, &'static
 
 #[cfg(test)]
 mod tests {
+    /// A seen file of its own, in a scratch dir.
+    fn seen_file(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("tde-rex-seen-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir.join(super::SEEN_FILE)
+    }
+
+    /// The seen file keys each window by its server: a fill on one server prunes
+    /// its own windows only, and a line an older build wrote is the local
+    /// server's.
+    #[test]
+    fn seen_windows_are_kept_per_server() {
+        let path = seen_file("per-server");
+        std::fs::write(&path, "$1 @old\n").expect("an older build's line");
+        let a = "unix:///path/to/a.sock";
+        let b = "unix:///path/to/b.sock";
+        super::add_seen(&path, a, "$1 @1").expect("mark");
+        super::add_seen(&path, a, "$1 @1").expect("mark again");
+        super::add_seen(&path, b, "$1 @1").expect("mark");
+        super::add_seen(&path, b, "$1 @2").expect("mark");
+        let read = |server| {
+            let mut v: Vec<String> = super::read_seen(&path, server)
+                .expect("read")
+                .into_iter()
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(read(a), ["$1 @1"]);
+        assert_eq!(read(b), ["$1 @1", "$1 @2"]);
+        assert_eq!(read(""), ["$1 @old"]);
+        // Server a now has no windows: only its line goes.
+        super::prune_seen(&path, a, &[]).expect("prune");
+        assert!(read(a).is_empty());
+        assert_eq!(read(b), ["$1 @1", "$1 @2"]);
+        assert_eq!(read(""), ["$1 @old"]);
+        super::prune_seen(&path, b, &["$1 @2".to_owned()]).expect("prune");
+        assert_eq!(read(b), ["$1 @2"]);
+    }
+
+    /// A prune and marks made at once lose no mark: the read, rewrite and rename
+    /// of a prune never interleave with an append.
+    #[test]
+    fn a_prune_loses_no_concurrent_mark() {
+        let path = &seen_file("concurrent");
+        let server = "";
+        let marks: Vec<String> = (0..200).map(|n| format!("$1 @{n}")).collect();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..200 {
+                    // Every mark made so far is live: a prune must keep all.
+                    let live = marks.clone();
+                    // A line the prune drops each time, so it rewrites the file.
+                    super::add_seen(path, server, "$9 @gone").expect("mark");
+                    super::prune_seen(path, server, &live).expect("prune");
+                }
+            });
+            for chunk in marks.chunks(50) {
+                s.spawn(move || {
+                    for m in chunk {
+                        super::add_seen(path, server, m).expect("mark");
+                    }
+                });
+            }
+        });
+        let seen = super::read_seen(path, server).expect("read");
+        let lost: Vec<&String> = marks.iter().filter(|m| !seen.contains(*m)).collect();
+        assert!(lost.is_empty(), "lost {} marks: {lost:?}", lost.len());
+    }
+
     #[test]
     fn a_missing_block_target_is_gone() {
         let e = anyhow::anyhow!("rex block: Error: block target \"block:01a2b3\" not found");
@@ -1066,7 +1224,7 @@ mod tests {
             "REX_BIN_DIR" => Some("/path/to/Rex/bin".to_owned()),
             _ => None,
         };
-        let o = block_options(&argv, Some(Path::new("/path/to/project")), vars);
+        let o = block_options(&argv, true, Some(Path::new("/path/to/project")), vars);
         assert_eq!(
             o,
             json!({
@@ -1077,11 +1235,27 @@ mod tests {
             })
         );
         // Nothing to pass on: no env at all, rather than an empty one.
-        let bare = block_options(&argv, None, |_| None);
+        let bare = block_options(&argv, true, None, |_| None);
         assert_eq!(
             bare,
             json!({ "shell": "none", "login": false, "command": ["/path/to/tde", "nav"] })
         );
+    }
+
+    /// The daemon that opened a nav is passed on to a block running tde, never to
+    /// one running the user's command.
+    #[test]
+    fn only_a_block_running_tde_gets_the_daemon() {
+        let vars = |k: &str| match k {
+            "TDE_SOCKET" => Some("/path/to/run/tde.sock".to_owned()),
+            "TDE_STATE_DIR" => Some("/path/to/state".to_owned()),
+            _ => None,
+        };
+        let tde = block_options(&["/path/to/tde".to_owned()], true, None, vars);
+        assert_eq!(tde["env"]["TDE_SOCKET"], "/path/to/run/tde.sock");
+        let cmd = block_options(&["cargo".to_owned(), "test".to_owned()], false, None, vars);
+        assert_eq!(cmd["env"]["TDE_STATE_DIR"], "/path/to/state");
+        assert!(cmd["env"].get("TDE_SOCKET").is_none(), "{cmd}");
     }
 
     #[test]

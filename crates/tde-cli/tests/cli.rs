@@ -30,6 +30,9 @@ fn spawn(program: impl AsRef<std::ffi::OsStr>) -> Command {
     for v in MUX_VARS {
         cmd.env_remove(v);
     }
+    // A daemon's socket, set in a pane a `nav.every_window` daemon opened: a test
+    // that sets its own state directory must never reach that daemon.
+    cmd.env_remove("TDE_SOCKET");
     // Surfaces read panes from a running `tde daemon`, found under
     // `$XDG_RUNTIME_DIR`: never the user's, also for a tde started inside a private
     // tmux server, which passes its own environment on. No daemon runs here.
@@ -8091,6 +8094,120 @@ fn nav_fill_keeps_one_nav_in_every_window_and_a_closed_one_closed() {
             "#{session_name} #{window_id} #{pane_id} #{@tde-nav} #{pane_current_command}"
         ])
     );
+}
+
+/// `nav.every_window` and `--toggle`: a nav an older tde build runs is the nav to
+/// close, as `--fill` counts it, not a reason to open a second; and a window is
+/// marked seen only once the toggle did what was asked there, so one whose nav
+/// failed to open is left to a later fill.
+#[cfg(unix)]
+#[test]
+fn nav_toggle_with_every_window_counts_an_older_builds_nav() {
+    let dir = scratch("nav-toggle-every");
+    let Some(t) = PrivateTmux::start_sized("navold", "sleep 60", 120) else {
+        return;
+    };
+    std::fs::write(dir.join("every.yaml"), "nav:\n  every_window: true\n").expect("config");
+    // An older build: another tde binary, at another path.
+    std::fs::create_dir_all(dir.join("old")).expect("mkdir");
+    let old = dir.join("old/tde");
+    std::fs::copy(env!("CARGO_BIN_EXE_tde"), &old).expect("copy tde");
+    let home = dir.display();
+    let tde = |exe: &str, args: &str| {
+        format!(
+            "env -u REX_SESSION -u REX_BLOCK -u REX_SERVER -u ZELLIJ -u ZELLIJ_SESSION_NAME \
+             HOME={home} XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state \
+             TDE_CONFIG={home}/every.yaml XDG_RUNTIME_DIR={home}/run {exe} {args}"
+        )
+    };
+    let nav = t
+        .tmux(&[
+            "split-window",
+            "-h",
+            "-d",
+            "-t",
+            "%0",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            // `exec`: the pane runs tde itself, as a nav tde opened does.
+            &format!("exec {}", tde(old.to_str().expect("utf-8"), "nav")),
+        ])
+        .trim()
+        .to_owned();
+    t.tmux(&["set-option", "-p", "-t", &nav, "@tde-nav", "1"]);
+    t.wait_for(&nav, "need you");
+    let ids = |target: &str| t.tmux(&["list-panes", "-t", target, "-F", "#{pane_id}"]);
+    let seen = |target: &str| {
+        t.tmux(&["show-options", "-wqv", "-t", target, "@tde-nav-seen"])
+            .trim()
+            .to_owned()
+    };
+    let toggle = |pane: &str| {
+        t.tmux_output(&[
+            "run-shell",
+            &format!(
+                "TMUX_PANE={pane} {}",
+                tde(env!("CARGO_BIN_EXE_tde"), "nav --toggle")
+            ),
+        ])
+    };
+    let o = toggle("%0");
+    assert!(o.status.success(), "{}", stderr(&o));
+    for _ in 0..50 {
+        if ids("%0").lines().count() == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(
+        ids("%0").trim(),
+        "%0",
+        "the older nav is closed, none opened"
+    );
+    assert_eq!(seen("%0"), "1");
+    // A window too narrow for any split: the toggle fails there, and the window
+    // is not seen.
+    let tiny = t
+        .tmux(&[
+            "new-session",
+            "-d",
+            "-s",
+            "tiny",
+            "-x",
+            "2",
+            "-y",
+            "30",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "sleep 60",
+        ])
+        .trim()
+        .to_owned();
+    let o = toggle(&tiny);
+    assert!(!o.status.success(), "the toggle failed there");
+    assert_eq!(ids(&tiny).lines().count(), 1, "{}", ids(&tiny));
+    assert_eq!(seen(&tiny), "", "a failed toggle leaves the window unseen");
+    // A fill leaves it too, and says so with its own exit code: the daemon runs
+    // a fill again later only on that code.
+    let o = bin()
+        .args([
+            "--config",
+            dir.join("every.yaml").to_str().expect("utf-8"),
+            "nav",
+            "--fill",
+            "tmux",
+        ])
+        .env("HOME", &dir)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .env("XDG_RUNTIME_DIR", dir.join("run"))
+        .env("TMUX", t.tmux_var())
+        .output()
+        .expect("fill");
+    assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
+    assert_eq!(seen(&tiny), "");
 }
 
 /// `nav.every_window` end to end: the daemon, with no surface asking it anything,
