@@ -65,7 +65,7 @@ impl Anchors {
 pub struct ListedPlan {
     /// Its name, for example `Plans/api-v2.md`.
     pub name: String,
-    /// `plan` (the default) or `handoff`.
+    /// What it is: free text, `plan` when unset (for example `handoff`).
     #[serde(default = "plan_kind")]
     pub kind: String,
     /// Its tasks, in order: a string, or `{text, done}`.
@@ -168,7 +168,8 @@ pub fn read_list(
     Ok((out, warnings))
 }
 
-/// One entry: the list's keys taken out (unless hidden), the rest read as a ticket.
+/// One entry: the list's keys taken out (unless hidden) before the source's `map`
+/// runs, so `map` cannot rename a key onto them; the rest read as a ticket.
 fn read_entry(mut entry: Value, source: &SourceConfig) -> Result<ListedTicket, String> {
     let Value::Object(obj) = &mut entry else {
         return Err("expected a JSON object".to_owned());

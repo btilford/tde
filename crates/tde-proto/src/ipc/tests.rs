@@ -389,6 +389,7 @@ fn get_work_items() {
             items: vec![ListedItem {
                 source: "notes".into(),
                 item: ticket,
+                stale: Some("exited with 3".into()),
             }],
             stale: Some("other: exited with 3".into()),
             warnings: vec!["notes: entry 2 is skipped: expected a JSON object".into()],
@@ -397,7 +398,7 @@ fn get_work_items() {
     );
     reply.v = 6;
     pin(
-        r#"{"v":6,"id":8,"ok":true,"result":{"type":"work_items","items":[{"source":"notes","item":{"ticket":{"id":"DEMO-7","title":"Paint","type":"story"},"size":"M","plans":[{"name":"Plans/paint.md","kind":"plan","tasks":["primer"]}],"anchors":{"branches":["feat/paint"]}}}],"stale":"other: exited with 3","warnings":["notes: entry 2 is skipped: expected a JSON object"],"pending":true}}"#,
+        r#"{"v":6,"id":8,"ok":true,"result":{"type":"work_items","items":[{"source":"notes","item":{"ticket":{"id":"DEMO-7","title":"Paint","type":"story"},"size":"M","plans":[{"name":"Plans/paint.md","kind":"plan","tasks":["primer"]}],"anchors":{"branches":["feat/paint"]}},"stale":"exited with 3"}],"stale":"other: exited with 3","warnings":["notes: entry 2 is skipped: expected a JSON object"],"pending":true}}"#,
         &reply,
     );
 }

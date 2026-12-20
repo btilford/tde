@@ -21,7 +21,7 @@
 //! [`TicketWork`] that runs the commands, by the same rules, for every surface. When
 //! the remote does not answer, the sources run here as above.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -471,10 +471,22 @@ pub struct Listing {
     /// Why some of `items` are an older copy, or missing: each failed source's
     /// last error. [`NO_LIST`] when no source lists.
     pub stale: Option<String>,
+    /// The last error of each source whose last run failed, by source name: its
+    /// items in `items` are an older copy, the other sources' are not.
+    pub failed: BTreeMap<String, String>,
     /// Entries the sources printed that were skipped, and why.
     pub warnings: Vec<String>,
     /// A list command runs now.
     pub running: bool,
+}
+
+impl Listing {
+    /// The same listing as if no list command ran now: what says whether a run
+    /// changed anything.
+    fn settled(mut self) -> Self {
+        self.running = false;
+        self
+    }
 }
 
 /// One source's last list.
@@ -689,7 +701,16 @@ impl Shared {
     /// Run every due list command, in order, and record each answer. Announced
     /// when the listing changed.
     fn run_lists(&self) {
-        let before = self.listing(&self.lock());
+        /// Clears `listing` however the run ends, a panicking list included, so
+        /// a later call can start one again.
+        struct Done<'a>(&'a Shared);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.lock().listing = false;
+            }
+        }
+        let done = Done(self);
+        let before = self.listing(&self.lock()).settled();
         for s in self.listers() {
             if !self.list_due_one(&self.lock(), s, Instant::now()) {
                 continue;
@@ -706,10 +727,10 @@ impl Shared {
                 Err(err) => e.error = Some(err.to_string()),
             }
         }
+        drop(done);
         let mut st = self.lock();
-        st.listing = false;
         st.changed = true;
-        let after = self.listing(&st);
+        let after = self.listing(&st).settled();
         drop(st);
         if before != after
             && let Some(f) = self.on_change.get()
@@ -739,6 +760,7 @@ impl Shared {
             };
             if let Some(err) = &e.error {
                 errors.push(format!("{}: {err}", s.name));
+                out.failed.insert(s.name.clone(), err.clone());
             }
             let Some((items, warnings)) = &e.items else {
                 continue;

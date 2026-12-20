@@ -127,8 +127,8 @@ pub struct ListedWork {
 }
 
 impl ListedWork {
-    /// The work items of `listing` on `host`, each marked stale when the listing
-    /// is.
+    /// The work items of `listing` on `host`, each marked stale when the last run
+    /// of its own source failed.
     pub fn new(listing: &Listing, host: &HostId) -> Self {
         let by_item = listing
             .items
@@ -138,7 +138,7 @@ impl ListedWork {
                 let mut w = listed.to_work_item();
                 w.item = Some(id.clone());
                 w.origin = Some(format!("listed by {source}"));
-                w.stale.clone_from(&listing.stale);
+                w.stale = listing.failed.get(source).cloned();
                 (id, w)
             })
             .collect();

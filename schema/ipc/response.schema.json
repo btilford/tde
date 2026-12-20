@@ -1205,6 +1205,13 @@
         "source": {
           "description": "The `tickets.sources[].name` that listed it.",
           "type": "string"
+        },
+        "stale": {
+          "description": "Why it is an older copy: its source's last run failed. Absent when current.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1219,7 +1226,7 @@
       "properties": {
         "kind": {
           "default": "plan",
-          "description": "`plan` (the default) or `handoff`.",
+          "description": "What it is: free text, `plan` when unset (for example `handoff`).",
           "type": "string"
         },
         "name": {
@@ -1826,7 +1833,7 @@
               "type": "string"
             },
             "warnings": {
-              "description": "Entries the sources printed that were skipped, and why.",
+              "description": "Entries the sources printed that were skipped, and why; and, when the\nlisting would not fit in one line ([`MAX_LINE_BYTES`]), how many items\nwere left out of `items` (the last ones).",
               "items": {
                 "type": "string"
               },

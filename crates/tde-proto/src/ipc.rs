@@ -74,7 +74,8 @@
 //!   surfaces read the multiplexer themselves. A request of version 4 or before with
 //!   `default_server` is rejected as an unknown field.
 //! - 6: `get work_items`, the open work items of every ticket source with a `list`
-//!   command, answered as `work_items`: each item with the source that listed it.
+//!   command, answered as `work_items`: each item with the source that listed it,
+//!   cut to fit one line, with a warning saying how many were left out.
 //!   The daemon runs the list commands for every surface, by the sources'
 //!   `cache_ttl`, and says `changed: work_items` when the listing changed. A
 //!   request of version 5 or before with it is rejected as an unknown value.
@@ -501,6 +502,9 @@ pub struct ListedItem {
     pub source: String,
     /// The work item.
     pub item: ListedTicket,
+    /// Why it is an older copy: its source's last run failed. Absent when current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale: Option<String>,
 }
 
 // ── Push records ───────────────────────────────────────────────────────────────
@@ -1058,7 +1062,9 @@ pub enum Reply {
         /// error. Absent when every list is current.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stale: Option<String>,
-        /// Entries the sources printed that were skipped, and why.
+        /// Entries the sources printed that were skipped, and why; and, when the
+        /// listing would not fit in one line ([`MAX_LINE_BYTES`]), how many items
+        /// were left out of `items` (the last ones).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         warnings: Vec<String>,
         /// A list command runs now: `changed: work_items` says when it lands.

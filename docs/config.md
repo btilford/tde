@@ -1543,11 +1543,15 @@ It prints a JSON array. Each entry is a ticket in the format below (`id` require
 ```
 
 - `size`: a string or a number, shown as `size M` after the type and status.
-- `plans`: `{name, kind?, tasks}`; `kind` is `plan` (the default) or `handoff`, a task
-  is a string or `{text, done}`. The card's `next:` is the first task not done, and
+- `plans`: `{name, kind?, tasks}`; `kind` is free text, `plan` when unset (a
+  `handoff`, say), and a task is a string or `{text, done}`. The card's `next:` is the first task not done, and
   its progress counts them all.
 - `anchors`: the branches and worktree directories (absolute, or `~/...`) the work
   item is on, matched exactly.
+
+These three keys are taken out of an entry before `map` runs, so `map` cannot
+rename a source's own key onto them: the list command must print them under these
+names. `hide: [size]` (or `plans`, `anchors`) drops one.
 
 A work item **tracks** each worktree whose ticket id tde infers as the sidebar does
 ([below](#which-ticket-a-pane-shows): the stored link, the branch, then the path), and
@@ -1556,8 +1560,11 @@ sessions. A work item that tracks nothing yet still gets a card.
 
 The output is untrusted. More than 4 MiB is an error. An entry that is not valid, or
 repeats an id, is skipped and the rest load; the dashboard's status line says why.
-Past 1000 entries the rest are skipped. When a later run fails, the last good list
-stays, marked stale. When two sources list one id, the first source wins. A source
+Past 1000 entries the rest are skipped. Through a daemon, the whole listing must also
+fit in one 256 KiB IPC line: when it does not, the daemon answers the first items that
+fit and the status line says how many were left out (keep descriptions and comments
+out of a list; the sidebar fetches them by id). When a later run fails, that source's
+last good list stays, its items marked stale; other sources' items are not. When two sources list one id, the first source wins. A source
 with no `list` adds no work items; a source with only `list` still needs `command`.
 
 ### Layout: cards and tabs

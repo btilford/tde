@@ -196,6 +196,73 @@ fn the_first_source_to_list_an_id_wins() {
 }
 
 #[test]
+fn a_refresh_that_lists_the_same_items_announces_nothing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = scratch("quiet");
+    let prog = lister(&dir, LIST);
+    let mut s = source("notes", &[prog.to_str().expect("utf-8")]);
+    s.cache_ttl = Span(Duration::ZERO);
+    let told = Arc::new(AtomicUsize::new(0));
+    let t = Arc::clone(&told);
+    let work = TicketWork::new(setup(vec![s], &dir))
+        .blocking()
+        .on_change(move || {
+            t.fetch_add(1, Ordering::SeqCst);
+        });
+    work.listing();
+    assert_eq!(told.load(Ordering::SeqCst), 1, "the first list arrived");
+    work.listing();
+    work.listing();
+    assert_eq!(runs(&dir), 3);
+    assert_eq!(
+        told.load(Ordering::SeqCst),
+        1,
+        "the same list again is quiet"
+    );
+    std::fs::write(dir.join("list.json"), "[]").expect("list");
+    work.listing();
+    assert_eq!(
+        told.load(Ordering::SeqCst),
+        2,
+        "a changed list is announced"
+    );
+}
+
+#[test]
+fn only_the_items_of_a_failing_source_are_stale() {
+    let (a, b) = (scratch("stale-a"), scratch("stale-b"));
+    let pa = lister(&a, r#"[{"id": "DEMO-7"}]"#);
+    let pb = lister(&b, r#"[{"id": "DEMO-8"}]"#);
+    let mut sa = source("a", &[pa.to_str().expect("utf-8")]);
+    let mut sb = source("b", &[pb.to_str().expect("utf-8")]);
+    sa.cache_ttl = Span(Duration::ZERO);
+    sb.cache_ttl = Span(Duration::ZERO);
+    let work = TicketWork::new(setup(vec![sa, sb], &a))
+        .blocking()
+        .failure_floor(Duration::ZERO);
+    work.listing();
+    std::fs::write(b.join("fail"), "").expect("fail");
+    let l = work.listing();
+    assert_eq!(l.items.len(), 2, "b's last good list stays");
+    assert_eq!(l.failed.keys().collect::<Vec<_>>(), ["b"]);
+    let w = ListedWork::new(&l, &host());
+    let of = |t: &str| {
+        w.by_item(&work_item_id(
+            &host(),
+            if t == "DEMO-7" { "a" } else { "b" },
+            &tde_core::TicketId::new(t).expect("id"),
+        ))
+        .expect("item")
+    };
+    assert_eq!(of("DEMO-7").stale, None);
+    assert!(
+        of("DEMO-8")
+            .stale
+            .is_some_and(|s| s.contains("no list today"))
+    );
+}
+
+#[test]
 fn no_list_source_says_so_and_runs_nothing() {
     let dir = scratch("none");
     let work = TicketWork::new(setup(vec![source("plain", &[])], &dir)).blocking();
@@ -378,7 +445,8 @@ fn a_work_item_takes_its_first_worktrees_profile_and_never_crosses_one() {
 fn listed_work_answers_by_item_with_kind_status_size_and_plan() {
     let home = scratch("by-item");
     let mut l = listing(&home);
-    l.stale = Some("notes: no list today".to_owned());
+    l.failed
+        .insert("notes".to_owned(), "no list today".to_owned());
     let work = ListedWork::new(&l, &host());
     let id = work_item_id(
         &host(),
@@ -389,7 +457,7 @@ fn listed_work_answers_by_item_with_kind_status_size_and_plan() {
     assert_eq!(w.item.as_ref(), Some(&id));
     assert_eq!(w.meta, ["story", "in-progress", "size M"]);
     assert_eq!(w.plans[0].tasks.len(), 3);
-    assert_eq!(w.stale.as_deref(), Some("notes: no list today"));
+    assert_eq!(w.stale.as_deref(), Some("no list today"));
     assert!(
         work.by_item(&ItemId::new("work_item:my-host:notes/NOPE-1"))
             .is_none()

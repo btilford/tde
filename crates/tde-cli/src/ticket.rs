@@ -157,6 +157,10 @@ impl tde_adapters::tickets::Remote for ViaDaemon {
                 warnings,
                 pending,
             }) => Some(tde_adapters::tickets::Listing {
+                failed: items
+                    .iter()
+                    .filter_map(|i| Some((i.source.clone(), i.stale.clone()?)))
+                    .collect(),
                 items: items.into_iter().map(|i| (i.source, i.item)).collect(),
                 stale,
                 warnings,
