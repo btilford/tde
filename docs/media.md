@@ -52,8 +52,11 @@ Type "]"
 Shot portal-my-state
 ```
 
-Options on the `@scene` line: `sizes=` (default: all four) and `args=` (extra
-`tde portal` arguments, e.g. `args=--profile work`). Run one scene with
+Options on the `@scene` line: `sizes=` (default: all four), `cmd=` (the `tde`
+command to run instead of `portal`, e.g. `cmd=nav`) and `args=` (its extra
+arguments, e.g. `args=--profile work`). `cmd=none` runs nothing: the scene starts
+what it shows itself (`Hide` first, so the setup is not captured) and must leave a
+bare shell prompt when it ends, as `nav-every-window` does with its private tmux. Run one scene with
 `scripts/media.py shots --scene my-state`. A full run deletes and recreates every
 PNG under `target/media/shots/`, so a shot removed from the scenes disappears too.
 

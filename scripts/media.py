@@ -8,8 +8,8 @@
     scripts/media.py mr [--print]               media section of this branch's MR
 
 Screenshots come from the scene files in docs/tapes/scenes/. Each `@scene` block runs
-in a fresh `tde <cmd> --fake` (the portal unless the scene says `cmd=`) at every size
-it lists, and each `Shot <name>` line becomes target/media/shots/<name>-<cols>.png.
+in a fresh `tde <cmd> --fake` (the portal unless the scene says `cmd=`; `cmd=none`
+starts nothing, for a scene that sets up what it shows itself) at every size it lists, and each `Shot <name>` line becomes target/media/shots/<name>-<cols>.png.
 Those are validation captures: compare them with the mockups, never commit them.
 
 Only the shots listed in docs/tapes/docs-shots.txt are committed, to docs/screenshots/:
@@ -186,7 +186,11 @@ def size_tape(cols: int, scenes: list[Scene]) -> Path:
     for scene in scenes:
         if cols not in scene.sizes:
             continue
-        lines += ["Hide", f'Type "clear; tde {scene.cmd} --fake {scene.args}"', "Enter", "Sleep 1.5s", "Show"]
+        if scene.cmd == "none":
+            # The scene starts what it shows itself, and leaves a bare prompt.
+            lines += ["Hide", 'Type "clear"', "Enter", "Sleep 300ms"]
+        else:
+            lines += ["Hide", f'Type "clear; tde {scene.cmd} --fake {scene.args}"', "Enter", "Sleep 1.5s", "Show"]
         for cmd in scene.body:
             if cmd.startswith("Shot "):
                 name = cmd[5:].strip()
