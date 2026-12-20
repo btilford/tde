@@ -1299,3 +1299,70 @@ fn spawned_from_refuses_anything_but_a_session_id_on_a_private_server() {
     assert_eq!(t.spawned_from(""), None);
     assert_eq!(t.spawned_from("raw"), None);
 }
+
+#[test]
+fn a_window_renamed_by_its_pane_or_its_id_keeps_a_hostile_name_whole_on_a_private_server() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    let tmux = server.adapter(Env::default());
+    let items = tmux.snapshot().expect("snapshot");
+    let mut bridge = MuxBridge::new(
+        Box::new(server.adapter(Env::default())),
+        &items,
+        cwd.display().to_string(),
+    );
+    let ids = server.tmux(&[
+        "display-message",
+        "-p",
+        "-t",
+        "=seed:",
+        "#{window_id} #{pane_id}",
+    ]);
+    let (window, pane) = ids.trim().split_once(' ').expect("ids");
+    let name_now = || server.tmux(&["display-message", "-p", "-t", window, "#{window_name}"]);
+    let target = |kind: &str, key: &str| Target {
+        id: ItemId::new(format!("{kind}:host-a:tmux/{key}")),
+        name: "seed".to_owned(),
+        path: None,
+    };
+    // Each name reaches tmux as one argument: no shell reads it, and tmux does
+    // not read it as a target, a flag or a format.
+    for name in [
+        "a;b $(touch pwned) `id`",
+        "#{session_name} #W",
+        "x -t =other",
+    ] {
+        bridge
+            .rename(&target("pane", pane), name)
+            .expect("by its pane");
+        assert_eq!(
+            name_now().trim_end_matches('\n'),
+            name,
+            "renamed through %N"
+        );
+    }
+    bridge
+        .rename(&target("window", window), "logs")
+        .expect("by its id");
+    assert_eq!(name_now().trim_end_matches('\n'), "logs");
+    assert!(!cwd.join("pwned").exists(), "no shell ran the name");
+    for bad in ["-x", "two\nlines", ""] {
+        bridge
+            .rename(&target("pane", pane), bad)
+            .expect_err("refused before tmux sees it");
+    }
+    assert_eq!(name_now().trim_end_matches('\n'), "logs", "unchanged");
+    // The rename shows in the next snapshot, read from tmux.
+    let snap = tmux.snapshot().expect("snapshot");
+    let w = snap
+        .iter()
+        .find(|i| i.id.as_str() == format!("window:host-a:tmux/{window}"))
+        .expect("the window");
+    assert_eq!(w.name, "logs");
+    // A session's new name is not read as a format either.
+    let seed = ItemId::new("session:host-a:tmux/seed");
+    let kept = tmux.rename(&seed, "#{pane_id}").expect("session");
+    assert_eq!(kept, ItemId::new("session:host-a:tmux/#{pane_id}"));
+}

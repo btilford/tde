@@ -21,8 +21,8 @@ use tde_core::{
 use tde_core::spawn::SpawnParent;
 
 use super::{
-    Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, check_name, place, spawn,
-    tmux_control,
+    Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, check_name, check_rename, place,
+    spawn, tmux_control,
 };
 use crate::{Adapter, AdapterError, Runner};
 
@@ -657,8 +657,17 @@ impl<R: Runner> Mux for Tmux<R> {
     }
 
     fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError> {
+        if let (EntityKind::Window | EntityKind::Pane, key) = self.ids.parse(session)? {
+            check_rename(MuxKind::Tmux, name)?;
+            // By id (`@N`, or `%N`, which tmux reads as the window holding the
+            // pane: tmux names no pane). Window ids survive a rename, and a renamed
+            // window stops following its program's name.
+            // tmux expands formats in a new name (`#W`, `#{…}`): `##` keeps a `#`.
+            self.tmux(&["rename-window", "-t", key, &place::tmux_literal(name)])?;
+            return Ok(session.clone());
+        }
         let key = self.ids.session(session)?;
-        check_name(MuxKind::Tmux, name)?;
+        check_rename(MuxKind::Tmux, name)?;
         check_not_id(name)?;
         // tmux rewrites `.` and `:` in a name, so rename by the session's `$N` id
         // and read back the name it kept.
@@ -674,7 +683,9 @@ impl<R: Runner> Mux for Tmux<R> {
             ])?;
             out.trim().to_owned()
         };
-        self.on_session(session, key, &["rename-session", "-t", &id, name])?;
+        // As for a window: tmux would expand `#{…}` in the name.
+        let literal = place::tmux_literal(name);
+        self.on_session(session, key, &["rename-session", "-t", &id, &literal])?;
         // The rename is done. A failed read-back must not report it as failed, which
         // would leave the caller's row on the old name: use the name tmux keeps.
         let kept = self
@@ -1808,6 +1819,47 @@ mod tests {
             let err = t.create(&new).expect_err("flag-like");
             assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
         }
+    }
+
+    #[test]
+    fn windows_and_panes_rename_their_window_by_id_and_names_stay_one_argument() {
+        let hostile = ["a;b", "$(touch x)", "two words", "#{pane_id} #W"];
+        let mut r = FixtureRunner::new();
+        for name in hostile {
+            // A `#` doubled: tmux expands formats in a name.
+            let sent = name.replace('#', "##");
+            r = r
+                .with(
+                    &key(&["rename-window", "-t", "@3", &sent]),
+                    CommandOutput::ok(""),
+                )
+                .with(
+                    &key(&["rename-window", "-t", "%7", &sent]),
+                    CommandOutput::ok(""),
+                );
+        }
+        let t = tmux(r, Env::default());
+        let window = ItemId::new("window:host-a:tmux/@3");
+        let pane = ItemId::new("pane:host-a:tmux/%7");
+        for name in hostile {
+            assert_eq!(
+                t.rename(&window, name).expect("window"),
+                window,
+                "ids survive"
+            );
+            assert_eq!(t.rename(&pane, name).expect("pane"), pane);
+        }
+        for bad in ["", "-x", "--help", "a\nb"] {
+            let err = t.rename(&pane, bad).expect_err("refused");
+            assert!(
+                matches!(err, AdapterError::BadName { .. }),
+                "{bad:?}: {err}"
+            );
+        }
+        let err = t
+            .rename(&ItemId::new("pane:host-a:rex/session:s/block:b"), "x")
+            .expect_err("foreign");
+        assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
     }
 
     /// tmux before 3.2 fails `new-session -e` and `new-window -e` outright: there a

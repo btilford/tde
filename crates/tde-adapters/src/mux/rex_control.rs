@@ -253,11 +253,8 @@ fn socket_path(server: Option<&str>) -> Option<String> {
         if s.starts_with('/') {
             return Some(s.to_owned());
         }
-        if let Some(p) = s
-            .strip_prefix("unix://")
-            .or_else(|| s.strip_prefix("unix:"))
-        {
-            return Some(p.to_owned());
+        if let Some(p) = unix_url_path(s) {
+            return Some(p);
         }
     }
     let out = rex(server)
@@ -267,11 +264,41 @@ fn socket_path(server: Option<&str>) -> Option<String> {
         .output()
         .ok()?;
     let status: Value = serde_json::from_slice(&out.stdout).ok()?;
-    status
-        .get("endpoint")?
-        .as_str()?
+    let endpoint = status.get("endpoint")?.as_str()?;
+    endpoint
+        .starts_with("unix://")
+        .then(|| unix_url_path(endpoint))?
+}
+
+/// The path of a `unix://` or `unix:` server address, percent-decoded: Rex sets
+/// `$REX_SERVER` to a URL, so the space in macOS's `Application Support` arrives as
+/// `%20`. A `%` not followed by two hex digits stays as it is. `None` when `s` is not
+/// such an address, or decodes to bytes that are not UTF-8.
+#[cfg(any(unix, test))]
+fn unix_url_path(s: &str) -> Option<String> {
+    let p = s
         .strip_prefix("unix://")
-        .map(str::to_owned)
+        .or_else(|| s.strip_prefix("unix:"))?;
+    let b = p.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && let (Some(hi), Some(lo)) = (
+                b.get(i + 1).copied().and_then(hex),
+                b.get(i + 2).copied().and_then(hex),
+            )
+        {
+            // Two hex digits are below 256.
+            out.push(u8::try_from(hi * 16 + lo).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// `rex events --json --all`, read line by line.
@@ -677,6 +704,46 @@ mod tests {
 
     fn session_event(inner: Value) -> Value {
         json!({"type": "session_event", "payload": {"session_id": "session:s", "event": inner}})
+    }
+
+    #[test]
+    fn a_unix_server_url_is_percent_decoded() {
+        // As Rex sets `$REX_SERVER` on macOS.
+        assert_eq!(
+            unix_url_path("unix:///path/to/Application%20Support/rex/server.sock").as_deref(),
+            Some("/path/to/Application Support/rex/server.sock")
+        );
+        assert_eq!(
+            unix_url_path("unix:/path/to/a%2fb%41.sock").as_deref(),
+            Some("/path/to/a/bA.sock")
+        );
+        // A `%` with no two hex digits after it is kept.
+        assert_eq!(
+            unix_url_path("unix:///path/100%/x%2").as_deref(),
+            Some("/path/100%/x%2")
+        );
+        assert_eq!(
+            unix_url_path("unix:///path/%C3%A9.sock").as_deref(),
+            Some("/path/\u{e9}.sock")
+        );
+        // Bytes that are not UTF-8, and addresses that are not Unix sockets.
+        assert_eq!(unix_url_path("unix:///path/%FF.sock"), None);
+        assert_eq!(unix_url_path("my-host"), None);
+        assert_eq!(unix_url_path("tcp://192.0.2.1:7000"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_url_names_its_decoded_socket_and_a_path_is_kept() {
+        assert_eq!(
+            socket_path(Some("unix:///path/to/Application%20Support/s.sock")).as_deref(),
+            Some("/path/to/Application Support/s.sock")
+        );
+        // A bare path is a path: a `%` in it is the file's own.
+        assert_eq!(
+            socket_path(Some("/path/to/a%20b.sock")).as_deref(),
+            Some("/path/to/a%20b.sock")
+        );
     }
 
     #[test]

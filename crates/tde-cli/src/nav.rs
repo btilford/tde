@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use clap::Args;
+use tde_adapters::conversations::SessionName;
 use tde_adapters::fake::{FAKE_MOVED_ON_AGENT, FAKE_MOVED_ON_MESSAGE, FAKE_NOW, FAKE_SLOW_AGENT};
 use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::{Adapter, Fake, LocalHost, Runner, SystemRunner};
@@ -164,6 +165,14 @@ impl NavSource for FakeSource {
 
     fn blocked_on(&self, agent: &ItemId) -> tde_tui::card::Read {
         fake_blocked_on(Fake::sample(), agent, false)
+    }
+
+    fn state_of(&self, agent: &ItemId) -> Result<Option<tde_core::State>, String> {
+        let items = Fake::sample().snapshot().map_err(|e| e.to_string())?;
+        Ok(items
+            .into_iter()
+            .find(|i| &i.id == agent)
+            .and_then(|i| i.state))
     }
 
     fn now(&self) -> i64 {
@@ -364,7 +373,18 @@ impl NavSource for LiveSource {
                     .map_err(String::as_str),
             );
         }
-        let mut items = found?.items;
+        let found = found?;
+        // A daemon answers but does not serve this nav's server: say so on every
+        // snapshot, after any other problem (the status line shows the first),
+        // rather than poll the multiplexer unseen.
+        if let Some(line) = found
+            .mux
+            .as_ref()
+            .and_then(|m| crate::panes::polling(m.kind()))
+        {
+            problems.push(line);
+        }
+        let mut items = found.items;
         // The nav's own pane is where you are reading this: not a row. It stays in
         // the snapshot as tde's own (chrome), which no row shows, so a close knows
         // that its session holds this nav and that tmux keeps the session for it.
@@ -377,17 +397,23 @@ impl NavSource for LiveSource {
                 }
             }
         }
+        let names = crate::conversation::SessionNames::shared();
+        let name_of = |p: &str, id: &str| names.get(p, id);
         let mut data = live_data(
             &self.config,
             self.filter,
             self.host.as_ref(),
             items,
             problems,
-            self.talks.as_ref(),
-            self.cursor
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
+            Reads {
+                talks: self.talks.as_ref(),
+                cursor: self
+                    .cursor
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+                names: Some(&name_of),
+            },
         )?;
         if let Some(path) = &self.run_from {
             crate::suggest::open_auto(path, &mut data.suggestions, unix_now());
@@ -413,6 +439,10 @@ impl NavSource for LiveSource {
 
     fn blocked_on(&self, agent: &ItemId) -> tde_tui::card::Read {
         blocked_now(agent)
+    }
+
+    fn state_of(&self, agent: &ItemId) -> Result<Option<tde_core::State>, String> {
+        state_now(agent, timeouts(&self.config))
     }
 
     fn now(&self) -> i64 {
@@ -443,21 +473,66 @@ impl NavSource for LiveSource {
     }
 }
 
+/// A session's name by program and session id ([`name_agents`]).
+pub(crate) type NameOf<'a> = dyn Fn(&str, &str) -> Option<SessionName> + 'a;
+
+/// What a snapshot reads from the agents' own stores, beyond the multiplexer and
+/// the status log. The nav and the context sidebar read; the status bar, which
+/// runs on every `tde status --line`, reads nothing ([`Reads::bar`]).
+#[derive(Default)]
+pub(crate) struct Reads<'a> {
+    /// The conversations of the agents whose rows show what they last said, read
+    /// through this ([`TalkCache`]) while `cursor` is on an agent.
+    pub(crate) talks: Option<&'a TalkCache>,
+    /// The agent under the nav's cursor.
+    pub(crate) cursor: Option<ItemId>,
+    /// Each agent's session name ([`name_agents`]).
+    pub(crate) names: Option<&'a NameOf<'a>>,
+}
+
+impl Reads<'_> {
+    /// The status bar's: no store is read.
+    pub(crate) fn bar() -> Self {
+        Self::default()
+    }
+}
+
 /// This machine's nav data from the items the multiplexer and host reported: the
 /// agents of the status log added in their panes, with the status machine's
 /// attention and what the user has seen. What the nav shows, and what the status
-/// bar counts `? N need you` from, so the two never disagree. With `talks`, the
-/// conversations of the agents whose rows show what they last said are read
-/// through it ([`TalkCache`]); the status bar passes none and reads no store.
+/// bar counts `? N need you` from, so the two never disagree. What it reads from
+/// the agents' stores is what `reads` asks for.
 pub(crate) fn live_data(
     config: &Config,
     filter: ProfileFilter,
     host: Option<&HostId>,
+    items: Vec<Item>,
+    problems: Vec<String>,
+    reads: Reads<'_>,
+) -> Result<NavData, String> {
+    let log = host.map(|h| (h, read_log().map_err(|e| format!("{e:#}"))));
+    data_with_log(config, filter, items, problems, &reads, log, history_marks)
+}
+
+/// The status log of one host, as [`read_log`] read it.
+type HostLog<'a> = (
+    &'a HostId,
+    Result<(Statuses, Vec<tde_store::Event>), String>,
+);
+
+/// [`live_data`] with the host's status log already read (`None` with no host),
+/// and History's marks read by `marks` when an agent's run needs them.
+fn data_with_log(
+    config: &Config,
+    filter: ProfileFilter,
     mut items: Vec<Item>,
     mut problems: Vec<String>,
-    talk_cache: Option<&TalkCache>,
-    cursor: Option<ItemId>,
+    reads: &Reads<'_>,
+    log: Option<HostLog<'_>>,
+    marks: fn(&mut Vec<String>) -> HistoryMarks,
 ) -> Result<NavData, String> {
+    let host = log.as_ref().map(|(h, _)| *h);
+    let (talk_cache, cursor) = (reads.talks, reads.cursor.clone());
     let mut viewed = HashSet::new();
     let mut attention = BTreeMap::new();
     let mut runs = BTreeMap::new();
@@ -466,8 +541,8 @@ pub(crate) fn live_data(
     let mut talked = std::collections::BTreeSet::new();
     let mut shells = BTreeMap::new();
     let mut suggestions = Vec::new();
-    if let Some(host) = host {
-        match read_log() {
+    if let Some((host, log)) = log {
+        match log {
             Ok((s, events)) => {
                 let (now, t) = (unix_now(), timeouts(config));
                 runs = runs_of(&items, host, &s);
@@ -496,6 +571,9 @@ pub(crate) fn live_data(
                 }
                 shells = shells_of(&items, host, &s);
                 add_agents(&mut items, host, &s, now, t);
+                if let Some(name_of) = reads.names {
+                    name_agents(&mut items, host, &s, name_of);
+                }
                 // Recomputed on every snapshot, so on the same wake as the agents.
                 suggestions = crate::suggest::live(config, &items, host, &events, now);
                 // The status machine's verdict, stalled and done-unseen, for
@@ -503,7 +581,7 @@ pub(crate) fn live_data(
                 attention = s.attention(host, now, t);
                 viewed = s.viewed(host);
             }
-            Err(e) => problems.push(format!("{e:#}")),
+            Err(e) => problems.push(e),
         }
     }
     let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
@@ -513,7 +591,7 @@ pub(crate) fn live_data(
     let marks = if runs.is_empty() {
         HistoryMarks::default()
     } else {
-        history_marks(&mut problems)
+        marks(&mut problems)
     };
     Ok(NavData {
         graph,
@@ -666,6 +744,23 @@ fn session_of<'a>(items: &'a [Item], item: &Item) -> Option<&'a Item> {
 /// What `agent` is blocked on now, from the event log itself, never a snapshot: the
 /// send guard of the nav's and the portal's cards. `Ok(None)` when it is not blocked.
 pub(crate) fn blocked_now(agent: &ItemId) -> tde_tui::card::Read {
+    status_now(agent, |st, now| {
+        (st.state(now, Timeouts::default()) == tde_core::State::Blocked).then(|| block_of(st))
+    })
+}
+
+/// `agent`'s state in the status log now, past every cache, for a rename's check
+/// right before `/rename` is typed: `Ok(None)` when the log has no such agent.
+pub(crate) fn state_now(agent: &ItemId, t: Timeouts) -> Result<Option<tde_core::State>, String> {
+    status_now(agent, |st, now| Some(st.state(now, t)))
+}
+
+/// What `read` makes of `agent`'s status in the event log itself, never a
+/// snapshot, as of now: `Ok(None)` when the log has no such agent.
+fn status_now<T>(
+    agent: &ItemId,
+    read: impl FnOnce(&tde_store::Status, i64) -> Option<T>,
+) -> Result<Option<T>, String> {
     let host = LocalHost::new(SystemRunner, Profile::Personal)
         .host_id()
         .map_err(|e| format!("{e:#}"))?;
@@ -673,8 +768,7 @@ pub(crate) fn blocked_now(agent: &ItemId) -> tde_tui::card::Read {
     let now = unix_now();
     Ok(s.iter()
         .find(|(key, st)| &Statuses::agent_id(&host, key, st) == agent)
-        .filter(|(_, st)| st.state(now, Timeouts::default()) == tde_core::State::Blocked)
-        .map(|(_, st)| block_of(st)))
+        .and_then(|(_, st)| read(st, now)))
 }
 
 /// A blocked status as the card's send guard knows it: the message and the time the
@@ -789,6 +883,8 @@ pub(crate) fn add_agents(
             Detail::Agent {
                 program: s.agent.clone(),
                 message: s.message().filter(|_| !gone),
+                name: None,
+                name_set: false,
             },
         )
         .changed_at(match state {
@@ -799,6 +895,38 @@ pub(crate) fn add_agents(
         });
         items.push(if gone { item } else { item.with_state(state) });
         have.insert(agent);
+    }
+}
+
+/// Give each agent item [`add_agents`] made its session's name in the agent, as
+/// `name_of(program, session)` reads it from the agent's store. Asked on every
+/// snapshot and never kept, so a rename shows on the next refresh, and an agent
+/// whose name is gone shows its program again.
+pub(crate) fn name_agents(
+    items: &mut [Item],
+    host: &HostId,
+    statuses: &Statuses,
+    name_of: &NameOf<'_>,
+) {
+    for (key, s) in statuses.iter() {
+        let Some(session) = s.session.as_deref() else {
+            continue;
+        };
+        let id = Statuses::agent_id(host, key, s);
+        let Some(item) = items.iter_mut().find(|i| i.id == id) else {
+            continue;
+        };
+        if let Detail::Agent {
+            program,
+            name,
+            name_set,
+            ..
+        } = &mut item.detail
+        {
+            let n = name_of(program, session);
+            *name_set = n.as_ref().is_some_and(|n| n.set);
+            *name = n.map(|n| n.name);
+        }
     }
 }
 
@@ -1956,6 +2084,127 @@ mod tests {
         // Idempotent.
         add_agents(&mut items, &h, &s, 20, Timeouts::default());
         assert_eq!(items.len(), 2);
+    }
+
+    /// Story tde-agent-session-name: an agent item carries the name its session has
+    /// in the agent's store now, asked again on every snapshot, so a rename shows on
+    /// the next refresh and a session with no name falls back to the program.
+    #[test]
+    fn agents_take_their_sessions_names_on_every_snapshot() {
+        let h = HostId::new("host-a");
+        let snapshot = |store: &[(&str, &str, bool)]| {
+            let mut items = vec![Item::new(
+                ItemId::on_host(EntityKind::Pane, &h, "tmux/%3"),
+                "%3",
+                h.clone(),
+                Profile::Personal,
+                Detail::pane(None, Some("claude")),
+            )];
+            let s = Statuses::fold(&[ev(10, "%3", Signal::Working)]);
+            add_agents(&mut items, &h, &s, 20, Timeouts::default());
+            let asked = std::cell::RefCell::new(Vec::new());
+            name_agents(&mut items, &h, &s, &|program, session| {
+                asked
+                    .borrow_mut()
+                    .push((program.to_owned(), session.to_owned()));
+                store
+                    .iter()
+                    .find(|(id, _, _)| *id == session)
+                    .and_then(|(_, n, set)| SessionName::new(n, *set))
+            });
+            assert_eq!(*asked.borrow(), [("claude".to_owned(), "s".to_owned())]);
+            match &items[1].detail {
+                Detail::Agent {
+                    program,
+                    name,
+                    name_set,
+                    ..
+                } => {
+                    assert_eq!(program, "claude");
+                    name.clone().map(|n| (n, *name_set))
+                }
+                d => panic!("not an agent: {d:?}"),
+            }
+        };
+        let named = |n: &str, set| Some((n.to_owned(), set));
+        assert_eq!(snapshot(&[]), None, "no name: the program shows");
+        assert_eq!(
+            snapshot(&[("s", "Auth checks", false)]),
+            named("Auth checks", false)
+        );
+        assert_eq!(
+            snapshot(&[("s", "auth review", true)]),
+            named("auth review", true)
+        );
+        assert_eq!(snapshot(&[("other", "not this one", true)]), None);
+    }
+
+    /// The status bar runs on every `tde status --line`: it names no agent and reads
+    /// no agent's store, while the nav's snapshot asks for each agent's name.
+    #[test]
+    fn the_status_bar_never_asks_for_session_names() {
+        let h = HostId::new("host-a");
+        let items = || {
+            vec![Item::new(
+                ItemId::on_host(EntityKind::Pane, &h, "tmux/%3"),
+                "%3",
+                h.clone(),
+                Profile::Personal,
+                Detail::pane(None, Some("claude")),
+            )]
+        };
+        let log = || {
+            Some((
+                &h,
+                Ok((Statuses::fold(&[ev(10, "%3", Signal::Working)]), Vec::new())),
+            ))
+        };
+        let marks = |_: &mut Vec<String>| HistoryMarks::default();
+        let config = Config::default();
+        let bar = Reads::bar();
+        assert!(bar.names.is_none() && bar.talks.is_none());
+        let names = |d: &NavData| -> Vec<Option<String>> {
+            d.graph
+                .items()
+                .filter_map(|i| match &i.detail {
+                    Detail::Agent { name, .. } => Some(name.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let data = data_with_log(
+            &config,
+            ProfileFilter::ALL,
+            items(),
+            Vec::new(),
+            &bar,
+            log(),
+            marks,
+        )
+        .expect("bar data");
+        assert_eq!(names(&data), [None]);
+
+        let asked = std::cell::Cell::new(0);
+        let name_of = |_: &str, _: &str| {
+            asked.set(asked.get() + 1);
+            SessionName::new("auth review", true)
+        };
+        let nav = Reads {
+            names: Some(&name_of),
+            ..Reads::default()
+        };
+        let data = data_with_log(
+            &config,
+            ProfileFilter::ALL,
+            items(),
+            Vec::new(),
+            &nav,
+            log(),
+            marks,
+        )
+        .expect("nav data");
+        assert_eq!(asked.get(), 1);
+        assert_eq!(names(&data), [Some("auth review".to_owned())]);
     }
 
     /// An agent left in a removed worktree waits on no one: it keeps its row, with

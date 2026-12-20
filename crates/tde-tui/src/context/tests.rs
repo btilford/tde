@@ -901,6 +901,41 @@ fn an_agent_shows_its_pane_title_above_where_it_runs() {
     assert!(title < place, "{text}");
 }
 
+/// Story tde-agent-session-name: the Agents tab names an agent by the name the
+/// user gave its session, after its icon; a pane title that repeats it is left out.
+#[test]
+fn an_agent_shows_its_sessions_name_after_its_icon() {
+    let mut items = Fake::mockup().snapshot().expect("snapshot");
+    let runs: Vec<ItemId> = items
+        .iter()
+        .filter(|i| i.id == refactor_pane())
+        .flat_map(|i| i.links.iter().filter(|l| l.kind == LinkKind::Runs))
+        .map(|l| l.to.clone())
+        .collect();
+    assert!(!runs.is_empty(), "the refactor pane runs an agent");
+    for i in items.iter_mut() {
+        if runs.contains(&i.id)
+            && let Detail::Agent { name, .. } = &mut i.detail
+        {
+            *name = Some("routes sweep".to_owned());
+        }
+        if i.id == refactor_pane() {
+            set_pane(i, Some("routes sweep"), None);
+        }
+    }
+    let g = Graph::build(items)
+        .expect("graph")
+        .view(ProfileFilter::only(Profile::Personal));
+    let work = FakeWork::new(&g);
+    let mut s = Sidebar::new(g, FAKE_NOW);
+    s.show(Some(&refactor_pane()), &work, &todos);
+    let s = s.with_tab(Tab::Agents);
+    assert_eq!(s.agents()[0].name.as_deref(), Some("routes sweep"));
+    let text = draw(&s, 42, 20);
+    assert_eq!(text.matches("routes sweep").count(), 1, "{text}");
+    assert!(at(&text, "routes sweep") < at(&text, "host-b · "), "{text}");
+}
+
 #[test]
 fn an_agent_in_a_removed_worktree_has_no_state_and_says_so() {
     let gone = |i: &mut tde_core::Item| {

@@ -64,18 +64,19 @@ fn req(id: u64, op: Op) -> Request {
 
 #[test]
 fn version_and_limits() {
-    assert_eq!(IPC_VERSION, 4);
-    assert_eq!(SUPPORTED, VersionRange::new(1, 4));
+    assert_eq!(IPC_VERSION, 5);
+    assert_eq!(SUPPORTED, VersionRange::new(1, 5));
     assert_eq!(MAX_LINE_BYTES, 262_144);
     assert_eq!(MAX_SAFE_INTEGER, 9_007_199_254_740_991);
     assert!(check_version(1).is_ok());
     assert!(check_version(2).is_ok());
     assert!(check_version(3).is_ok());
     assert!(check_version(4).is_ok());
-    let err = check_version(5).expect_err("mismatch");
+    assert!(check_version(5).is_ok());
+    let err = check_version(6).expect_err("mismatch");
     assert_eq!(
         err.to_string(),
-        "unsupported IPC version 5: this build speaks 1..=4"
+        "unsupported IPC version 6: this build speaks 1..=5"
     );
 }
 
@@ -98,15 +99,16 @@ fn version_ranges_negotiate_to_the_newest_in_common() {
         Ok(1),
         "an older client is met at its version"
     );
-    assert_eq!(negotiate(r(1, 9)), Ok(4), "a newer client steps down");
+    assert_eq!(negotiate(r(1, 9)), Ok(5), "a newer client steps down");
     assert_eq!(negotiate(r(0, 1)), Ok(1));
     assert_eq!(negotiate(r(1, 2)), Ok(2), "a version 2 client is met at 2");
     assert_eq!(negotiate(r(1, 3)), Ok(3), "a version 3 client is met at 3");
-    let err = negotiate(r(5, 6)).expect_err("too new");
-    assert_eq!(err.theirs, r(5, 6));
+    assert_eq!(negotiate(r(1, 4)), Ok(4), "a version 4 client is met at 4");
+    let err = negotiate(r(6, 7)).expect_err("too new");
+    assert_eq!(err.theirs, r(6, 7));
     assert_eq!(
         err.to_string(),
-        "unsupported IPC version 5..=6: this build speaks 1..=4"
+        "unsupported IPC version 6..=7: this build speaks 1..=5"
     );
     let f = Failure::from(err);
     assert_eq!(f.code, ErrorCode::VersionMismatch);
@@ -115,7 +117,7 @@ fn version_ranges_negotiate_to_the_newest_in_common() {
 #[test]
 fn hello() {
     pin(
-        r#"{"v":1,"id":1,"op":"hello","client":"ci-watch","ipc":{"min":1,"max":4}}"#,
+        r#"{"v":1,"id":1,"op":"hello","client":"ci-watch","ipc":{"min":1,"max":5}}"#,
         &req(1, Op::hello("ci-watch")),
     );
     pin(
@@ -225,6 +227,7 @@ fn get_panes() {
                 what: Get::Panes {
                     mux: None,
                     server: None,
+                    default_server: false,
                 },
             },
         ),
@@ -237,6 +240,7 @@ fn get_panes() {
                 what: Get::Panes {
                     mux: Some(Mux::Rex),
                     server: None,
+                    default_server: false,
                 },
             },
         ),
@@ -252,6 +256,7 @@ fn get_panes() {
                     what: Get::Panes {
                         mux: Some(Mux::Tmux),
                         server: Some("/path/to/tmux-1000/x".into()),
+                        default_server: false,
                     },
                 },
             )
@@ -275,6 +280,71 @@ fn get_panes() {
         schema.is_valid(&json!({"v":3,"op":"get","what":"panes","mux":"rex","server":"my-host"}))
     );
     assert!(!schema.is_valid(&json!({"v":3,"op":"get","what":"panes","mux":"rex","server":7})));
+}
+
+#[test]
+fn get_panes_of_the_default_server() {
+    // Version 5: the surface's environment names no server; it wants the default.
+    pin(
+        r#"{"v":5,"id":8,"op":"get","what":"panes","mux":"rex","default_server":true}"#,
+        &Request {
+            v: 5,
+            ..req(
+                8,
+                Op::Get {
+                    what: Get::Panes {
+                        mux: Some(Mux::Rex),
+                        server: None,
+                        default_server: true,
+                    },
+                },
+            )
+        },
+    );
+    // Before version 5 there is no `default_server`: refused, never dropped.
+    for v in [1, 2, 3, 4] {
+        let err = serde_json::from_str::<Request>(&format!(
+            r#"{{"v":{v},"id":8,"op":"get","what":"panes","mux":"rex","default_server":true}}"#
+        ))
+        .expect_err("default_server before version 5");
+        assert!(
+            err.to_string()
+                .contains(&format!("unknown field `default_server` in version {v}")),
+            "{err}"
+        );
+    }
+    let schema = committed("request");
+    assert!(
+        schema
+            .is_valid(&json!({"v":5,"op":"get","what":"panes","mux":"rex","default_server":true}))
+    );
+    assert!(
+        !schema
+            .is_valid(&json!({"v":5,"op":"get","what":"panes","mux":"rex","default_server":"yes"}))
+    );
+    // The reply to `get pollers` says what the daemon could not serve.
+    pin(
+        r#"{"v":5,"id":9,"ok":true,"result":{"type":"panes","at":0,"sessions":[],"unserved":[{"mux":"rex","why":"not the default one","asked":2,"count":14}]}}"#,
+        &Response {
+            v: 5,
+            ..Response::reply(
+                Some(9),
+                Reply::Panes(PanesReply {
+                    at: 0,
+                    sessions: Vec::new(),
+                    warnings: Vec::new(),
+                    pollers: Vec::new(),
+                    unserved: vec![UnservedRecord {
+                        mux: Mux::Rex,
+                        server: None,
+                        why: "not the default one".into(),
+                        asked: 2,
+                        count: 14,
+                    }],
+                }),
+            )
+        },
+    );
 }
 
 #[test]
@@ -317,6 +387,7 @@ fn get_pollers() {
                 Some(7),
                 Reply::Panes(PanesReply {
                     at: 0,
+                    unserved: Vec::new(),
                     sessions: Vec::new(),
                     warnings: Vec::new(),
                     pollers: vec![PollerRecord {
@@ -372,6 +443,7 @@ fn panes_reply_lists_pollers() {
     // Absent when empty: what a version 2 reader saw stays the same.
     let empty = PanesReply {
         at: 5,
+        unserved: Vec::new(),
         sessions: Vec::new(),
         warnings: Vec::new(),
         pollers: Vec::new(),
@@ -651,6 +723,7 @@ fn panes_reply() {
             Some(6),
             Reply::Panes(PanesReply {
                 at: 1_700_000_000,
+                unserved: Vec::new(),
                 sessions: vec![MuxSession {
                     mux: Mux::Rex,
                     id: "s1".into(),
@@ -711,6 +784,7 @@ fn panes_reply_with_item_fields() {
             Some(7),
             Reply::Panes(PanesReply {
                 at: 1_700_000_000,
+                unserved: Vec::new(),
                 sessions: vec![MuxSession {
                     mux: Mux::Tmux,
                     id: "$1".into(),

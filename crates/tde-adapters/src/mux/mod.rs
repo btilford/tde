@@ -12,6 +12,7 @@ pub mod bridge;
 pub mod events;
 pub mod place;
 pub mod poll;
+pub mod prompt;
 pub mod rex;
 pub mod rex_control;
 pub mod rex_poll;
@@ -242,6 +243,22 @@ pub(crate) fn check_name(mux: MuxKind, name: &str) -> Result<(), AdapterError> {
     Ok(())
 }
 
+/// Refuse a new name for a session, window or block that [`check_name`] refuses,
+/// or that holds a control character: a newline or a tab would make a name that
+/// no list of tde's or the multiplexer's shows as one line. The name itself is
+/// passed as one argument, never through a shell, so `;` or `$(…)` in it are only
+/// characters.
+pub(crate) fn check_rename(mux: MuxKind, name: &str) -> Result<(), AdapterError> {
+    check_name(mux, name)?;
+    if name.chars().any(char::is_control) {
+        return Err(AdapterError::BadName {
+            adapter: mux.name().to_owned(),
+            name: name.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// A session to create.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewSession {
@@ -365,8 +382,11 @@ pub trait Mux: Adapter {
         })
     }
 
-    /// Rename a session and return its new id.
-    fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError>;
+    /// Rename what `item` is and return its new id: a session, and where the
+    /// multiplexer names them, a window (a tmux window, a Rex tab) or a pane (a Rex
+    /// block's label; on tmux, which names no pane, the window it is in). An id the
+    /// adapter cannot rename is refused, never guessed at.
+    fn rename(&self, item: &ItemId, name: &str) -> Result<ItemId, AdapterError>;
 
     /// Kill a session.
     fn kill(&self, session: &ItemId) -> Result<(), AdapterError>;
@@ -853,6 +873,21 @@ mod tests {
             assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
         }
         check_name(MuxKind::Tmux, "api-2").expect("fine");
+    }
+
+    #[test]
+    fn a_new_name_with_a_control_character_is_refused_and_shell_text_is_not() {
+        for bad in ["", "-x", "a\nb", "a\rb", "tab\there", "esc\u{1b}[31m"] {
+            let err = check_rename(MuxKind::Tmux, bad).expect_err("bad");
+            assert!(
+                matches!(err, AdapterError::BadName { .. }),
+                "{bad:?}: {err}"
+            );
+        }
+        // Only characters: each name goes to the multiplexer as one argument.
+        for fine in ["a;b", "$(touch x)", "`id`", "it's \"x\"", "api 2"] {
+            check_rename(MuxKind::Rex, fine).expect(fine);
+        }
     }
 
     #[test]

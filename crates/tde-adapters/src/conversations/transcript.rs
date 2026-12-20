@@ -6,7 +6,7 @@
 //! tool results and images have no text and are left out, as in the preview.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
@@ -59,7 +59,7 @@ pub fn read(
             let path = file
                 .filter(|f| f.is_file())
                 .map(Path::to_path_buf)
-                .or_else(|| find(&stores.claude, |stem| stem == id))
+                .or_else(|| jsonl::find(&stores.claude, |stem| stem == id))
                 .ok_or_else(|| missing("conversation"))?;
             jsonl_turns(&path, claude_line)
         }
@@ -68,7 +68,7 @@ pub fn read(
                 .filter(|f| f.is_file())
                 .map(Path::to_path_buf)
                 .or_else(|| {
-                    find(&stores.pi, |stem| {
+                    jsonl::find(&stores.pi, |stem| {
                         stem == id || stem.split_once('_').is_some_and(|(_, i)| i == id)
                     })
                 })
@@ -78,14 +78,6 @@ pub fn read(
         AgentKind::Hermes => hermes(&stores.hermes_db, id),
         AgentKind::Opencode => opencode(&stores.opencode_db, id),
     }
-}
-
-/// The JSONL file under `root` whose stem `is`.
-fn find(root: &Path, is: impl Fn(&str) -> bool) -> Option<PathBuf> {
-    jsonl::files(root, |_| true)
-        .ok()?
-        .into_iter()
-        .find(|p| p.file_stem().is_some_and(|s| is(&s.to_string_lossy())))
 }
 
 fn jsonl_turns(path: &Path, line: fn(&Value) -> Option<Turn>) -> Result<Vec<Turn>, AdapterError> {

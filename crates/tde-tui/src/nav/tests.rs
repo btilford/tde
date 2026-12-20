@@ -870,6 +870,78 @@ fn slash_filters_the_blocks_and_esc_clears_the_filter() {
     assert!(screen(&mut n, 34, 50).contains("tools"));
 }
 
+/// Story tde-agent-session-name: `/` finds an agent by its session's name, and
+/// the nav's messages call it by that name.
+#[test]
+fn a_named_agent_is_found_and_called_by_its_name() {
+    let mut n = nav();
+    n.key(Key::Char('/'));
+    for c in "ui-port".chars() {
+        n.key(Key::Char(c));
+    }
+    let text = screen(&mut n, 34, 50);
+    assert!(text.lines().any(|l| l.contains("▾ cli")), "{text}");
+    assert!(!text.contains("tools"), "{text}");
+    n.key(Key::Esc);
+    n.key(Key::Esc);
+    on_agent(&mut n, STALLED_BLOCK, "agent:host-a:%11");
+    match n.key(Key::Enter) {
+        NavOutcome::Run(NavRequest::Jump(t)) => assert_eq!(t.name, "ui-port in cli"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Claude Code's own title is the name of a session never renamed, and also its
+/// pane title. In the default 34-column nav the row has no room for it whole: the
+/// row cuts it after a word, and the line under the row says it whole, as an
+/// unnamed agent's title does. Where the row holds it, the title is not repeated.
+#[test]
+fn a_long_automatic_name_is_cut_on_the_row_and_whole_below_it() {
+    // billing-fix is on the other profile: the lineage lens shows both.
+    let mut n = lineage_nav();
+    let key = layout(&n, IconSet::Unicode, 34)
+        .into_iter()
+        .filter_map(|l| l.key)
+        .find(|k| matches!(k, LineKey::Agent(_, a) if a.as_str() == "agent:host-a:%7"))
+        .expect("billing-fix's agent has a row");
+    let lines = lines_of(&n, &key, 34);
+    let row = text_of(&lines[0]);
+    assert!(row.contains("Invoice…"), "{row}");
+    assert!(!row.contains("rounding"), "{row}");
+    let below = text_of(&lines[1]);
+    assert!(below.contains("Invoice rounding fix"), "{below}");
+    // Drawn deeper in the tree, the name is still whole under the row, wrapped.
+    let text = screen(&mut n, 34, 80);
+    assert!(text.contains("Invo… working"), "{text}");
+    let said = |what: &str| text.lines().any(|l| l.trim_matches(['│', ' ']) == what);
+    assert!(said("Invoice rounding") && said("fix"), "{text}");
+    // Wide enough for it whole: the name, and no title repeating it.
+    let lines = lines_of(&n, &key, 60);
+    let row = text_of(&lines[0]);
+    assert!(row.contains("Invoice rounding fix"), "{row}");
+    assert!(!row.contains('·'), "{row}");
+    assert!(
+        lines.get(1).is_none_or(|l| !text_of(l).contains("Invoice")),
+        "{lines:?}"
+    );
+}
+
+/// A pane title repeats an agent's name when they say the same on one line, in any
+/// case, past Claude Code's status glyph; a cut name repeats any title it begins.
+#[test]
+fn a_title_that_repeats_the_name_is_told_apart() {
+    assert!(repeats_name("Routing ADR", "Routing ADR"));
+    assert!(repeats_name("✳ routing   adr", "Routing ADR"));
+    assert!(repeats_name("⠂ Routing ADR", "routing adr"));
+    assert!(repeats_name(
+        "Routing ADR for the v2 API",
+        "Routing ADR for…"
+    ));
+    assert!(!repeats_name("Routing ADR for the v2 API", "Routing ADR"));
+    assert!(!repeats_name("Fix the flaky test", "ci triage"));
+    assert!(!repeats_name("anything", "…"));
+}
+
 #[test]
 fn enter_jumps_to_the_agents_pane() {
     let mut n = nav();
@@ -3056,6 +3128,15 @@ fn line_of(n: &Nav, key: &LineKey, w: usize) -> NavLine {
         .unwrap_or_else(|| panic!("no line {key:?}"))
 }
 
+/// Every line of `key` in the layout at `w` columns: its row, then what goes
+/// under it.
+fn lines_of(n: &Nav, key: &LineKey, w: usize) -> Vec<NavLine> {
+    layout(n, IconSet::Unicode, w)
+        .into_iter()
+        .filter(|l| l.key.as_ref() == Some(key))
+        .collect()
+}
+
 fn text_of(l: &NavLine) -> String {
     l.left
         .iter()
@@ -3126,6 +3207,8 @@ fn live_agents_show_their_titles_in_the_default_width_nav() {
             Detail::Agent {
                 program: "claude".to_owned(),
                 message: None,
+                name: None,
+                name_set: false,
             },
         )
         .with_state(State::Working)
@@ -3177,6 +3260,107 @@ fn live_agents_show_their_titles_in_the_default_width_nav() {
         3,
         "{text}"
     );
+}
+
+/// Story tde-agent-session-name: an agent row shows the name the user gave its
+/// session (Claude Code's `/rename`) in place of the program, and the program only
+/// when it has none. A pane title that only repeats the name is not said twice,
+/// and the row follows a rename on the next data, with nothing kept.
+#[test]
+fn agent_rows_show_their_sessions_names_and_follow_a_rename() {
+    use tde_core::{Detail, HostId, Item, LinkKind, Profile};
+
+    let h = HostId::new("my-host");
+    let session = Item::new(
+        ItemId::on_host(EntityKind::Session, &h, "tmux/work"),
+        "work",
+        h.clone(),
+        Profile::Personal,
+        Detail::Session {
+            mux: "tmux".to_owned(),
+            attached: false,
+            key: None,
+            server_started: None,
+        },
+    );
+    let data = |names: [Option<&str>; 3]| {
+        let mut items = vec![session.clone()];
+        let titles = [Some("Fix the flaky test"), Some("Routing ADR"), None];
+        for (i, (title, name)) in titles.into_iter().zip(names).enumerate() {
+            let pane = format!("tmux/%{i}");
+            let agent = Item::new(
+                ItemId::on_host(EntityKind::Agent, &h, &pane),
+                "claude",
+                h.clone(),
+                Profile::Personal,
+                Detail::Agent {
+                    program: "claude".to_owned(),
+                    message: None,
+                    name: name.map(str::to_owned),
+                    name_set: true,
+                },
+            )
+            .with_state(State::Working)
+            .changed_at(FAKE_NOW - 60);
+            items.push(
+                Item::new(
+                    ItemId::on_host(EntityKind::Pane, &h, &pane),
+                    format!("%{i}"),
+                    h.clone(),
+                    Profile::Personal,
+                    Detail::Pane {
+                        cwd: Some("/path/to/project".to_owned()),
+                        command: Some("claude".to_owned()),
+                        chrome: None,
+                        title: title.map(str::to_owned),
+                        idle: false,
+                        foreground_started: None,
+                    },
+                )
+                .child_of(&session.id)
+                .link(LinkKind::Runs, &agent.id),
+            );
+            items.push(agent);
+        }
+        NavData {
+            graph: Graph::build(items)
+                .expect("valid model")
+                .view(ProfileFilter::only(Profile::Personal)),
+            ..NavData::default()
+        }
+    };
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    n.set_data(data([Some("ci triage"), Some("Routing ADR"), None]));
+    let text = screen(&mut n, 60, 30);
+    let row = |text: &str, needle: &str| -> String {
+        text.lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no `{needle}` in\n{text}"))
+            .to_owned()
+    };
+    // The name, then what the pane title says it works on.
+    let named = row(&text, "ci triage");
+    assert!(!named.contains("claude"), "{text}");
+    assert!(named.contains("Fix the flaky test"), "{text}");
+    // A title that is the name shows once.
+    assert_eq!(text.matches("Routing ADR").count(), 1, "{text}");
+    // No name: the program.
+    assert_eq!(
+        text.lines().filter(|l| l.contains("claude")).count(),
+        1,
+        "{text}"
+    );
+
+    // Renamed in the agent: the next data says so.
+    n.set_data(data([Some("ci triage, part 2"), None, None]));
+    let text = screen(&mut n, 60, 30);
+    assert!(text.contains("ci triage, part 2"), "{text}");
+    assert!(row(&text, "Routing ADR").contains("claude"), "{text}");
+
+    // In the default 34-column nav the name stays on the row.
+    n.set_data(data([Some("ci triage"), None, None]));
+    let text = screen(&mut n, 34, 30);
+    assert!(text.contains("ci triage"), "{text}");
 }
 
 /// A session left in a removed worktree reads as a leftover: dim, `worktree gone`
@@ -3664,6 +3848,7 @@ fn a_plain_pane_says_its_shell_and_what_it_runs_or_last_ran() {
         id: id("pane:host-a:%4"),
         window: None,
         command: command.map(str::to_owned),
+        name: None,
         state: None,
         agent: None,
         gone: false,
@@ -3758,6 +3943,8 @@ fn a_shell_hooks_own_status_reads_as_its_shell_and_program() {
             tde_core::Detail::Agent {
                 program: "shell".to_owned(),
                 message: None,
+                name: None,
+                name_set: false,
             },
         )
         .with_state(State::Working),
@@ -4452,7 +4639,7 @@ fn the_peek_headers_agent_glyph_is_the_nav_rows() {
         42,
     );
     let program = n.agent_at_cursor().expect("agent").1.program.clone();
-    let (glyph, color) = Glyphs::from(IconSet::Unicode).agent_mark(&program);
+    let (glyph, color) = Glyphs::from(IconSet::Unicode).named_agent_mark(&program);
     assert!(color.is_some(), "{program} has a color of its own");
     let mark = |segs: &[Seg]| {
         segs.iter()
@@ -4725,4 +4912,484 @@ fn the_footer_offers_the_suggestion_first() {
     let line = mode_line(&n, 60);
     let text: String = line.right.iter().map(|s| s.text.as_str()).collect();
     assert!(text.starts_with("! review api-docs-sync"), "{text:?}");
+}
+
+fn type_in(n: &mut Nav, text: &str) {
+    for c in text.chars() {
+        assert_eq!(
+            n.key(Key::Char(c)),
+            NavOutcome::Continue,
+            "nothing runs while typing"
+        );
+    }
+}
+
+/// `R` opens a line filled with the session's name, renamed on `⏎` and never
+/// before; `esc` renames nothing, and an empty name is refused with the line kept.
+#[test]
+fn capital_r_renames_a_session_in_place_and_esc_or_an_empty_name_renames_nothing() {
+    let mut n = nav();
+    n.cursor = Some(LineKey::Block(id(WEB)));
+    assert_eq!(n.key(Key::Char('R')), NavOutcome::Continue);
+    assert!(
+        matches!(n.input(), Some(Input::Rename { text, of: Renaming::Session, .. }) if text == "web"),
+        "{:?}",
+        n.input()
+    );
+    let text = screen(&mut n, 50, 30);
+    assert!(text.contains("rename session › web"), "{text}");
+    assert!(text.contains("⏎ rename"), "{text}");
+    type_in(&mut n, "-v2");
+    match n.key(Key::Enter) {
+        NavOutcome::Run(NavRequest::Rename { target, of, name }) => {
+            assert_eq!(target.id, id(WEB));
+            assert_eq!(of, Renaming::Session);
+            assert_eq!(name, "web-v2");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(n.input().is_none());
+    // Esc: nothing renamed.
+    n.key(Key::Char('R'));
+    type_in(&mut n, "x");
+    assert_eq!(n.key(Key::Esc), NavOutcome::Continue);
+    assert!(n.input().is_none());
+    assert_eq!(n.status(), Some("rename cancelled: nothing renamed"));
+    // Empty, or only spaces: refused, and the line stays open to type a name.
+    n.key(Key::Char('R'));
+    n.key(Key::Ctrl('u'));
+    type_in(&mut n, "  ");
+    assert_eq!(n.key(Key::Enter), NavOutcome::Continue);
+    assert!(
+        n.status().is_some_and(|s| s.contains("cannot be empty")),
+        "{:?}",
+        n.status()
+    );
+    assert!(matches!(n.input(), Some(Input::Rename { .. })));
+    // A pasted name is one line: its newline never renames or sends.
+    n.paste(" new\nname");
+    match n.key(Key::Enter) {
+        NavOutcome::Run(NavRequest::Rename { name, .. }) => assert_eq!(name, "new name"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A pane row renames the pane where its name lives (a Rex block, a tmux window),
+/// begun from the name the multiplexer gives it, which the row shows.
+#[test]
+fn a_pane_row_renames_its_window_or_block_and_shows_the_name_it_has() {
+    let infra = id("session:host-a:tmux/infra");
+    let pane = id("pane:host-a:%4");
+    let mut items = Fake::nav().snapshot().expect("snapshot");
+    for i in items.iter_mut().filter(|i| i.id == pane) {
+        i.name = "deploy logs".to_owned();
+    }
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    n.set_data(NavData {
+        graph: Graph::build(items)
+            .expect("valid model")
+            .view(ProfileFilter::only(tde_core::Profile::Personal)),
+        ..NavData::default()
+    });
+    n.folds.insert(infra.clone(), true);
+    n.cursor = Some(LineKey::Pane(infra.clone(), pane.clone()));
+    let row = lines_of(&n, &LineKey::Pane(infra, pane.clone()), 50);
+    let row = text_of(&row[0]);
+    assert!(row.contains("deploy logs · "), "{row}");
+    n.key(Key::Char('R'));
+    assert!(
+        matches!(n.input(), Some(Input::Rename { text, of: Renaming::Pane { lives: PaneName::Window(1) }, .. }) if text == "deploy logs"),
+        "{:?}",
+        n.input()
+    );
+    n.key(Key::Ctrl('u'));
+    type_in(&mut n, "a;b $(x)");
+    match n.key(Key::Enter) {
+        NavOutcome::Run(NavRequest::Rename { target, of, name }) => {
+            assert_eq!(target.id, pane);
+            assert_eq!(of.noun(), "window", "tmux names the window, not the pane");
+            assert_eq!(name, "a;b $(x)", "passed on as typed: one argument");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A pane's name shows only when it says more than what the pane runs: a tmux
+/// window follows its program's name until someone names it.
+#[test]
+fn a_panes_name_shows_only_when_it_is_not_its_program() {
+    let pane = |name: Option<&str>| PaneInfo {
+        id: id("pane:host-a:%4"),
+        window: None,
+        command: Some("nvim".to_owned()),
+        name: name.map(str::to_owned),
+        state: None,
+        agent: None,
+        gone: false,
+    };
+    assert_eq!(pane_name(&pane(Some("nvim")), "fish nvim"), None);
+    assert_eq!(pane_name(&pane(Some("Fish")), "fish nvim"), None);
+    assert_eq!(pane_name(&pane(Some(" ")), "nvim"), None);
+    assert_eq!(pane_name(&pane(None), "nvim"), None);
+    assert_eq!(pane_name(&pane(Some("notes")), "fish nvim"), Some("notes"));
+}
+
+/// Claude Code's row is renamed in the agent, as `/rename`, only while it is idle
+/// at its prompt: a busy or asking agent says why and opens no line. Other agents,
+/// headings and unreachable hosts say why too.
+#[test]
+fn an_agent_is_renamed_only_when_idle_and_other_rows_say_why_not() {
+    let mut n = nav();
+    // api-docs-sync's claude is done with its turn: at its prompt.
+    on_agent(&mut n, DOCS, DOCS_AGENT);
+    n.key(Key::Char('R'));
+    assert!(
+        matches!(
+            n.input(),
+            Some(Input::Rename {
+                of: Renaming::Agent { .. },
+                ..
+            })
+        ),
+        "{:?}",
+        n.input()
+    );
+    // Where the name goes, drawn over the line while it is open, whatever is
+    // typed: the status line clears on every key, this does not.
+    assert_eq!(
+        n.renaming_to(),
+        Some("types /rename into claude in api-docs-sync")
+    );
+    assert!(screen(&mut n, 50, 30).contains("types /rename into claude in api-docs-sync"));
+    // Which agent, where there is room; the verb from 40 columns; the noun alone
+    // in the default 34-column nav.
+    assert!(screen(&mut n, 80, 30).contains("rename claude in api-docs-sync › "));
+    assert!(screen(&mut n, 50, 30).contains("rename claude › "));
+    assert!(
+        input_text(&n, 38).starts_with("rename claude › "),
+        "{}",
+        input_text(&n, 38)
+    );
+    assert!(
+        input_text(&n, 30).starts_with("claude › "),
+        "{}",
+        input_text(&n, 30)
+    );
+    type_in(&mut n, "docs sync");
+    match n.key(Key::Enter) {
+        NavOutcome::Run(NavRequest::Rename { target, of, name }) => {
+            assert_eq!(target.id, id("pane:host-a:%3"), "typed into its pane");
+            assert_eq!(
+                of,
+                Renaming::Agent {
+                    agent: id(DOCS_AGENT),
+                    program: "claude".to_owned(),
+                    session: "api-docs-sync".to_owned(),
+                }
+            );
+            assert_eq!(name, "docs sync");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Blocked on a question: no line, and why.
+    on_agent(&mut n, WEB, WEB_AGENT);
+    n.key(Key::Char('R'));
+    assert!(n.input().is_none());
+    assert!(
+        n.status().is_some_and(|s| s.contains("asking something")),
+        "{:?}",
+        n.status()
+    );
+    // Working: busy, try later.
+    on_agent(&mut n, STALLED_BLOCK, "agent:host-a:%11");
+    n.key(Key::Char('R'));
+    assert!(n.input().is_none());
+    assert!(
+        n.status().is_some_and(|s| s.contains("try later")),
+        "{:?}",
+        n.status()
+    );
+    // A heading has no name of its own here.
+    let heading = layout(&n, IconSet::Unicode, 50)
+        .into_iter()
+        .filter_map(|l| l.key)
+        .find(|k| matches!(k, LineKey::Group(_)))
+        .expect("a heading");
+    n.cursor = Some(heading);
+    n.key(Key::Char('R'));
+    assert!(n.input().is_none());
+    assert!(
+        n.status().is_some_and(|s| s.contains("heading")),
+        "{:?}",
+        n.status()
+    );
+}
+
+/// The agent went busy while its new name was typed: `⏎` renames nothing.
+#[test]
+fn an_agent_that_turned_busy_while_its_name_was_typed_is_not_typed_into() {
+    let mut n = nav();
+    on_agent(&mut n, DOCS, DOCS_AGENT);
+    n.key(Key::Char('R'));
+    type_in(&mut n, "docs");
+    let mut d = data();
+    let docs = id(DOCS_AGENT);
+    let items: Vec<tde_core::Item> = d
+        .graph
+        .items()
+        .map(|i| {
+            let mut i = i.clone();
+            if i.id == docs {
+                i.state = Some(State::Working);
+            }
+            i
+        })
+        .collect();
+    d.graph = Graph::build(items)
+        .expect("valid model")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    n.set_data(d);
+    assert_eq!(n.key(Key::Enter), NavOutcome::Continue);
+    assert!(
+        n.status().is_some_and(|s| s.contains("nothing renamed")),
+        "{:?}",
+        n.status()
+    );
+}
+
+/// A name that does not fit even its `…` is no name, never one column too many.
+#[test]
+fn a_name_in_no_room_is_empty() {
+    assert_eq!(cut_name("Invoice rounding fix", 0), "");
+    assert_eq!(cut_name("Invoice rounding fix", 1), "…");
+    assert_eq!(cut_name("Invoice rounding fix", 8), "Invoice…");
+}
+
+/// A name set with `/rename` that differs from the pane's title is cut on the row,
+/// then said whole under it, the title after it.
+#[test]
+fn a_long_set_name_is_whole_under_its_row_with_the_title_after_it() {
+    let docs = id(DOCS_AGENT);
+    let mut items = Fake::nav().snapshot().expect("snapshot");
+    for i in items.iter_mut() {
+        if i.id == docs
+            && let tde_core::Detail::Agent { name, name_set, .. } = &mut i.detail
+        {
+            *name = Some("Routing ADR for the public v2 gateway".to_owned());
+            *name_set = true;
+        }
+        if i.id.as_str() == "pane:host-a:%3"
+            && let tde_core::Detail::Pane { title, .. } = &mut i.detail
+        {
+            *title = Some("Fix the flaky test".to_owned());
+        }
+    }
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    n.set_data(NavData {
+        graph: Graph::build(items)
+            .expect("valid model")
+            .view(ProfileFilter::only(tde_core::Profile::Personal)),
+        ..NavData::default()
+    });
+    let key = LineKey::Agent(id(DOCS), docs);
+    let lines = lines_of(&n, &key, 34);
+    let all: Vec<String> = lines.iter().map(text_of).collect();
+    assert!(all[0].contains('…'), "{all:?}");
+    // Wrapped over the lines under the row, every word of it.
+    let under: Vec<&str> = all[1..].iter().flat_map(|l| l.split_whitespace()).collect();
+    assert!(
+        under
+            .join(" ")
+            .contains("Routing ADR for the public v2 gateway"),
+        "{all:?}"
+    );
+    let name_at = all
+        .iter()
+        .position(|l| l.contains("Routing"))
+        .expect("name");
+    let title_at = all
+        .iter()
+        .position(|l| l.contains("Fix the flaky"))
+        .expect("title");
+    assert!(name_at < title_at, "the name, then the title: {all:?}");
+}
+
+/// A pane row on tmux renames the window every pane in it shares, and says so as
+/// the line opens; a Rex row renames the block's label.
+#[test]
+fn the_rename_line_says_where_the_name_goes() {
+    let infra = id("session:host-a:tmux/infra");
+    let (p4, p5) = (id("pane:host-a:%4"), id("pane:host-a:%5"));
+    let window = id("window:host-a:@1");
+    let mut items = Fake::nav().snapshot().expect("snapshot");
+    let host = items.iter().find(|i| i.id == p4).expect("%4").host.clone();
+    let mut second = items.iter().find(|i| i.id == p4).expect("%4").clone();
+    second.id = p5.clone();
+    second.name = "%5".to_owned();
+    items.push(second);
+    items.push(
+        tde_core::Item::new(
+            window.clone(),
+            "logs",
+            host,
+            tde_core::Profile::Personal,
+            tde_core::Detail::Window { index: 0 },
+        )
+        .child_of(&infra),
+    );
+    for i in items.iter_mut().filter(|i| i.id == p4 || i.id == p5) {
+        i.parents = vec![window.clone()];
+    }
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    n.set_data(NavData {
+        graph: Graph::build(items)
+            .expect("valid model")
+            .view(ProfileFilter::only(tde_core::Profile::Personal)),
+        ..NavData::default()
+    });
+    n.folds.insert(infra.clone(), true);
+    n.cursor = Some(LineKey::Pane(infra.clone(), p4));
+    n.key(Key::Char('R'));
+    assert_eq!(n.status(), None, "said over the line, not in the status");
+    let text = screen(&mut n, 42, 30);
+    assert!(text.contains("tmux window · shared by 2 panes"), "{text}");
+    assert!(
+        matches!(n.input(), Some(Input::Rename { text, of: Renaming::Pane { lives: PaneName::Window(2) }, .. }) if text == "logs"),
+        "{:?}",
+        n.input()
+    );
+    let text = screen(&mut n, 50, 30);
+    assert!(text.contains("rename window › logs"), "{text}");
+    // The commit key stays when the footer is narrow; ^u clear where it fits.
+    let text = screen(&mut n, 42, 30);
+    assert!(text.contains("⏎ rename"), "{text}");
+    assert!(screen(&mut n, 80, 30).contains("^u clear"));
+    assert!(
+        input_text(&n, 30).starts_with("window › logs"),
+        "{}",
+        input_text(&n, 30)
+    );
+    // Typing keeps it there.
+    n.key(Key::Char('2'));
+    assert!(screen(&mut n, 42, 30).contains("tmux window · shared by 2 panes"));
+    n.key(Key::Esc);
+    assert!(
+        !screen(&mut n, 42, 30).contains("tmux window"),
+        "gone with the line"
+    );
+    // The session row: its multiplexer's session.
+    n.cursor = Some(LineKey::Block(infra));
+    n.key(Key::Char('R'));
+    assert_eq!(n.renaming_to(), Some("tmux session"));
+}
+
+fn input_text(n: &Nav, w: usize) -> String {
+    let (l, _) = crate::nav_view::input_line(n, w).expect("a line open");
+    text_of(&l)
+}
+
+/// While a rename line is open the footer shows the short need-you count, so
+/// `⏎ rename` and `esc cancel` both fit at 42; a refusal is drawn in the
+/// attention tone, not dim.
+#[test]
+fn a_rename_lines_footer_keeps_its_keys_and_a_refusal_stands_out() {
+    let mut n = nav();
+    n.cursor = Some(LineKey::Block(id(WEB)));
+    n.key(Key::Char('R'));
+    let text = screen(&mut n, 42, 30);
+    let foot = text
+        .lines()
+        .rev()
+        .find(|l| l.contains("INS"))
+        .expect("mode line");
+    assert!(
+        foot.contains("⏎ rename") && foot.contains("esc cancel"),
+        "{foot}"
+    );
+    assert!(!foot.contains("need you"), "the short count: {foot}");
+    n.key(Key::Esc);
+    // Busy: refused, in the attention tone.
+    on_agent(&mut n, STALLED_BLOCK, "agent:host-a:%11");
+    n.key(Key::Char('R'));
+    assert!(n.warned());
+    let busy = n.status().expect("why").to_owned();
+    assert!(busy.contains("busy:"), "{busy}");
+    // "busy:" is only in the message: the agent's row says `working`.
+    let style = style_at(&mut n, "busy:");
+    assert_eq!(
+        style.fg,
+        look().state(tde_core::State::Stalled).fg,
+        "a refusal is drawn in the attention tone: {busy}"
+    );
+    assert_ne!(style.fg, style_at_muted(), "not dim: {busy}");
+    // The next key clears it, as any status.
+    n.key(Key::Char('j'));
+    assert!(!n.warned());
+}
+
+fn style_at_muted() -> Option<ratatui::style::Color> {
+    look().muted().fg
+}
+
+/// What Claude Code's prompt would read as more than a name stays in the line, and
+/// says why: a trailing `\` (a new line), an `@` (the file picker).
+#[test]
+fn an_agent_name_that_claude_would_misread_keeps_the_line_open() {
+    let mut n = nav();
+    on_agent(&mut n, DOCS, DOCS_AGENT);
+    for (name, why) in [("docs\\", "cannot end in"), ("see @docs", "file picker")] {
+        n.key(Key::Char('R'));
+        n.key(Key::Ctrl('u'));
+        type_in(&mut n, name);
+        assert_eq!(n.key(Key::Enter), NavOutcome::Continue, "{name}");
+        assert!(
+            n.status().is_some_and(|s| s.contains(why)),
+            "{name}: {:?}",
+            n.status()
+        );
+        assert!(matches!(n.input(), Some(Input::Rename { .. })), "kept open");
+        n.key(Key::Esc);
+    }
+    // Another agent's refusal fits the default 34-column nav.
+    on_agent(&mut n, STALLED_BLOCK, "agent:host-a:%12");
+    n.key(Key::Char('R'));
+    assert!(n.input().is_none());
+    let why = n.status().unwrap_or_default().to_owned();
+    assert_eq!(why, "pi: rename it in pi itself");
+    assert!(why.width() <= 34, "{why}");
+}
+
+/// On Rex a pane row renames its block's label: the 34-column prompt is the noun
+/// alone, `block › `.
+#[test]
+fn a_rex_pane_row_renames_its_block_and_says_block() {
+    let infra = id("session:host-a:tmux/infra");
+    let pane = id("pane:host-a:%4");
+    let mut items = Fake::nav().snapshot().expect("snapshot");
+    for i in items.iter_mut().filter(|i| i.id == infra) {
+        if let tde_core::Detail::Session { mux, .. } = &mut i.detail {
+            *mux = "rex".to_owned();
+        }
+    }
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    n.set_data(NavData {
+        graph: Graph::build(items)
+            .expect("valid model")
+            .view(ProfileFilter::only(tde_core::Profile::Personal)),
+        ..NavData::default()
+    });
+    n.folds.insert(infra.clone(), true);
+    n.cursor = Some(LineKey::Pane(infra, pane));
+    n.key(Key::Char('R'));
+    assert_eq!(n.renaming_to(), Some("rex block label"));
+    assert!(
+        input_text(&n, 30).starts_with("block › "),
+        "{}",
+        input_text(&n, 30)
+    );
+    assert!(
+        input_text(&n, 38).starts_with("rename block › "),
+        "{}",
+        input_text(&n, 38)
+    );
 }

@@ -260,8 +260,7 @@ pub(crate) fn live_bar(
         host.as_ref(),
         found.items,
         problems,
-        None,
-        None,
+        crate::nav::Reads::bar(),
     )
     .map_err(anyhow::Error::msg)?;
     if following {
