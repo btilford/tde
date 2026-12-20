@@ -877,9 +877,9 @@ pub struct SourceConfig {
     #[serde(default = "default_timeout")]
     pub timeout: Span,
     /// The command that prints every open work item of this source, as a JSON array
-    /// of tickets (`docs/tickets.md`): the program, then its arguments. argv only,
-    /// never `{id}`; the program resolves like `command`. Empty: the source only
-    /// looks tickets up by id.
+    /// of tickets (`docs/config.md#the-list-command-work-items-for-the-dashboard`):
+    /// the program, then its arguments. argv only, never `{id}`; the program
+    /// resolves like `command`. Empty: the source only looks tickets up by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub list: Vec<String>,
     /// Rename the source's top-level keys onto core ones: `{summary: title}`.
@@ -976,6 +976,22 @@ impl TicketsConfig {
 }
 
 impl SourceConfig {
+    /// A source named `name` that runs `command`, with every other key at its
+    /// default: no arguments, no list, a 5m cache and a 10s timeout.
+    pub fn new(name: impl Into<String>, command: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            command: command.into(),
+            args: Vec::new(),
+            cache_ttl: default_ttl(),
+            timeout: default_timeout(),
+            list: Vec::new(),
+            map: BTreeMap::new(),
+            hide: Vec::new(),
+            layout: LayoutConfig::default(),
+        }
+    }
+
     /// The arguments for `id`: `{id}` replaced where it is a whole argument, else
     /// the id appended. The id is always exactly one argument.
     pub fn argv(&self, id: &TicketId) -> Vec<String> {

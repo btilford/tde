@@ -389,18 +389,28 @@ fn get_work_items() {
             items: vec![ListedItem {
                 source: "notes".into(),
                 item: ticket,
-                stale: Some("exited with 3".into()),
             }],
-            stale: Some("other: exited with 3".into()),
+            lists: true,
+            failed: [("notes".to_owned(), "exited with 3".to_owned())].into(),
             warnings: vec!["notes: entry 2 is skipped: expected a JSON object".into()],
             pending: true,
         },
     );
     reply.v = 6;
     pin(
-        r#"{"v":6,"id":8,"ok":true,"result":{"type":"work_items","items":[{"source":"notes","item":{"ticket":{"id":"DEMO-7","title":"Paint","type":"story"},"size":"M","plans":[{"name":"Plans/paint.md","kind":"plan","tasks":["primer"]}],"anchors":{"branches":["feat/paint"]}},"stale":"exited with 3"}],"stale":"other: exited with 3","warnings":["notes: entry 2 is skipped: expected a JSON object"],"pending":true}}"#,
+        r#"{"v":6,"id":8,"ok":true,"result":{"type":"work_items","items":[{"source":"notes","item":{"ticket":{"id":"DEMO-7","title":"Paint","type":"story"},"size":"M","plans":[{"name":"Plans/paint.md","kind":"plan","tasks":["primer"]}],"anchors":{"branches":["feat/paint"]}}}],"lists":true,"failed":{"notes":"exited with 3"},"warnings":["notes: entry 2 is skipped: expected a JSON object"],"pending":true}}"#,
         &reply,
     );
+    // A later daemon may add an optional key to the reply and to every record in
+    // it: this version still reads it.
+    let newer: Response = serde_json::from_str(
+        r#"{"v":6,"id":8,"ok":true,"result":{"type":"work_items","later":1,"items":[{"source":"notes","later":1,"item":{"ticket":{"id":"DEMO-7"},"later":1,"plans":[{"name":"p","later":1}],"anchors":{"branches":["b"],"later":1}}}],"lists":true}}"#,
+    )
+    .expect("a reply with extra keys");
+    let Ok(Some(Reply::WorkItems { items, .. })) = newer.result else {
+        panic!("not work_items");
+    };
+    assert_eq!(items[0].item.anchors.branches, ["b"]);
 }
 
 #[test]

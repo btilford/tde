@@ -153,16 +153,14 @@ impl tde_adapters::tickets::Remote for ViaDaemon {
         match reply {
             Ok(Reply::WorkItems {
                 items,
-                stale,
+                lists,
+                failed,
                 warnings,
                 pending,
             }) => Some(tde_adapters::tickets::Listing {
-                failed: items
-                    .iter()
-                    .filter_map(|i| Some((i.source.clone(), i.stale.clone()?)))
-                    .collect(),
                 items: items.into_iter().map(|i| (i.source, i.item)).collect(),
-                stale,
+                lists,
+                failed,
                 warnings,
                 running: pending,
             }),

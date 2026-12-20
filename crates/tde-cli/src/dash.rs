@@ -20,7 +20,7 @@ use anyhow::{Context as _, Result};
 use clap::Args;
 use tde_adapters::fake::{FAKE_NOW, FakeWork};
 use tde_adapters::mux::{self, Env};
-use tde_adapters::tickets::{ListedWork, Listing, NO_LIST, TicketWork, add_work_items};
+use tde_adapters::tickets::{ListedWork, Listing, TicketWork, add_work_items};
 use tde_adapters::{LocalHost, SystemRunner};
 use tde_core::{Config, EntityKind, Graph, HostId, Item, Profile, ProfileFilter, WorkItemSource};
 use tde_tui::attach::ProcessAttacher;
@@ -82,26 +82,31 @@ pub const DEFAULT_LENS: &str = "work-item";
 /// snapshot on its worker ([`Self::add`]), and read back for the cards on the UI
 /// thread from the listing that snapshot used ([`Self::source`]), so the two agree
 /// and the UI thread never waits on a list command or the daemon.
+///
+/// Both sides use one host, the one given to [`Self::new`], so a card always finds
+/// the work item the snapshot added, even where this host's id could not be read.
 #[derive(Debug, Clone)]
 pub(crate) struct LiveWork {
     work: TicketWork,
+    host: HostId,
     last: Arc<Mutex<Listing>>,
 }
 
 impl LiveWork {
-    pub(crate) fn new(work: TicketWork) -> Self {
+    pub(crate) fn new(work: TicketWork, host: HostId) -> Self {
         Self {
             work,
+            host,
             last: Arc::default(),
         }
     }
 
-    /// Add the listed work items to `items`, on `host`, and say in `problems` why
-    /// some are old or missing.
-    pub(crate) fn add(&self, host: &HostId, items: &mut Vec<Item>, problems: &mut Vec<String>) {
+    /// Add the listed work items to `items`, and say in `problems` why some are
+    /// old or missing.
+    pub(crate) fn add(&self, items: &mut Vec<Item>, problems: &mut Vec<String>) {
         let listing = self.work.listing();
-        add_work_items(&listing, self.work.setup(), host, items);
-        if let Some(stale) = listing.stale.as_deref().filter(|s| *s != NO_LIST) {
+        add_work_items(&listing, self.work.setup(), &self.host, items);
+        if let Some(stale) = listing.stale() {
             problems.push(format!("ticket lists: {stale}"));
         }
         if let Some(first) = listing.warnings.first() {
@@ -116,10 +121,10 @@ impl LiveWork {
     }
 
     /// The cards' source: the listing the last snapshot used.
-    pub(crate) fn source(&self, host: &HostId) -> ListedWork {
+    pub(crate) fn source(&self) -> ListedWork {
         ListedWork::new(
             &self.last.lock().unwrap_or_else(PoisonError::into_inner),
-            host,
+            &self.host,
         )
     }
 }
@@ -242,13 +247,13 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
     )));
     let screens =
         move || PreviewState::with(shared.clone()).with_ttl(std::time::Duration::from_secs(10));
-    let work = LiveWork::new(crate::ticket::work(crate::ticket::setup(
-        &config,
-        config_path,
-        None,
-    )));
+    // Where this host's id cannot be read, the work items go on `local`, like the
+    // screens above: the snapshot and the cards agree on it (`LiveWork`).
+    let work = LiveWork::new(
+        crate::ticket::work(crate::ticket::setup(&config, config_path, None)),
+        host.clone().unwrap_or_else(|| HostId::new("local")),
+    );
     let cards = work.clone();
-    let card_host = host.clone().unwrap_or_else(|| HostId::new("local"));
     let feed = DashFeed {
         source: Arc::new(LiveSource {
             config,
@@ -262,9 +267,7 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
             run_from: None,
             work: Some(work),
         }),
-        work: Box::new(move |_: &Graph| {
-            Box::new(cards.source(&card_host)) as Box<dyn WorkItemSource>
-        }),
+        work: Box::new(move |_: &Graph| Box::new(cards.source()) as Box<dyn WorkItemSource>),
         quota: None,
     };
     let driver = DashDriver::new(dash, feed, screens);
@@ -311,15 +314,8 @@ cat <<'EOF'
         let setup = TicketSetup {
             tickets: TicketsConfig {
                 sources: vec![SourceConfig {
-                    name: "notes".to_owned(),
-                    command: "show-ticket".to_owned(),
-                    args: Vec::new(),
                     list: vec![script.display().to_string()],
-                    cache_ttl: "5m".parse().expect("span"),
-                    timeout: "10s".parse().expect("span"),
-                    map: std::collections::BTreeMap::new(),
-                    hide: Vec::new(),
-                    layout: tde_core::ticket::LayoutConfig::default(),
+                    ..SourceConfig::new("notes", "show-ticket")
                 }],
                 id_patterns: vec![
                     tde_core::ticket::IdPattern::new(r"(?P<id>[A-Z]+-\d+)").expect("pattern"),
@@ -332,8 +328,8 @@ cat <<'EOF'
             links: std::collections::HashMap::new(),
             only: None,
         };
-        let work = LiveWork::new(TicketWork::new(setup).blocking());
         let host = HostId::new("my-host");
+        let work = LiveWork::new(TicketWork::new(setup).blocking(), host.clone());
         let checkout = home.join("src/paint").display().to_string();
         let project = ItemId::local_project(&host, &checkout);
         let worktree = ItemId::on_host(EntityKind::Worktree, &host, &checkout);
@@ -375,8 +371,17 @@ cat <<'EOF'
             .child_of(&worktree),
         ];
         let mut problems = Vec::new();
-        work.add(&host, &mut items, &mut problems);
+        work.add(&mut items, &mut problems);
         assert!(problems.is_empty(), "{problems:?}");
+        // The cards find every work item the snapshot added: both use the host
+        // given to `LiveWork`, whether or not this host's id could be read.
+        let added: Vec<&ItemId> = items
+            .iter()
+            .filter(|i| i.kind() == EntityKind::WorkItem)
+            .map(|i| &i.id)
+            .collect();
+        assert_eq!(added.len(), 2);
+        assert!(added.iter().all(|id| work.source().by_item(id).is_some()));
         let data = NavData {
             graph: Graph::build(items).expect("graph"),
             ..NavData::default()
@@ -385,7 +390,7 @@ cat <<'EOF'
             &data,
             &Lenses::default(),
             DEFAULT_LENS,
-            &work.source(&host),
+            &work.source(),
             None,
         );
         let card = |title: &str| {

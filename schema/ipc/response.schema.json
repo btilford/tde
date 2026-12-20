@@ -112,8 +112,7 @@
       "type": "object"
     },
     "Anchors": {
-      "additionalProperties": false,
-      "description": "Where a work item is worked on, named outright: branches and worktree\ndirectories. Matched exactly, besides what tde infers from the branch and the\npath (`tickets.id_patterns`, `worktree.branch`, `worktree.path`).",
+      "description": "Where a work item is worked on, named outright: branches and worktree\ndirectories. Matched exactly, besides what tde infers from the branch and the\npath (`tickets.id_patterns`, `worktree.branch`, `worktree.path`).\n\nIt travels in a daemon's `work_items` reply, so it ignores unknown keys; a\nsource's own output is read strictly ([`read_list`]).",
       "properties": {
         "branches": {
           "description": "Branch names, for example `feat/DEMO-7`.",
@@ -1200,18 +1199,11 @@
       "properties": {
         "item": {
           "$ref": "#/$defs/ListedTicket",
-          "description": "The work item."
+          "description": "The work item. An older copy when its source is in the reply's `failed`."
         },
         "source": {
           "description": "The `tickets.sources[].name` that listed it.",
           "type": "string"
-        },
-        "stale": {
-          "description": "Why it is an older copy: its source's last run failed. Absent when current.",
-          "type": [
-            "string",
-            "null"
-          ]
         }
       },
       "required": [
@@ -1221,8 +1213,7 @@
       "type": "object"
     },
     "ListedPlan": {
-      "additionalProperties": false,
-      "description": "A plan or handoff of a listed work item, and its tasks.",
+      "description": "A plan or handoff of a listed work item, and its tasks. Ignores unknown keys,\nlike [`Anchors`].",
       "properties": {
         "kind": {
           "default": "plan",
@@ -1247,8 +1238,7 @@
       "type": "object"
     },
     "ListedTicket": {
-      "additionalProperties": false,
-      "description": "One entry of a list: a ticket, and what only a list says of it.",
+      "description": "One entry of a list: a ticket, and what only a list says of it. Ignores\nunknown keys, like [`Anchors`]; the ticket itself stays strict (its own format).",
       "properties": {
         "anchors": {
           "$ref": "#/$defs/Anchors",
@@ -1810,6 +1800,13 @@
         {
           "description": "To `get work_items`.",
           "properties": {
+            "failed": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "The last error of each source whose last run failed, by source name:\nits items are an older copy, or missing. Absent when every list is\ncurrent.",
+              "type": "object"
+            },
             "items": {
               "description": "Each work item, with the source that listed it, in source order.",
               "items": {
@@ -1817,16 +1814,14 @@
               },
               "type": "array"
             },
+            "lists": {
+              "default": false,
+              "description": "Whether any of the daemon's ticket sources has a `list` command. False:\n`items` is empty, and a client with list sources of its own runs them.",
+              "type": "boolean"
+            },
             "pending": {
               "description": "A list command runs now: `changed: work_items` says when it lands.\nAbsent when false.",
               "type": "boolean"
-            },
-            "stale": {
-              "description": "Why some items are an older copy, or missing: each failing source's last\nerror. Absent when every list is current.",
-              "type": [
-                "string",
-                "null"
-              ]
             },
             "type": {
               "const": "work_items",
@@ -2249,7 +2244,7 @@
       "oneOf": [
         {
           "const": "work_items",
-          "description": "Tickets, and links and notes attached to them.",
+          "description": "Tickets, and links and notes attached to them, and the ticket sources' lists\n(version 6).",
           "type": "string"
         },
         {

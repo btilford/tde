@@ -390,8 +390,8 @@ impl NavSource for LiveSource {
             problems.push(line);
         }
         let mut items = found.items;
-        if let (Some(work), Some(host)) = (&self.work, &self.host) {
-            work.add(host, &mut items, &mut problems);
+        if let Some(work) = &self.work {
+            work.add(&mut items, &mut problems);
         }
         // The nav's own pane is where you are reading this: not a row. It stays in
         // the snapshot as tde's own (chrome), which no row shows, so a close knows

@@ -26,8 +26,11 @@ const LIST_KEYS: [&str; 3] = ["size", "plans", "anchors"];
 /// Where a work item is worked on, named outright: branches and worktree
 /// directories. Matched exactly, besides what tde infers from the branch and the
 /// path (`tickets.id_patterns`, `worktree.branch`, `worktree.path`).
+///
+/// It travels in a daemon's `work_items` reply, so it ignores unknown keys; a
+/// source's own output is read strictly ([`read_list`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Anchors {
     /// Branch names, for example `feat/DEMO-7`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -59,9 +62,9 @@ impl Anchors {
     }
 }
 
-/// A plan or handoff of a listed work item, and its tasks.
+/// A plan or handoff of a listed work item, and its tasks. Ignores unknown keys,
+/// like [`Anchors`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct ListedPlan {
     /// Its name, for example `Plans/api-v2.md`.
     pub name: String,
@@ -77,9 +80,47 @@ fn plan_kind() -> String {
     "plan".to_owned()
 }
 
-/// One entry of a list: a ticket, and what only a list says of it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+/// [`ListedPlan`] as a source prints it: unknown keys are errors.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SourcePlan {
+    name: String,
+    #[serde(default = "plan_kind")]
+    kind: String,
+    #[serde(default)]
+    tasks: Vec<Criterion>,
+}
+
+impl From<SourcePlan> for ListedPlan {
+    fn from(p: SourcePlan) -> Self {
+        Self {
+            name: p.name,
+            kind: p.kind,
+            tasks: p.tasks,
+        }
+    }
+}
+
+/// [`Anchors`] as a source prints them: unknown keys are errors.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct SourceAnchors {
+    branches: Vec<String>,
+    worktrees: Vec<String>,
+}
+
+impl From<SourceAnchors> for Anchors {
+    fn from(a: SourceAnchors) -> Self {
+        Self {
+            branches: a.branches,
+            worktrees: a.worktrees,
+        }
+    }
+}
+
+/// One entry of a list: a ticket, and what only a list says of it. Ignores
+/// unknown keys, like [`Anchors`]; the ticket itself stays strict (its own format).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct ListedTicket {
     /// The ticket.
     pub ticket: Ticket,
@@ -186,14 +227,18 @@ fn read_entry(mut entry: Value, source: &SourceConfig) -> Result<ListedTicket, S
         Some(_) => return Err("`size` must be a string or a number".to_owned()),
     };
     let plans: Vec<ListedPlan> = plans
-        .map(serde_json::from_value)
+        .map(serde_json::from_value::<Vec<SourcePlan>>)
         .transpose()
         .map_err(|e| format!("`plans`: {e}"))?
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .map(ListedPlan::from)
+        .collect();
     let anchors: Anchors = anchors
-        .map(serde_json::from_value)
+        .map(serde_json::from_value::<SourceAnchors>)
         .transpose()
         .map_err(|e| format!("`anchors`: {e}"))?
+        .map(Anchors::from)
         .unwrap_or_default();
     let ticket = Ticket::from_value(entry, None, source).map_err(|e| e.to_string())?;
     Ok(ListedTicket {
@@ -207,21 +252,11 @@ fn read_entry(mut entry: Value, source: &SourceConfig) -> Result<ListedTicket, S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ticket::{LayoutConfig, Span};
-    use std::collections::BTreeMap;
-    use std::time::Duration;
 
     fn source() -> SourceConfig {
         SourceConfig {
-            name: "notes".to_owned(),
-            command: "show-ticket".to_owned(),
-            args: Vec::new(),
             list: vec!["list-tickets".to_owned()],
-            cache_ttl: Span(Duration::from_secs(300)),
-            timeout: Span(Duration::from_secs(10)),
-            map: BTreeMap::new(),
-            hide: Vec::new(),
-            layout: LayoutConfig::default(),
+            ..SourceConfig::new("notes", "show-ticket")
         }
     }
 
@@ -312,6 +347,34 @@ mod tests {
             ..Anchors::default()
         };
         assert!(!relative.names(Some(Path::new("wt/paint")), None, home));
+    }
+
+    #[test]
+    fn a_source_s_plans_and_anchors_are_strict() {
+        let (items, warnings) = read_list(
+            r#"[{"id": "DEMO-1", "plans": [{"name": "p", "colour": "red"}]},
+                {"id": "DEMO-2", "anchors": {"branches": [], "tags": ["x"]}},
+                {"id": "DEMO-3"}]"#,
+            &source(),
+        )
+        .expect("list");
+        let ids: Vec<_> = items.iter().map(|t| t.ticket.id.as_str()).collect();
+        assert_eq!(ids, ["DEMO-3"]);
+        assert!(warnings[0].contains("`plans`") && warnings[0].contains("colour"));
+        assert!(warnings[1].contains("`anchors`") && warnings[1].contains("tags"));
+    }
+
+    #[test]
+    fn a_listed_ticket_on_the_wire_ignores_unknown_keys() {
+        let t: ListedTicket = serde_json::from_str(
+            r#"{"ticket": {"id": "DEMO-7"}, "size": "M", "later": 1,
+                "plans": [{"name": "p", "later": true}],
+                "anchors": {"branches": ["b"], "later": []}}"#,
+        )
+        .expect("a newer daemon's record");
+        assert_eq!(t.size.as_deref(), Some("M"));
+        assert_eq!(t.plans[0].kind, "plan");
+        assert_eq!(t.anchors.branches, ["b"]);
     }
 
     #[test]

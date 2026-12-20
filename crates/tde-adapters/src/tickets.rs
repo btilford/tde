@@ -457,10 +457,6 @@ pub trait Remote: Send + Sync + std::fmt::Debug {
     }
 }
 
-/// The reason a listing gives when no source has a `list` command. A surface whose
-/// daemon answers with it, while it has list sources of its own, runs them itself.
-pub const NO_LIST: &str = "no ticket source has a list command";
-
 /// The open work items of every source with a `list` command: what the dashboard
 /// adds to the graph, and what a daemon answers `get work_items` with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -468,9 +464,9 @@ pub struct Listing {
     /// Each work item and the source that listed it, in source order. An id that
     /// an earlier source listed is left out.
     pub items: Vec<(String, ListedTicket)>,
-    /// Why some of `items` are an older copy, or missing: each failed source's
-    /// last error. [`NO_LIST`] when no source lists.
-    pub stale: Option<String>,
+    /// Whether any source has a `list` command. A surface whose daemon answers
+    /// false, while it has list sources of its own, runs them itself.
+    pub lists: bool,
     /// The last error of each source whose last run failed, by source name: its
     /// items in `items` are an older copy, the other sources' are not.
     pub failed: BTreeMap<String, String>,
@@ -481,6 +477,18 @@ pub struct Listing {
 }
 
 impl Listing {
+    /// Why some items are an older copy, or missing: each failed source's last
+    /// error, `source: error`, joined. `None` when every list is current.
+    pub fn stale(&self) -> Option<String> {
+        (!self.failed.is_empty()).then(|| {
+            self.failed
+                .iter()
+                .map(|(s, e)| format!("{s}: {e}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+    }
+
     /// The same listing as if no list command ran now: what says whether a run
     /// changed anything.
     fn settled(mut self) -> Self {
@@ -529,7 +537,7 @@ struct State {
     /// The sources' lists, by source name.
     lists: HashMap<String, ListEntry>,
     /// A run of the list commands is in flight.
-    listing: bool,
+    list_running: bool,
 }
 
 struct Shared {
@@ -701,12 +709,12 @@ impl Shared {
     /// Run every due list command, in order, and record each answer. Announced
     /// when the listing changed.
     fn run_lists(&self) {
-        /// Clears `listing` however the run ends, a panicking list included, so
+        /// Clears `list_running` however the run ends, a panicking list included, so
         /// a later call can start one again.
         struct Done<'a>(&'a Shared);
         impl Drop for Done<'_> {
             fn drop(&mut self) {
-                self.0.lock().listing = false;
+                self.0.lock().list_running = false;
             }
         }
         let done = Done(self);
@@ -743,23 +751,19 @@ impl Shared {
     /// list an id winning, and the errors of those whose last run failed.
     fn listing(&self, st: &State) -> Listing {
         if self.listers().next().is_none() {
-            return Listing {
-                stale: Some(NO_LIST.to_owned()),
-                ..Listing::default()
-            };
+            return Listing::default();
         }
         let mut seen = HashSet::new();
         let mut out = Listing {
-            running: st.listing,
+            lists: true,
+            running: st.list_running,
             ..Listing::default()
         };
-        let mut errors = Vec::new();
         for s in self.listers() {
             let Some(e) = st.lists.get(&s.name) else {
                 continue;
             };
             if let Some(err) = &e.error {
-                errors.push(format!("{}: {err}", s.name));
                 out.failed.insert(s.name.clone(), err.clone());
             }
             let Some((items, warnings)) = &e.items else {
@@ -779,7 +783,6 @@ impl Shared {
                 }
             }
         }
-        out.stale = (!errors.is_empty()).then(|| errors.join("; "));
         out
     }
 
@@ -911,7 +914,7 @@ impl TicketWork {
     pub fn listing(&self) -> Listing {
         if let Some(remote) = &self.remote
             && let Some(l) = remote.list()
-            && !(l.stale.as_deref() == Some(NO_LIST) && self.shared.listers().next().is_some())
+            && (l.lists || self.shared.listers().next().is_none())
         {
             return l;
         }
@@ -922,9 +925,9 @@ impl TicketWork {
     pub fn listing_here(&self) -> Listing {
         let start = {
             let mut st = self.shared.lock();
-            let start = !st.listing && self.shared.list_due(&st, Instant::now());
+            let start = !st.list_running && self.shared.list_due(&st, Instant::now());
             if start {
-                st.listing = true;
+                st.list_running = true;
             }
             start
         };

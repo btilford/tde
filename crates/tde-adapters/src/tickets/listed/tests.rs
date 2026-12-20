@@ -3,17 +3,17 @@
 //! so these tests are Unix-only.
 #![cfg(unix)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tde_core::ticket::{IdPattern, LayoutConfig, SourceConfig, Span, TicketsConfig};
+use tde_core::ticket::{IdPattern, SourceConfig, Span, TicketsConfig};
 use tde_core::{
     Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, Profile, WorkItemSource,
 };
 
-use super::super::{FetchError, Listing, NO_LIST, Remote, TicketSetup, TicketWork, run_list};
+use super::super::{FetchError, Listing, Remote, TicketSetup, TicketWork, run_list};
 use super::{ListedWork, add_work_items, work_item_id};
 
 /// A scratch directory of its own for each test.
@@ -50,15 +50,8 @@ fn runs(dir: &Path) -> usize {
 
 fn source(name: &str, list: &[&str]) -> SourceConfig {
     SourceConfig {
-        name: name.to_owned(),
-        command: "show-ticket".to_owned(),
-        args: Vec::new(),
         list: list.iter().map(|a| (*a).to_owned()).collect(),
-        cache_ttl: Span(Duration::from_secs(300)),
-        timeout: Span(Duration::from_secs(10)),
-        map: BTreeMap::new(),
-        hide: Vec::new(),
-        layout: LayoutConfig::default(),
+        ..SourceConfig::new(name, "show-ticket")
     }
 }
 
@@ -128,7 +121,7 @@ fn a_listing_is_cached_and_its_last_good_copy_kept_stale_on_failure() {
         .failure_floor(Duration::ZERO);
     let l = work.listing();
     assert_eq!(l.items.len(), 3);
-    assert_eq!(l.stale, None);
+    assert_eq!(l.stale(), None);
     assert_eq!(l.warnings.len(), 1);
     assert!(
         l.warnings[0].starts_with("notes: entry 3"),
@@ -139,14 +132,13 @@ fn a_listing_is_cached_and_its_last_good_copy_kept_stale_on_failure() {
     let l = work.listing();
     assert_eq!(l.items.len(), 3, "the last good copy stays");
     assert!(
-        l.stale
-            .as_deref()
+        l.stale()
             .is_some_and(|s| s.starts_with("notes:") && s.contains("no list today")),
         "{:?}",
-        l.stale
+        l.failed
     );
     std::fs::remove_file(dir.join("fail")).expect("unfail");
-    assert_eq!(work.listing().stale, None);
+    assert_eq!(work.listing().stale(), None);
     assert_eq!(runs(&dir), 3);
 }
 
@@ -268,7 +260,7 @@ fn no_list_source_says_so_and_runs_nothing() {
     let work = TicketWork::new(setup(vec![source("plain", &[])], &dir)).blocking();
     let l = work.listing();
     assert!(l.items.is_empty());
-    assert_eq!(l.stale.as_deref(), Some(NO_LIST));
+    assert!(!l.lists, "says no source lists");
 }
 
 #[derive(Debug)]
@@ -290,6 +282,7 @@ fn a_remote_listing_is_used_unless_it_has_no_list_while_this_setup_has_one() {
     let prog = lister(&dir, LIST);
     let s = source("notes", &[prog.to_str().expect("utf-8")]);
     let theirs = Listing {
+        lists: true,
         running: true,
         ..Listing::default()
     };
@@ -298,10 +291,7 @@ fn a_remote_listing_is_used_unless_it_has_no_list_while_this_setup_has_one() {
         .remote(Arc::new(Lists(theirs.clone())));
     assert_eq!(work.listing(), theirs);
     assert_eq!(runs(&dir), 0, "nothing ran here");
-    let empty = Listing {
-        stale: Some(NO_LIST.to_owned()),
-        ..Listing::default()
-    };
+    let empty = Listing::default();
     let work = TicketWork::new(setup(vec![s], &dir))
         .blocking()
         .remote(Arc::new(Lists(empty)));

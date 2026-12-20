@@ -75,7 +75,8 @@
 //!   `default_server` is rejected as an unknown field.
 //! - 6: `get work_items`, the open work items of every ticket source with a `list`
 //!   command, answered as `work_items`: each item with the source that listed it,
-//!   cut to fit one line, with a warning saying how many were left out.
+//!   each failing source's error once (`failed`), cut to fit one line, with a
+//!   warning saying how many were left out.
 //!   The daemon runs the list commands for every surface, by the sources'
 //!   `cache_ttl`, and says `changed: work_items` when the listing changed. A
 //!   request of version 5 or before with it is rejected as an unknown value.
@@ -95,6 +96,8 @@
 //! A pushed value is data, never a command. Validation of the strings in a record
 //! (ticket ids, control characters, limits) belongs to the daemon, which refuses
 //! (code `refused`) and never rewrites; these types only describe the shape.
+
+use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::de::Error as _;
@@ -500,11 +503,8 @@ pub enum Get {
 pub struct ListedItem {
     /// The `tickets.sources[].name` that listed it.
     pub source: String,
-    /// The work item.
+    /// The work item. An older copy when its source is in the reply's `failed`.
     pub item: ListedTicket,
-    /// Why it is an older copy: its source's last run failed. Absent when current.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stale: Option<String>,
 }
 
 // ── Push records ───────────────────────────────────────────────────────────────
@@ -723,7 +723,8 @@ pub struct NoteRecord {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Topic {
-    /// Tickets, and links and notes attached to them.
+    /// Tickets, and links and notes attached to them, and the ticket sources' lists
+    /// (version 6).
     WorkItems,
     /// Agent statuses.
     Agents,
@@ -1058,10 +1059,15 @@ pub enum Reply {
     WorkItems {
         /// Each work item, with the source that listed it, in source order.
         items: Vec<ListedItem>,
-        /// Why some items are an older copy, or missing: each failing source's last
-        /// error. Absent when every list is current.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        stale: Option<String>,
+        /// Whether any of the daemon's ticket sources has a `list` command. False:
+        /// `items` is empty, and a client with list sources of its own runs them.
+        #[serde(default)]
+        lists: bool,
+        /// The last error of each source whose last run failed, by source name:
+        /// its items are an older copy, or missing. Absent when every list is
+        /// current.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        failed: BTreeMap<String, String>,
         /// Entries the sources printed that were skipped, and why; and, when the
         /// listing would not fit in one line ([`MAX_LINE_BYTES`]), how many items
         /// were left out of `items` (the last ones).

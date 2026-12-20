@@ -1963,8 +1963,17 @@ mod unix {
     /// counted in one more.
     const WORK_ITEMS_WARNINGS: usize = 20;
 
+    /// What the first warning of a `work_items` reply says when `left` of `total`
+    /// items do not fit on its line.
+    fn left_out(left: usize, total: usize) -> String {
+        format!(
+            "{left} of {total} work items are left out: the listing is larger than the \
+             daemon's {MAX_LINE_BYTES}-byte reply"
+        )
+    }
+
     /// `l` as a `work_items` reply that fits one IPC line: each item with its
-    /// source's error when that source's last run failed, at most
+    /// source, each failing source's error once, at most
     /// [`WORK_ITEMS_WARNINGS`] skipped-entry warnings, and, when the items do not
     /// fit, the first ones that do, with a first warning saying how many were left
     /// out. A reply over the line limit is never sent: the daemon would answer
@@ -1979,26 +1988,19 @@ mod unix {
         let items: Vec<ListedItem> = l
             .items
             .into_iter()
-            .map(|(source, item)| ListedItem {
-                stale: l.failed.get(&source).cloned(),
-                source,
-                item,
-            })
+            .map(|(source, item)| ListedItem { source, item })
             .collect();
         let reply = |items: Vec<ListedItem>, warnings: Vec<String>| Reply::WorkItems {
             items,
-            stale: l.stale.clone(),
+            lists: l.lists,
+            failed: l.failed.clone(),
             warnings,
             pending: l.running,
         };
         let size = |r: &Reply| serde_json::to_vec(r).map_or(usize::MAX, |v| v.len());
         // What the reply takes without items, with room for a warning about them.
         let mut with_note = warnings.clone();
-        with_note.push(format!(
-            "{n} of {n} work items are left out: the listing is larger than the \
-             daemon's {MAX_LINE_BYTES}-byte reply",
-            n = items.len()
-        ));
+        with_note.push(left_out(items.len(), items.len()));
         let mut room = WORK_ITEMS_BUDGET.saturating_sub(size(&reply(Vec::new(), with_note)));
         let total = items.len();
         let mut kept = Vec::new();
@@ -2013,14 +2015,7 @@ mod unix {
         }
         if kept.len() < total {
             // First: the dashboard's status line shows the first warning.
-            warnings.insert(
-                0,
-                format!(
-                    "{} of {total} work items are left out: the listing is larger than the \
-                 daemon's {MAX_LINE_BYTES}-byte reply",
-                    total - kept.len()
-                ),
-            );
+            warnings.insert(0, left_out(total - kept.len(), total));
         }
         reply(kept, warnings)
     }
@@ -3400,7 +3395,7 @@ mod unix {
         #[test]
         fn work_items_answer_every_listed_item_with_its_source() {
             use std::os::unix::fs::PermissionsExt as _;
-            use tde_adapters::tickets::{NO_LIST, TicketSetup};
+            use tde_adapters::tickets::TicketSetup;
             use tde_core::ticket::{SourceConfig, TicketsConfig};
 
             let dir = std::env::temp_dir().join(format!("tde-daemon-lists-{}", std::process::id()));
@@ -3415,15 +3410,8 @@ mod unix {
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
                 .expect("chmod");
             let source = |list: Vec<String>| SourceConfig {
-                name: "notes".into(),
-                command: "show-ticket".into(),
-                args: Vec::new(),
                 list,
-                cache_ttl: "5m".parse().expect("span"),
-                timeout: "10s".parse().expect("span"),
-                map: std::collections::BTreeMap::new(),
-                hide: Vec::new(),
-                layout: tde_core::ticket::LayoutConfig::default(),
+                ..SourceConfig::new("notes", "show-ticket")
             };
             let config = Config::default();
             let setup = |sources| TicketSetup {
@@ -3442,7 +3430,8 @@ mod unix {
                 TicketWork::new(setup(vec![source(vec![script.display().to_string()])])).blocking();
             let Reply::WorkItems {
                 items,
-                stale,
+                lists,
+                failed,
                 warnings,
                 pending,
             } = work_items_reply(&work)
@@ -3453,16 +3442,17 @@ mod unix {
             assert_eq!(items[0].source, "notes");
             assert_eq!(items[0].item.ticket.id.as_str(), "DEMO-7");
             assert_eq!(items[0].item.size.as_deref(), Some("M"));
-            assert_eq!(stale, None);
+            assert!(lists);
+            assert!(failed.is_empty());
             assert_eq!(warnings.len(), 1, "{warnings:?}");
             assert!(!pending);
             // No source lists: says so, so a surface with its own lists runs them.
             let none = TicketWork::new(setup(vec![source(Vec::new())])).blocking();
-            let Reply::WorkItems { items, stale, .. } = work_items_reply(&none) else {
+            let Reply::WorkItems { items, lists, .. } = work_items_reply(&none) else {
                 panic!("not work_items")
             };
             assert!(items.is_empty());
-            assert_eq!(stale.as_deref(), Some(NO_LIST));
+            assert!(!lists);
             let _ = std::fs::remove_dir_all(&dir);
         }
 
@@ -3489,14 +3479,20 @@ mod unix {
             let bytes = serde_json::to_vec(&line).expect("json").len() + 1;
             assert!(bytes <= MAX_LINE_BYTES, "{bytes} bytes");
             let Reply::WorkItems {
-                items, warnings, ..
+                items,
+                failed,
+                warnings,
+                ..
             } = reply
             else {
                 panic!("not work_items")
             };
             assert!(items.len() > 100 && items.len() < 300, "{}", items.len());
-            assert_eq!(items[0].stale.as_deref(), Some("exited with 3"));
-            assert_eq!(items[1].stale, None, "only the failing source's items");
+            // The failing source's error is said once, not on each of its items.
+            assert_eq!(
+                failed,
+                [("a".to_owned(), "exited with 3".to_owned())].into()
+            );
             assert_eq!(warnings.len(), WORK_ITEMS_WARNINGS + 2, "{warnings:?}");
             assert_eq!(
                 warnings[WORK_ITEMS_WARNINGS + 1],

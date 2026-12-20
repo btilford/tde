@@ -82,13 +82,15 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
    - `work_items` (version 6 on): the open work items of every ticket source with a
      `list` command ([configuration](config.md#the-list-command-work-items-for-the-dashboard)),
      as `items`, each `{source, item}` where `item` is `{ticket, size?, plans?,
-     anchors?}`, and `stale` on an item whose source's last run failed (its last good
-     list is still answered). The reply's `stale` names every such source, `warnings`
-     the entries skipped (at most 20, then a count), and `pending` says a list runs
-     now. The reply fits one line (256 KiB): a larger listing is cut to the first items
-     that fit, and the first warning says how many were left out. Never waits: a list that is due runs in the background, and `changed:
-     work_items` is announced when the answer changed. `tde dash` asks it on each
-     snapshot, and runs the lists itself when no daemon of version 6 answers.
+     anchors?}`. `lists` says whether any source has a `list` command, `failed` maps
+     each source whose last run failed to its error, once (its items are its last
+     good list), `warnings` the entries skipped (at most 20, then a count), and
+     `pending` says a list runs now. The reply fits one line (256 KiB): a larger
+     listing is cut to the first items that fit, and the first warning says how many
+     were left out. Never waits: a list that is due runs in the background, and
+     `changed: work_items` is announced when the answer changed. `tde dash` asks it
+     on each snapshot, and runs the lists itself when no daemon of version 6 answers,
+     or when the daemon's `lists` is false while it has list sources of its own.
    - `context` with `pane` (`tmux:%3`, `rex:<block>`, `zellij:<id>`): the agent in it
      (a hook's report, or a pushed `agent_status` for that pane, the newer one), and
      the links and notes pushed for that pane; `not_found` when nothing is known about

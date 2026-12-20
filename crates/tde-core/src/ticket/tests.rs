@@ -8,17 +8,7 @@ fn id(s: &str) -> TicketId {
 }
 
 fn source() -> SourceConfig {
-    SourceConfig {
-        name: "notes".to_owned(),
-        command: "show-ticket".to_owned(),
-        args: Vec::new(),
-        list: Vec::new(),
-        cache_ttl: default_ttl(),
-        timeout: default_timeout(),
-        map: BTreeMap::new(),
-        hide: Vec::new(),
-        layout: LayoutConfig::default(),
-    }
+    SourceConfig::new("notes", "show-ticket")
 }
 
 fn read(json: &str) -> Result<Ticket, TicketError> {

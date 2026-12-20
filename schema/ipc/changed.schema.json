@@ -5,7 +5,7 @@
       "oneOf": [
         {
           "const": "work_items",
-          "description": "Tickets, and links and notes attached to them.",
+          "description": "Tickets, and links and notes attached to them, and the ticket sources' lists\n(version 6).",
           "type": "string"
         },
         {
