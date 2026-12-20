@@ -52,8 +52,11 @@ Type "]"
 Shot portal-my-state
 ```
 
-Options on the `@scene` line: `sizes=` (default: all four) and `args=` (extra
-`tde portal` arguments, e.g. `args=--profile work`). Run one scene with
+Options on the `@scene` line: `sizes=` (default: all four), `cmd=` (the `tde`
+command to run instead of `portal`, e.g. `cmd=nav`) and `args=` (its extra
+arguments, e.g. `args=--profile work`). `cmd=none` runs nothing: the scene starts
+what it shows itself (`Hide` first, so the setup is not captured) and must leave a
+bare shell prompt when it ends, as `nav-every-window` does with its private tmux. Run one scene with
 `scripts/media.py shots --scene my-state`. A full run deletes and recreates every
 PNG under `target/media/shots/`, so a shot removed from the scenes disappears too.
 
@@ -86,6 +89,12 @@ reviewed after later pushes or the merge. The section sits between
 the rest of the description is left alone. `scripts/media.py mr --print` shows the
 section without changing the MR. It refuses to run until HEAD is pushed, so no link
 points at a commit the forge does not have.
+
+On GitHub (an `origin` on github.com) it writes the section into the branch's open
+pull request through `gh`, with GitHub's link forms. The branch it looks up on
+`origin` is the upstream's, else the local branch's name; pass `--branch NAME`
+(`mise run media:mr -- --branch NAME`) when HEAD was pushed to a branch of another
+name.
 
 ## History
 

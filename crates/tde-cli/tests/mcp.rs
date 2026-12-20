@@ -74,6 +74,7 @@ fn tde(dir: &Path, args: &[&str]) -> Command {
         .env("HOME", dir)
         .env("FAKE_DIR", dir)
         .env("TDE_STATE_DIR", dir.join("state"))
+        .env_remove("TDE_SOCKET")
         .env("XDG_RUNTIME_DIR", dir.join("rt"))
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .env("PATH", &empty)

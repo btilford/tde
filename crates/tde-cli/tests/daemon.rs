@@ -26,6 +26,7 @@ fn tde(dir: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("HOME", dir)
         .env("TDE_STATE_DIR", dir.join("state"))
+        .env_remove("TDE_SOCKET")
         .env("XDG_RUNTIME_DIR", dir.join("rt"))
         .env("XDG_CACHE_HOME", dir.join("cache"))
         // Nothing to find: no mux, no git, no agent.
@@ -140,6 +141,7 @@ fn tde_in(dir: &Path, args: &[&str], stdin: &str) -> Output {
         .args(args)
         .env("HOME", dir)
         .env("TDE_STATE_DIR", dir.join("state"))
+        .env_remove("TDE_SOCKET")
         .env("XDG_RUNTIME_DIR", dir.join("rt"))
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .env("PATH", &empty)
@@ -371,6 +373,7 @@ impl Fake {
             .args(args)
             .env("HOME", &self.dir)
             .env("TDE_STATE_DIR", self.dir.join("state"))
+            .env_remove("TDE_SOCKET")
             .env("XDG_RUNTIME_DIR", self.dir.join("rt"))
             .env("XDG_CACHE_HOME", self.dir.join("cache"))
             .env("XDG_CONFIG_HOME", self.dir.join("config"))

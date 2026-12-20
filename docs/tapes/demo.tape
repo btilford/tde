@@ -312,6 +312,83 @@ Type "clear"
 Enter
 Sleep 300ms
 
+## A nav in every window: each new window gets one, and a nav you close stays closed (tde-nav-every-window)
+# The setting, shown; then a private tmux with it on. The daemon runs `tde nav --fill`
+# when a window appears; here a tmux hook stands in for it, and `--fake` gives the
+# navs the sample data. Each pane runs `sh`, windows keep the names given, and the
+# status line names no host. tde's keys are loaded, so prefix a n is the toggle.
+Type `printf 'nav:\n  every_window: true\n' | tee "$XDG_CONFIG_HOME/every.yaml"`
+Sleep 300ms
+Enter
+Sleep 1.8s
+Hide
+Type `export TDE_CONFIG="$XDG_CONFIG_HOME/every.yaml"; tde keys export tmux > "$XDG_CONFIG_HOME/keys.conf"`
+Enter
+Type `tmux -L tde-every -f /dev/null new-session -d -s demo -n main -x 120 -y 31 sh`
+Enter
+Type `tmux -L tde-every set -g default-command sh \; set -g automatic-rename off \; set -g allow-rename off \; set -g status-right '' \; set -g status-style 'bg=colour237,fg=colour250' \; set-environment -g TDE_CONFIG "$TDE_CONFIG" \; source-file "$XDG_CONFIG_HOME/keys.conf"`
+Enter
+Type `tmux -L tde-every set-hook -g after-new-window "run-shell -b 'tde nav --fill tmux --fake'"`
+Enter
+Type `tmux -L tde-every run-shell "tde nav --fill tmux --fake"`
+Enter
+Sleep 1.5s
+Type "clear && tmux -L tde-every attach -t demo"
+Enter
+Sleep 1.5s
+Show
+Sleep 1.5s
+# A new window (prefix c, named with prefix ,): its nav opens beside the shell, and
+# the focus stays put.
+Ctrl+B
+Type "c"
+Sleep 300ms
+Ctrl+B
+Type ","
+Sleep 200ms
+Ctrl+U
+Type "second"
+Enter
+Sleep 2.5s
+Ctrl+B
+Type "c"
+Sleep 300ms
+Ctrl+B
+Type ","
+Sleep 200ms
+Ctrl+U
+Type "third"
+Enter
+Sleep 2.5s
+# Close this window's nav with the toggle (prefix a n): it stays closed.
+Ctrl+B
+Type "a"
+Sleep 1.2s
+Type "n"
+Sleep 2s
+# Another new window gets its nav; back in the one before, none came back.
+Ctrl+B
+Type "c"
+Sleep 300ms
+Ctrl+B
+Type ","
+Sleep 200ms
+Ctrl+U
+Type "fourth"
+Enter
+Sleep 2.5s
+Ctrl+B
+Type "p"
+Sleep 2.5s
+Hide
+Type "tmux kill-server"
+Enter
+Sleep 800ms
+Type "unset TDE_CONFIG; clear"
+Enter
+Sleep 300ms
+Show
+
 ## Status bar: one line, segments drop as it narrows, the need-you count stays (tde-status-bar)
 Type "tde status --line --fake"
 Sleep 500ms

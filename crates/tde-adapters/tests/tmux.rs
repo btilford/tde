@@ -57,6 +57,7 @@ impl Server {
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .env_remove("TDE_SPAWN_PARENT")
+            .env_remove("TDE_SOCKET")
             .envs(scratch_home())
             .status()
             .expect("run tmux")

@@ -186,8 +186,9 @@ impl Orders {
 /// The variables the follower gets from the nav, so it reads and draws what the
 /// nav does (the same home, state directory, daemon and colors): `split-window -e`, since a new
 /// pane gets the tmux server's environment, not the nav's. Every pane tde opens gets them
-/// ([`crate::split::Tmux::open`], Rex's blocks).
-pub(crate) const PASSED_ON: [&str; 9] = [
+/// ([`crate::split::Tmux::open`], Rex's blocks), and one that runs tde itself
+/// [`SURFACE_ONLY`] too.
+pub(crate) const PASSED_ON: [&str; 8] = [
     "HOME",
     // The color depth the nav guessed from, when no --colors says it.
     "COLORTERM",
@@ -196,19 +197,43 @@ pub(crate) const PASSED_ON: [&str; 9] = [
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
     "TDE_STATE_DIR",
-    // The daemon that opened the pane, when one did (`nav.every_window`).
-    "TDE_SOCKET",
     "TDE_CONFIG",
 ];
 
-/// `-e` arguments for `split-window`: each of [`PASSED_ON`] this process has.
-pub(crate) fn passed_on_args() -> Vec<String> {
+/// Passed on only to a pane that runs tde itself ([`runs_tde`]): the daemon that
+/// opened the nav, when one did (`nav.every_window`). A pane running the user's
+/// command (`tde observe`'s, the pager of `tde cmd`) never gets it: a `cargo test`
+/// or another tde there would talk to that daemon, not to the one its own state
+/// directory names.
+pub(crate) const SURFACE_ONLY: [&str; 1] = [tde_daemon::SOCKET_VAR];
+
+/// Whether `argv` runs this tde binary, as [`crate::split::tde_argv`] makes it.
+pub(crate) fn runs_tde(argv: &[String]) -> bool {
+    let Some(first) = argv.first() else {
+        return false;
+    };
+    std::env::current_exe().is_ok_and(|exe| exe.display().to_string() == *first)
+}
+
+/// The variables a pane gets: [`PASSED_ON`], and [`SURFACE_ONLY`] when it runs
+/// tde.
+pub(crate) fn passed_on(tde: bool) -> impl Iterator<Item = &'static str> {
+    PASSED_ON
+        .into_iter()
+        .chain(SURFACE_ONLY.into_iter().filter(move |_| tde))
+}
+
+/// `-e` arguments for `split-window` of a pane running `argv`: each of
+/// [`passed_on`] this process has.
+pub(crate) fn passed_on_args(argv: &[String]) -> Vec<String> {
+    passed_on_args_from(runs_tde(argv), |k| std::env::var(k).ok())
+}
+
+fn passed_on_args_from(tde: bool, var: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let mut a = Vec::new();
-    for var in PASSED_ON {
-        if let Ok(v) = std::env::var(var)
-            && !v.is_empty()
-        {
-            a.extend(["-e".to_owned(), format!("{var}={v}")]);
+    for k in passed_on(tde) {
+        if let Some(v) = var(k).filter(|v| !v.is_empty()) {
+            a.extend(["-e".to_owned(), format!("{k}={v}")]);
         }
     }
     a
@@ -343,7 +368,7 @@ impl TmuxPeek {
         let nav_cols = tde_core::layout::Surface::Nav.default_size();
         let mut a = split_place(&panes, &self.nav, nav_cols)?;
         a.extend(["-P", "-F", "#{pane_id}"].map(str::to_owned));
-        a.extend(passed_on_args());
+        a.extend(passed_on_args(&self.argv));
         a.extend(place::tmux_argv(&self.argv));
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
         let id = self.tmux.run(&a)?.trim().to_owned();
@@ -482,6 +507,34 @@ pub(crate) const NO_MUX_WHY: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pane opened for the user's command gets the home, state and config, never
+    /// the daemon that opened the nav; one running tde gets that too.
+    #[test]
+    fn only_a_pane_running_tde_gets_the_daemon() {
+        let var = |k: &str| match k {
+            "TDE_SOCKET" => Some("/path/to/run/tde.sock".to_owned()),
+            "TDE_STATE_DIR" => Some("/path/to/state".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            passed_on_args_from(true, var),
+            [
+                "-e",
+                "TDE_STATE_DIR=/path/to/state",
+                "-e",
+                "TDE_SOCKET=/path/to/run/tde.sock"
+            ]
+        );
+        assert_eq!(
+            passed_on_args_from(false, var),
+            ["-e", "TDE_STATE_DIR=/path/to/state"]
+        );
+        let exe = std::env::current_exe().expect("exe").display().to_string();
+        assert!(runs_tde(&[exe, "nav".to_owned()]));
+        assert!(!runs_tde(&["cargo".to_owned(), "test".to_owned()]));
+        assert!(!runs_tde(&[]));
+    }
 
     fn spot(answer: Answer) -> Spot {
         Spot {
