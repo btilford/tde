@@ -49,12 +49,18 @@ pub const PARALLEL: usize = 2;
 /// With `starts` (another server's blocks, whose processes tde cannot read) it also
 /// runs one `ps -o pid=,etime=` on the server's own host, for every foreground pid
 /// it read, through `rex.exec.session` (run in the session `-s` names), and returns
-/// what `ps` printed as `etime`, the server's `host_id` as `host`, and whether the
-/// output was cut short (`etime_cut`: truncated, or timed out). The `ps` gets one
-/// second, well inside a daemon read's budget; any failure leaves `etime` out, and
-/// the blocks have no start, as before. A block on another of the server's hosts
-/// (`rex new --host`) has pids of that host, so only blocks whose `host_id` is the
-/// server's take a start from it.
+/// what it printed as `etime`, the server's `host_id` as `host`, and whether the
+/// output was cut short (`etime_truncated`: truncated, or timed out). The `ps` gets
+/// one second, well inside a daemon read's budget; any failure leaves `etime` out,
+/// and the blocks have no start, as before. A block on another of the server's
+/// hosts (`rex new --host`) has pids of that host, so only blocks whose `host_id` is
+/// the server's take a start from it.
+///
+/// That the exec runs on the server's own host is checked, not assumed: before the
+/// `ps` it prints a line `tde-boot <id>`, and the script returns the server's own as
+/// `boot`, each read the same way (Linux's `boot_id`, else macOS's boot session
+/// uuid). Ages count only when the two are the same ([`exec_boot`]); a server whose
+/// script cannot read its own runs no `ps`.
 pub const BATCH: &str = r#"local t = "com.superlogical.terminal"
 local out, attached = {}, {}
 for pair in string.gmatch(rex.args.blocks or "", "[^,]+") do
@@ -79,6 +85,16 @@ local okh, st = pcall(rex.call, "server.status")
 local host = okh and type(st) == "table" and st.host_id
 if rex.args.starts and type(host) == "string" then
   out.host = host
+  local boot_id = "cat /proc/sys/kernel/random/boot_id 2>/dev/null"
+    .. " || sysctl -n kern.bootsessionuuid 2>/dev/null"
+  if type(io) == "table" then
+    local okf, f = pcall(io.open, "/proc/sys/kernel/random/boot_id")
+    if not (okf and f) then okf, f = pcall(io.popen, boot_id) end
+    if okf and f then
+      out.boot = string.match(f:read("*a") or "", "%S+")
+      f:close()
+    end
+  end
   local pids = {}
   for _, r in pairs(out) do
     local v = r.process
@@ -89,13 +105,14 @@ if rex.args.starts and type(host) == "string" then
       pids[#pids + 1] = string.format("%d", pid)
     end
   end
-  if #pids > 0 then
+  if out.boot and #pids > 0 then
+    local sh = 'echo "tde-boot $(' .. boot_id .. ')"; exec ps -o pid=,etime= -p "$1"'
     local ok, r = pcall(rex.exec.session,
-      { "ps", "-o", "pid=,etime=", "-p", table.concat(pids, ",") },
+      { "sh", "-c", sh, "sh", table.concat(pids, ",") },
       { timeout = 1, max_bytes = 65536 })
     if ok and type(r) == "table" and type(r.output) == "string" then
       out.etime = r.output
-      out.etime_cut = r.truncated == true or r.timed_out == true
+      out.etime_truncated = r.truncated == true or r.timed_out == true
     end
   end
 end
@@ -103,6 +120,10 @@ return out"#;
 
 /// Runs `rex` with these arguments and returns what it printed.
 pub type Call<'a> = &'a (dyn Fn(&[&str]) -> Result<String, AdapterError> + Sync);
+
+/// Now, seconds since the Unix epoch, on the clock a remote start is counted back
+/// from: the caller's (the adapter's [`super::started::clock_now`]).
+pub type Clock<'a> = &'a (dyn Fn() -> i64 + Sync);
 
 /// What Rex said of one terminal block: its `process` and `title` answers, either
 /// missing when the block could not say.
@@ -114,8 +135,9 @@ pub struct BlockInfo {
     pub title: Option<Value>,
     /// When the foreground process started, seconds since the Unix epoch on this
     /// machine's clock: read on another server's host by [`BATCH`]'s `ps` (its
-    /// elapsed time, counted back from when the answer came), never on this
-    /// machine's own server, where tde reads the process itself.
+    /// elapsed time, counted back from the caller's [`Clock`] when the answer came),
+    /// never on this machine's own server, where tde reads the process itself. A
+    /// start, not an age, so a cached answer stays right.
     pub started: Option<i64>,
 }
 
@@ -247,15 +269,18 @@ impl RexPoller {
     /// a fresh cached answer are not read (`focused` ones expire sooner). The rest
     /// are read by one process at a time; another one keeps the expired answers
     /// meanwhile, and waits for blocks it has none for. A block Rex could not
-    /// answer for has an empty [`BlockInfo`].
+    /// answer for has an empty [`BlockInfo`]. A start read on another server's host
+    /// is counted back from `now`.
     pub fn blocks(
         &self,
         rex: Call<'_>,
+        now: Clock<'_>,
         blocks: &[BlockRef],
         focused: &[String],
     ) -> HashMap<String, BlockInfo> {
+        let starts = self.starts.then_some(now);
         let Some(c) = &self.cache else {
-            return read_blocks(rex, &blocks.iter().collect::<Vec<_>>(), self.starts).0;
+            return read_blocks(rex, &blocks.iter().collect::<Vec<_>>(), starts).0;
         };
         let ids: Vec<String> = blocks.iter().map(|b| b.block.clone()).collect();
         let mut plan = c.plan(&ids, focused);
@@ -286,7 +311,7 @@ impl RexPoller {
             return infos;
         }
         let started = Instant::now();
-        let (read, failed) = read_blocks(rex, &wanted, self.starts);
+        let (read, failed) = read_blocks(rex, &wanted, starts);
         if failed {
             c.record(
                 Reads::Blocks,
@@ -314,12 +339,12 @@ fn backed_off(error: String) -> AdapterError {
 }
 
 /// Read `blocks`: one [`BATCH`] for them all (with `starts`, also when their
-/// programs started), else one call per block. Also whether Rex answered for none
-/// of them.
+/// programs started, on that clock), else one call per block. Also whether Rex
+/// answered for none of them.
 fn read_blocks(
     rex: Call<'_>,
     blocks: &[&BlockRef],
-    starts: bool,
+    starts: Option<Clock<'_>>,
 ) -> (HashMap<String, BlockInfo>, bool) {
     let (batch, mut rest): (Vec<&BlockRef>, Vec<&BlockRef>) =
         blocks.iter().partition(|b| b.batchable());
@@ -349,11 +374,12 @@ fn read_blocks(
 
 /// [`BATCH`] over `blocks`; `None` when Rex could not run it, or answered for none
 /// of them (a script that cannot reach any session). With `starts`, the script runs
-/// in the first block's session and reads when each block's program started.
+/// in the first block's session and reads when each block's program started,
+/// counted back from that clock.
 fn run_batch(
     rex: Call<'_>,
     blocks: &[&BlockRef],
-    starts: bool,
+    starts: Option<Clock<'_>>,
 ) -> Option<HashMap<String, BlockInfo>> {
     let list: Vec<String> = blocks
         .iter()
@@ -363,7 +389,7 @@ fn run_batch(
     let session = blocks
         .first()
         .map(|b| b.session.as_str())
-        .filter(|_| starts);
+        .filter(|_| starts.is_some());
     let parse = |out: String| -> Option<serde_json::Map<String, Value>> {
         match serde_json::from_str(&out).ok()? {
             Value::Object(m) => Some(m),
@@ -380,14 +406,17 @@ fn run_batch(
             .or_else(plain),
         None => plain(),
     }?;
-    let now = super::started::clock_now(&crate::SystemRunner);
     let host = v.get("host").and_then(Value::as_str);
-    let cut = v.get("etime_cut").and_then(Value::as_bool) == Some(true);
+    let truncated = v.get("etime_truncated").and_then(Value::as_bool) == Some(true);
+    let boot = v.get("boot").and_then(Value::as_str);
     let ages = v
         .get("etime")
         .and_then(Value::as_str)
-        .map(|out| super::started::parse_etimes(out, cut))
+        .filter(|out| boot.is_some() && exec_boot(out) == boot)
+        .map(|out| super::started::parse_etimes(out, truncated))
         .unwrap_or_default();
+    // Read once, after the answer came, and only when there is an age to count.
+    let now = starts.filter(|_| !ages.is_empty()).map(|now| now());
     let object = |x: Option<&Value>| x.filter(|x| x.is_object()).cloned();
     let read: HashMap<String, BlockInfo> = blocks
         .iter()
@@ -399,7 +428,8 @@ fn run_batch(
                 .filter(|_| host.is_some() && b.host.as_deref() == host)
                 .and_then(foreground_pid)
                 .and_then(|pid| ages.get(&pid))
-                .map(|age| now - age);
+                .zip(now)
+                .map(|(age, now)| now - age);
             let info = BlockInfo {
                 process,
                 title: object(entry.and_then(|e| e.get("title"))),
@@ -411,15 +441,28 @@ fn run_batch(
     read.values().any(|i| i.process.is_some()).then_some(read)
 }
 
-/// The pid of the program a `process` answer names: its foreground process, else
-/// its child, as [`BATCH`] picks them.
-fn foreground_pid(process: &Value) -> Option<u64> {
+/// The program a `process` answer names: its foreground process, else its child,
+/// as [`BATCH`] picks them.
+pub(super) fn foreground(process: &Value) -> Option<&Value> {
     process
         .get("foreground")
         .filter(|p| p.is_object())
         .or_else(|| process.get("child"))
-        .and_then(|p| p.get("pid"))
-        .and_then(Value::as_u64)
+}
+
+/// The pid of the program a `process` answer names ([`foreground`]).
+pub(super) fn foreground_pid(process: &Value) -> Option<u64> {
+    foreground(process)?.get("pid")?.as_u64()
+}
+
+/// The boot id [`BATCH`]'s exec printed before its `ps` (`tde-boot <id>`): which
+/// boot of which host the `ps` ran on. `None` when it printed none, or an empty one
+/// (a host where neither way to read it works).
+fn exec_boot(out: &str) -> Option<&str> {
+    out.lines()
+        .find_map(|l| l.trim().strip_prefix("tde-boot "))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
 }
 
 /// `rex block call` `process`, then `title`, for one block. A block that cannot say

@@ -114,11 +114,13 @@ row has the bar (`▌`) in the first column and is drawn bold.
     This holds in a Rex block too. On another Rex server, tde asks that server's
     own host with one `ps` each time it reads the server's blocks (through
     `rex.exec.session`, 1 second at most); if it cannot, that check is skipped.
-    A block that runs on another of that server's hosts (`rex new --host`) is not
-    checked. On Linux a clock step never makes a program read as started later:
-    start times count from the earliest boot time tde has read, plus the time
-    since boot. This is not so on macOS, where the times come from the clock as
-    it is now. A blocked agent is the exception: one waiting on you may have
+    The `ps` counts only when it ran on the server's own boot (it prints the
+    boot id, and the server reads its own). A block that runs on another of that
+    server's hosts (`rex new --host`) is not checked. On Linux, while the daemon
+    runs, a clock step never makes a program read as started later: start times
+    count from the earliest boot time the daemon has read, plus the time since
+    boot. A tde started after the step reads the new boot time. This is not so on
+    macOS, where the times come from the clock as it is now. A blocked agent is the exception: one waiting on you may have
     handed the terminal to a program it started (`$EDITOR`, a shell), so it keeps
     its row and its question.
 

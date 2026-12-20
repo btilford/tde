@@ -10,9 +10,10 @@
 //! a step forward makes every process read as started that much later, after an
 //! agent's last event stamped with the clock before the step, and a live agent
 //! would lose its row. So starts are counted from the earliest `btime` this process
-//! has read of that boot ([`Boot`], keyed by `boot_id`): never later than the process's start on any clock in force
-//! since, so a step can only keep a stale status a while longer, never drop a live
-//! one.
+//! has read of that boot ([`Boot`], keyed by `boot_id`): never later than the
+//! process's start on any clock in force since, so a step can only keep a stale
+//! status a while longer, never drop a live one. That holds while one process keeps
+//! reading (the daemon): a process started after a step reads the new `btime`.
 //!
 //! `ps` gives an age in whole seconds, so `now - etime` moves by a second between
 //! two reads of one process. Each pid's start from `ps` is kept ([`Seen`]) and given
@@ -44,7 +45,7 @@ struct Seen(Mutex<HashMap<String, (i64, i64)>>);
 impl Seen {
     /// `pid`'s start, read as `at` at `now`: the one kept while `at` is within
     /// [`JITTER`] of it, else `at` (a pid used again by another process).
-    fn steady(&self, pid: &str, at: i64, now: i64) -> i64 {
+    fn steady_start(&self, pid: &str, at: i64, now: i64) -> i64 {
         let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         seen.retain(|_, (_, last)| now - *last <= FORGET_AFTER);
         let kept = match seen.get(pid) {
@@ -84,11 +85,12 @@ impl Boot {
     }
 }
 
-/// `at`, a start read from `ps` for the process `key` names, kept steady across
-/// reads ([`Seen`]): for a caller with its own `ps` (Rex on another server), whose
-/// key also says where the pid is.
-pub(crate) fn steady(key: &str, at: i64) -> i64 {
-    seen().steady(key, at, unix_now())
+/// The start of `pid` on another Rex server, `server`, read there by its own `ps`
+/// as `at` ([`clock_now`] less the age `ps` gave): kept steady across reads
+/// ([`Seen`]), keyed by server and pid, and forgotten on the clock `runner` reads,
+/// which a step does not move.
+pub(crate) fn remote(server: &str, pid: u64, at: i64, runner: &impl Runner) -> i64 {
+    seen().steady_start(&format!("{server} {pid}"), at, clock_now(runner))
 }
 
 fn seen() -> &'static Seen {
@@ -149,7 +151,7 @@ fn clock_now_with(runner: &impl Runner, boot: &Boot) -> i64 {
 fn uptime(s: &str) -> Option<i64> {
     let secs = s.split_whitespace().next()?;
     let whole = secs.split_once('.').map_or(secs, |(w, _)| w);
-    digits(whole)
+    parse_u32_digits(whole)
 }
 
 /// What [`started_with`] keeps between reads, and its clock: process-wide, or a
@@ -195,7 +197,7 @@ fn started_with<'a>(
     let now = now();
     for (pid, etime) in ages {
         if let Some(secs) = elapsed(&etime) {
-            out.insert(pid, seen.steady(pid, now - secs, now));
+            out.insert(pid, seen.steady_start(pid, now - secs, now));
         }
     }
     out
@@ -233,18 +235,18 @@ pub(crate) fn ps_column<'a>(
 
 /// `ps -o pid=,etime=`'s output as each pid's age in seconds. Lines that do not
 /// read as a pid and an age are left out (a terminal's output can hold others).
-/// Output `cut` short (truncated, or the command timed out) loses its last line,
+/// `truncated` output (cut short, or the command timed out) loses its last line,
 /// which may end mid-age (`1-06:2` would read as two seconds).
-pub(crate) fn parse_etimes(out: &str, cut: bool) -> HashMap<u64, i64> {
+pub(crate) fn parse_etimes(out: &str, truncated: bool) -> HashMap<u64, i64> {
     let mut lines: Vec<&str> = out.lines().collect();
-    if cut {
+    if truncated {
         lines.pop();
     }
     lines
         .into_iter()
         .filter_map(|line| {
             let mut f = line.split_whitespace();
-            let pid = u64::try_from(digits(f.next()?)?).ok()?;
+            let pid = u64::try_from(parse_u32_digits(f.next()?)?).ok()?;
             let age = elapsed(f.next()?)?;
             f.next().is_none().then_some((pid, age))
         })
@@ -285,13 +287,13 @@ fn stat_starttime(stat: &str) -> Option<i64> {
 /// fit is none.
 fn elapsed(etime: &str) -> Option<i64> {
     let (days, clock) = match etime.split_once('-') {
-        Some((d, rest)) => (digits(d)?, rest),
+        Some((d, rest)) => (parse_u32_digits(d)?, rest),
         None => (0, etime),
     };
     let mut secs: i64 = 0;
     let mut parts = 0;
     for p in clock.split(':') {
-        secs = secs.checked_mul(60)?.checked_add(digits(p)?)?;
+        secs = secs.checked_mul(60)?.checked_add(parse_u32_digits(p)?)?;
         parts += 1;
     }
     if !(2..=3).contains(&parts) {
@@ -301,7 +303,7 @@ fn elapsed(etime: &str) -> Option<i64> {
 }
 
 /// A run of ASCII digits that fits a `u32`, as a number.
-fn digits(s: &str) -> Option<i64> {
+fn parse_u32_digits(s: &str) -> Option<i64> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }

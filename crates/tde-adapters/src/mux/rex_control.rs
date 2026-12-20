@@ -18,9 +18,9 @@
 //! reads included: those never trigger a read ([`classify`]), or tde would feed
 //! itself. So does the hidden terminal `rex.exec.session` runs tde's `ps` on
 //! another server in: every event of a block created with Rex's `exec` label is
-//! ignored until it closes. A tree change also drops what the shared Rex cache holds of it
-//! ([`super::rex_poll`]): the listings, or the block whose process, title or
-//! directory changed, so the read it triggers asks Rex.
+//! ignored until it closes. A tree change also drops what the shared Rex cache
+//! holds of it ([`super::rex_poll`]): the listings, or the block whose process,
+//! title or directory changed, so the read it triggers asks Rex.
 //!
 //! The same events carry the agents' program status (OSC 7501), which `tde hook rex
 //! events` reads from a `rex events` pipe: a [`Tap`] gets every event as that pipe
@@ -32,6 +32,7 @@ use std::process::{Child, Command, Stdio};
 use serde_json::Value;
 
 use super::events::{Note, Sink, Source};
+use super::rex::SHELL_FLAVOR;
 use super::rex_poll::{RexCache, RexPoller};
 
 /// The oldest control API revision tde speaks: the one it was built and tested
@@ -109,9 +110,6 @@ pub fn classify(event: &Value) -> Kind {
 /// no window, which no listing shows. tde's own read of another server's processes
 /// runs one ([`super::rex_poll::BATCH`]).
 const EXEC_LABEL: &str = "exec";
-
-/// The terminal flavor of a `rex.exec.session` block.
-const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 
 /// The `rex.exec.session` blocks open now: created with [`EXEC_LABEL`], in no
 /// window, so nothing they do changes what tde shows. Without this, tde's own read
