@@ -6,6 +6,8 @@
 //! - Each terminal block's foreground process, cwd and title come from the poller
 //!   ([`super::rex_poll`]): one `rex do -e` script for every block, through a cache
 //!   on disk that every tde process shares, so many navs cost about what one does.
+//!   On another server (`-S`), the same script also reads when each block's
+//!   program started, with one `ps` on that server's host.
 //! - `rex -S <host> do session.select` switches; `rex new`, `rex session rename` and
 //!   `rex kill` create, rename and kill.
 //! - `rex run -s <session> --cwd <dir> --json -- <argv>` opens a block in a new
@@ -22,7 +24,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile, Switched};
 
-use super::rex_poll::{BlockInfo, BlockRef, RexCache, RexPoller};
+use super::rex_poll::{BlockInfo, BlockRef, RexCache, RexPoller, foreground, foreground_pid};
 use super::{
     Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, Warnings, check_name,
     check_rename, json_list, json_str, place, spawn,
@@ -31,6 +33,10 @@ use crate::{Adapter, AdapterError, Runner};
 
 /// The block type whose blocks are terminals, with a `process` method.
 const TERMINAL: &str = "com.superlogical.terminal";
+
+/// The flavor of a Rex terminal block running a shell: what a block tde opens is,
+/// and what `rex.exec.session` runs a command in.
+pub const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 
 /// A terminal block's foreground cwd and program, either may be unknown.
 type Process = (Option<String>, Option<String>);
@@ -47,6 +53,9 @@ struct Found {
     /// The foreground process's pid, on this machine's server only: a remote
     /// server's processes are not ours to read.
     pid: Option<u32>,
+    /// When the foreground process started, as another server's host read it
+    /// ([`BlockInfo::started`]), kept steady across reads by its server and pid.
+    started: Option<i64>,
 }
 
 impl Found {
@@ -54,9 +63,10 @@ impl Found {
     /// answers. A block that cannot say is still listed, without them.
     ///
     /// On macOS Rex names `/usr/bin/login`, root's, with no cwd: then the pid comes
-    /// back too, for [`under_login`] to look below it. Only on this machine's server;
-    /// a remote server's (`local` false) processes are not ours to list.
-    fn from_info(info: &BlockInfo, local: bool) -> Self {
+    /// back too, for [`under_login`] to look below it. Only on this machine's server
+    /// (`server` none); another server's processes are not ours to list, and its
+    /// program's start comes from its own host instead.
+    fn from_info(info: &BlockInfo, server: Option<&str>, runner: &impl Runner) -> Self {
         let Some(v) = &info.process else {
             return Self::default();
         };
@@ -65,25 +75,26 @@ impl Found {
             .as_ref()
             .and_then(|t| json_str(t, &["title"]))
             .filter(|t| !t.is_empty());
-        let Some(p) = v
-            .get("foreground")
-            .filter(|p| p.is_object())
-            .or_else(|| v.get("child"))
-        else {
+        let Some(p) = foreground(v) else {
             return Self::default();
         };
         let cwd = json_str(p, &["cwd"]);
         let name = json_str(p, &["name"]);
-        let pid = local
-            .then(|| p.get("pid").and_then(Value::as_u64))
-            .flatten()
+        let any_pid = foreground_pid(v);
+        let pid = any_pid
+            .filter(|_| server.is_none())
             .and_then(|pid| u32::try_from(pid).ok());
         let login = pid.filter(|_| cwd.is_none() && name.as_deref() == Some("login"));
+        let started = server
+            .zip(info.started)
+            .zip(any_pid)
+            .map(|((server, at), pid)| super::started::remote(server, pid, at, runner));
         Self {
             process: (cwd, name),
             login,
             title,
             pid,
+            started,
         }
     }
 }
@@ -245,13 +256,14 @@ impl<R: Runner> Rex<R> {
     }
 
     /// One session's windows and their blocks, appended to `items`. Each terminal
-    /// block's index in `items` goes to `terminals`, for [`Rex::fill_processes`];
-    /// the block focused in the session's active window, if any, to `focused`.
+    /// block's index in `items` goes to `terminals`, with the block, for
+    /// [`Rex::fill_processes`]; the block focused in the session's active window, if
+    /// any, to `focused`.
     fn windows(
         &self,
         session: &str,
         items: &mut Vec<Item>,
-        terminals: &mut Vec<(usize, String)>,
+        terminals: &mut Vec<(usize, BlockRef)>,
         focused: &mut Vec<String>,
     ) -> Result<(), AdapterError>
     where
@@ -295,7 +307,12 @@ impl<R: Runner> Rex<R> {
                 let id = json_str(b, &["block_id"])
                     .ok_or_else(|| self.ids.parse_error("block without a block_id"))?;
                 if json_str(b, &["creator_name"]).as_deref() == Some(TERMINAL) {
-                    terminals.push((items.len(), id.clone()));
+                    let block = BlockRef {
+                        session: session.to_owned(),
+                        block: id.clone(),
+                        host: json_str(b, &["host_id"]),
+                    };
+                    terminals.push((items.len(), block));
                 }
                 let name = json_str(b, &["label"]).unwrap_or_else(|| id.clone());
                 items.push(
@@ -320,31 +337,30 @@ impl<R: Runner> Rex<R> {
         Ok(())
     }
 
-    /// Fill in each terminal block's cwd and program, given as (index, session,
-    /// block), from the poller; `focused` blocks are read again sooner.
+    /// Fill in each terminal block's cwd and program, given as (index, block), from
+    /// the poller; `focused` blocks are read again sooner.
     fn fill_processes(
         &self,
         items: &mut [Item],
-        terminals: &[(usize, String, String)],
+        terminals: &[(usize, BlockRef)],
         focused: &[String],
     ) where
         R: Sync,
     {
-        let blocks: Vec<BlockRef> = terminals
-            .iter()
-            .map(|(_, s, b)| BlockRef {
-                session: s.clone(),
-                block: b.clone(),
-            })
-            .collect();
-        let infos = self
-            .poll
-            .blocks(&|a: &[&str]| self.rex(a), &blocks, focused);
-        let local = self.server.is_none();
+        let blocks: Vec<BlockRef> = terminals.iter().map(|(_, b)| b.clone()).collect();
+        let infos = self.poll.blocks(
+            &|a: &[&str]| self.rex(a),
+            &|| super::started::clock_now(&self.runner),
+            &blocks,
+            focused,
+        );
+        let server = self.server.as_deref();
         let found: Vec<(usize, Found)> = terminals
             .iter()
-            .map(|(i, _, b)| {
-                let f = infos.get(b).map(|f| Found::from_info(f, local));
+            .map(|(i, b)| {
+                let f = infos
+                    .get(&b.block)
+                    .map(|f| Found::from_info(f, server, &self.runner));
                 (*i, f.unwrap_or_default())
             })
             .collect();
@@ -374,7 +390,8 @@ impl<R: Runner> Rex<R> {
         for (i, f) in found {
             let foreground_started = f
                 .pid
-                .and_then(|p| starts.get(p.to_string().as_str()).copied());
+                .and_then(|p| starts.get(p.to_string().as_str()).copied())
+                .or(f.started);
             let (cwd, command) = f.process;
             if let Some(item) = items.get_mut(i) {
                 // A label outlives the tde that set it: a block whose program
@@ -545,7 +562,7 @@ impl<R: Runner + Sync> Rex<R> {
             match self.windows(id, &mut found, &mut blocks, &mut focused) {
                 Ok(()) => {
                     let base = items.len();
-                    terminals.extend(blocks.into_iter().map(|(i, b)| (base + i, id.clone(), b)));
+                    terminals.extend(blocks.into_iter().map(|(i, b)| (base + i, b)));
                     items.append(&mut found);
                 }
                 Err(e) => self.warnings.push(e),
@@ -1215,13 +1232,13 @@ mod tests {
          "layers": [{"layer_id": "layer:1", "kind": "tiled", "blocks": [
            {"block_id": "block:01a2-0111", "label": "shell",
             "creator_name": "com.superlogical.terminal",
-            "flavor": "com.superlogical.terminal.shell"}
+            "flavor": "com.superlogical.terminal.shell", "host_id": "host-own"}
          ]}]},
         {"window_id": "window:01a2-0012", "label": "run",
          "layers": [
            {"layer_id": "layer:2", "kind": "tiled", "blocks": [
              {"block_id": "block:01a2-0121", "label": "shell",
-              "creator_name": "com.superlogical.terminal"}]},
+              "creator_name": "com.superlogical.terminal", "host_id": "host-other"}]},
            {"layer_id": "layer:3", "kind": "floating", "blocks": [
              {"block_id": "block:01a2-0122", "label": "docs",
               "creator_name": "com.example.browser"}]}
@@ -1310,7 +1327,8 @@ mod tests {
 
     /// A local block's foreground program carries when it started, which is what
     /// tells it from an agent that reported from that block before. A remote
-    /// server's processes are not ours to read.
+    /// server's processes are not ours to read here: see
+    /// [`a_remote_blocks_start_is_read_on_its_host`].
     #[test]
     fn a_local_blocks_foreground_carries_its_start() {
         let started = |r: FixtureRunner, remote: bool| {
@@ -1339,6 +1357,173 @@ mod tests {
         assert_eq!(started(proc(listing("")), false), Some(1_700_000_009));
         assert_eq!(started(proc(listing("-S host-b ")), true), None);
         assert_eq!(started(listing(""), false), None, "nothing to read: none");
+    }
+
+    /// The batch read of another server's blocks with `starts`: every terminal
+    /// block, run in the first one's session.
+    fn remote_batch() -> String {
+        format!(
+            "rex -S host-b do -s {S1} -e {} blocks={S1} block:01a2-0111,{S1} block:01a2-0121,{S2} block:01a2-0211 starts=1",
+            super::super::rex_poll::BATCH
+        )
+    }
+
+    fn start_of(items: &[Item], block: &str) -> Option<i64> {
+        items
+            .iter()
+            .find(|i| i.id.as_str().ends_with(block))
+            .map(|i| match &i.detail {
+                Detail::Pane {
+                    foreground_started, ..
+                } => *foreground_started,
+                other => panic!("{other:?}"),
+            })
+            .expect("block")
+    }
+
+    /// The batch's answer for another server's blocks: nvim (pid 11) on the
+    /// server's own host, `sleep` pid 11 on another of its hosts, and pid 12 on a
+    /// host the listing does not name; the server's boot is `boot`, and the `ps`
+    /// ran on `ps_boot`.
+    fn remote_answer(boot: &str, ps_boot: &str) -> String {
+        format!(
+            r#"{{"block:01a2-0111": {{"process": {NVIM}}},
+                "block:01a2-0121": {{"process": {{"foreground": {{"pid": 11, "name": "sleep"}}}}}},
+                "block:01a2-0211": {{"process": {{"foreground": {{"pid": 12, "name": "sleep"}}}}}},
+                "host": "host-own", "boot": "{boot}",
+                "etime": "tde-boot {ps_boot}\r\n   11       01:05\r\n   12       00:09\n"}}"#
+        )
+    }
+
+    /// This machine's clock, as `/proc` gives it: 1_700_000_000 seconds since the
+    /// epoch at boot, `up` seconds ago. Each test names its own boot, so the
+    /// process-wide earliest `btime` of one never moves another's.
+    fn clock(r: FixtureRunner, boot: &str, up: i64) -> FixtureRunner {
+        r.with_file("/proc/stat", "btime 1700000000\n")
+            .with_file("/proc/sys/kernel/random/boot_id", &format!("{boot}\n"))
+            .with_file("/proc/uptime", &format!("{up}.25 0.00\n"))
+    }
+
+    /// Another server's block: its program's start is read on that server's host,
+    /// by the one `ps` the batch read runs there for every block, counted back from
+    /// this machine's clock. A block whose pid `ps` did not list has none.
+    #[test]
+    fn a_remote_blocks_start_is_read_on_its_host() {
+        let r = listing("-S host-b ").with(
+            &remote_batch(),
+            CommandOutput::ok(remote_answer("boot-b", "boot-b")),
+        );
+        let items = rex(clock(r, "rex-remote-start", 1_000), Env::default())
+            .on_server("host-b")
+            .snapshot()
+            .expect("snapshot");
+        assert_eq!(
+            start_of(&items, "/block:01a2-0111"),
+            Some(1_700_001_000 - 65),
+            "nvim's start"
+        );
+        // Pid 11 on another of the server's hosts is another process.
+        assert_eq!(start_of(&items, "/block:01a2-0121"), None, "another host");
+        // The listing does not say where pid 12 runs.
+        assert_eq!(start_of(&items, "/block:01a2-0211"), None, "host unknown");
+    }
+
+    /// The `ps` ran on another boot than the server's (its exec landed on another
+    /// host), or one of the two could not say: its pids are not the server's, and
+    /// no block has a start.
+    #[test]
+    fn a_ps_on_another_boot_gives_no_start() {
+        for (boot, ps_boot) in [("boot-b", "boot-c"), ("boot-b", ""), ("", "boot-b")] {
+            let r = listing("-S host-b ").with(
+                &remote_batch(),
+                CommandOutput::ok(remote_answer(boot, ps_boot)),
+            );
+            let items = rex(clock(r, "rex-other-boot", 1_000), Env::default())
+                .on_server("host-b")
+                .snapshot()
+                .expect("snapshot");
+            assert_eq!(
+                start_of(&items, "/block:01a2-0111"),
+                None,
+                "{boot:?} vs {ps_boot:?}"
+            );
+        }
+    }
+
+    /// A start read again a second later, its age a second more, is the same start;
+    /// and an hour's clock step forward on this machine moves neither the clock it
+    /// is counted back from nor the start.
+    #[test]
+    fn a_remote_start_holds_across_reads_and_a_clock_step() {
+        let read = |up: i64, btime: i64, etime: &str| {
+            let answer = format!(
+                r#"{{"block:01a2-0111": {{"process": {NVIM}}}, "host": "host-own", "boot": "b",
+                    "etime": "tde-boot b\n   11 {etime}\n"}}"#
+            );
+            let r = listing("-S host-c ")
+                .with(
+                    &remote_batch().replace("-S host-b", "-S host-c"),
+                    CommandOutput::ok(answer),
+                )
+                .with_file("/proc/stat", &format!("btime {btime}\n"))
+                .with_file("/proc/sys/kernel/random/boot_id", "rex-step\n")
+                .with_file("/proc/uptime", &format!("{up}.00 0.00\n"));
+            let items = rex(r, Env::default())
+                .on_server("host-c")
+                .snapshot()
+                .expect("snapshot");
+            start_of(&items, "/block:01a2-0111")
+        };
+        assert_eq!(read(1_000, 1_700_000_000, "01:05"), Some(1_700_000_935));
+        assert_eq!(read(1_001, 1_700_000_000, "01:05"), Some(1_700_000_935));
+        assert_eq!(read(1_002, 1_700_003_600, "01:07"), Some(1_700_000_935));
+    }
+
+    /// The batch with `-s` fails (the session ended, or the `ps` overran): it is
+    /// read once more without it, and the blocks are still listed, with no start.
+    #[test]
+    fn a_failed_start_read_still_lists_the_blocks() {
+        let batch = format!(r#"{{"block:01a2-0111": {{"process": {NVIM}}}}}"#);
+        let plain = format!(
+            "rex -S host-b do -e {} blocks={S1} block:01a2-0111,{S1} block:01a2-0121,{S2} block:01a2-0211",
+            super::super::rex_poll::BATCH
+        );
+        let r = listing("-S host-b ")
+            .with(
+                &remote_batch(),
+                CommandOutput::failed(1, "Error: timed out\n"),
+            )
+            .with(&plain, CommandOutput::ok(&batch));
+        let items = rex(r, Env::default())
+            .on_server("host-b")
+            .snapshot()
+            .expect("snapshot");
+        let nvim = items
+            .iter()
+            .find(|i| i.id.as_str().ends_with("/block:01a2-0111"))
+            .expect("listed");
+        assert_eq!(
+            nvim.detail,
+            Detail::pane(Some("/path/to/api/src"), Some("nvim")),
+            "read by the plain batch"
+        );
+        assert_eq!(start_of(&items, "/block:01a2-0111"), None);
+    }
+
+    #[test]
+    fn a_remote_block_whose_host_cannot_say_has_no_start() {
+        let batch = format!(r#"{{"block:01a2-0111": {{"process": {NVIM}}}}}"#);
+        let r = listing("-S host-b ").with(&remote_batch(), CommandOutput::ok(&batch));
+        let items = rex(r, Env::default())
+            .on_server("host-b")
+            .snapshot()
+            .expect("snapshot");
+        assert_eq!(start_of(&items, "/block:01a2-0111"), None);
+        let items = rex(listing("-S host-b "), Env::default())
+            .on_server("host-b")
+            .snapshot()
+            .expect("snapshot");
+        assert_eq!(start_of(&items, "/block:01a2-0111"), None);
     }
 
     #[test]

@@ -6,6 +6,15 @@
 //! the rest (macOS, or a Linux without `/proc` mounted). A process neither can say
 //! has no time, and nothing is judged by it.
 //!
+//! A clock step moves `btime`: the kernel keeps the boot time on the wall clock, so
+//! a step forward makes every process read as started that much later, after an
+//! agent's last event stamped with the clock before the step, and a live agent
+//! would lose its row. So starts are counted from the earliest `btime` this process
+//! has read of that boot ([`Boot`], keyed by `boot_id`): never later than the
+//! process's start on any clock in force since, so a step can only keep a stale
+//! status a while longer, never drop a live one. That holds while one process keeps
+//! reading (the daemon): a process started after a step reads the new `btime`.
+//!
 //! `ps` gives an age in whole seconds, so `now - etime` moves by a second between
 //! two reads of one process. Each pid's start from `ps` is kept ([`Seen`]) and given
 //! again while a read stays within [`JITTER`] of it, so one program reads as one
@@ -36,7 +45,7 @@ struct Seen(Mutex<HashMap<String, (i64, i64)>>);
 impl Seen {
     /// `pid`'s start, read as `at` at `now`: the one kept while `at` is within
     /// [`JITTER`] of it, else `at` (a pid used again by another process).
-    fn steady(&self, pid: &str, at: i64, now: i64) -> i64 {
+    fn steady_start(&self, pid: &str, at: i64, now: i64) -> i64 {
         let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         seen.retain(|_, (_, last)| now - *last <= FORGET_AFTER);
         let kept = match seen.get(pid) {
@@ -46,6 +55,47 @@ impl Seen {
         seen.insert(pid.to_owned(), (kept, now));
         kept
     }
+}
+
+/// The earliest boot time (`btime`) this process has read of each boot, keyed by
+/// that boot's `/proc/sys/kernel/random/boot_id`: what `/proc` starts are counted
+/// from, so a clock step never moves them later. Process-wide, like [`Seen`]; keyed
+/// so that another machine's `/proc` (a runner over ssh) or a reboot never mixes
+/// with this one's.
+#[derive(Debug, Default)]
+struct Boot(Mutex<HashMap<String, i64>>);
+
+impl Boot {
+    /// `btime` as `runner` reads it now, or an earlier one read before of the same
+    /// boot. A boot with no `boot_id` to read is not remembered: `btime` as read.
+    fn earliest(&self, runner: &impl Runner) -> Option<i64> {
+        let btime = runner.read("/proc/stat").ok().and_then(|s| btime(&s))?;
+        let Some(id) = runner
+            .read("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        else {
+            return Some(btime);
+        };
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let earliest = kept.get(&id).map_or(btime, |k| (*k).min(btime));
+        kept.insert(id, earliest);
+        Some(earliest)
+    }
+}
+
+/// The start of `pid` on another Rex server, `server`, read there by its own `ps`
+/// as `at` ([`clock_now`] less the age `ps` gave): kept steady across reads
+/// ([`Seen`]), keyed by server and pid, and forgotten on the clock `runner` reads,
+/// which a step does not move.
+pub(crate) fn remote(server: &str, pid: u64, at: i64, runner: &impl Runner) -> i64 {
+    seen().steady_start(&format!("{server} {pid}"), at, clock_now(runner))
+}
+
+fn seen() -> &'static Seen {
+    static SEEN: OnceLock<Seen> = OnceLock::new();
+    SEEN.get_or_init(Seen::default)
 }
 
 /// When each of `pids` started, seconds since the Unix epoch, keyed by pid as
@@ -63,28 +113,67 @@ pub(crate) fn started_reusing<'a>(
     pids: &[&'a str],
     stats: &HashMap<&str, String>,
 ) -> HashMap<&'a str, i64> {
-    static SEEN: OnceLock<Seen> = OnceLock::new();
     started_with(
         runner,
         pids,
         stats,
-        SEEN.get_or_init(Seen::default),
-        unix_now,
+        Clocks {
+            seen: seen(),
+            boot: boot(),
+            now: unix_now,
+        },
     )
+}
+
+fn boot() -> &'static Boot {
+    static BOOT: OnceLock<Boot> = OnceLock::new();
+    BOOT.get_or_init(Boot::default)
+}
+
+/// Now, seconds since the Unix epoch, on the clock [`started`] counts `/proc`
+/// starts on: the earliest `btime` read ([`Boot`]) plus the time since boot
+/// (`/proc/uptime`, which counts suspend too). A clock step does not move it, so a
+/// start counted back from it (another Rex server's `ps` age) stays where it was
+/// read before the step. Where there is no `/proc` (macOS), the wall clock.
+pub(crate) fn clock_now(runner: &impl Runner) -> i64 {
+    clock_now_with(runner, boot())
+}
+
+fn clock_now_with(runner: &impl Runner, boot: &Boot) -> i64 {
+    let up = runner.read("/proc/uptime").ok().and_then(|s| uptime(&s));
+    match (up.and_then(|_| boot.earliest(runner)), up) {
+        (Some(b), Some(up)) => b + up,
+        _ => unix_now(),
+    }
+}
+
+/// The whole seconds since boot in `/proc/uptime` (`<seconds>.<fraction> <idle>`).
+fn uptime(s: &str) -> Option<i64> {
+    let secs = s.split_whitespace().next()?;
+    let whole = secs.split_once('.').map_or(secs, |(w, _)| w);
+    parse_u32_digits(whole)
+}
+
+/// What [`started_with`] keeps between reads, and its clock: process-wide, or a
+/// test's own.
+struct Clocks<'s, F> {
+    seen: &'s Seen,
+    boot: &'s Boot,
+    now: F,
 }
 
 fn started_with<'a>(
     runner: &impl Runner,
     pids: &[&'a str],
     stats: &HashMap<&str, String>,
-    seen: &Seen,
-    now: impl Fn() -> i64,
+    clocks: Clocks<'_, impl Fn() -> i64>,
 ) -> HashMap<&'a str, i64> {
+    let Clocks { seen, boot, now } = clocks;
     let mut out = HashMap::new();
     if pids.is_empty() {
         return out;
     }
-    let boot = runner.read("/proc/stat").ok().and_then(|s| btime(&s));
+    let boot = boot.earliest(runner);
     let mut ask = Vec::new();
     for &pid in pids {
         let at = boot.and_then(|boot| {
@@ -108,7 +197,7 @@ fn started_with<'a>(
     let now = now();
     for (pid, etime) in ages {
         if let Some(secs) = elapsed(&etime) {
-            out.insert(pid, seen.steady(pid, now - secs, now));
+            out.insert(pid, seen.steady_start(pid, now - secs, now));
         }
     }
     out
@@ -144,7 +233,27 @@ pub(crate) fn ps_column<'a>(
     out
 }
 
-fn unix_now() -> i64 {
+/// `ps -o pid=,etime=`'s output as each pid's age in seconds. Lines that do not
+/// read as a pid and an age are left out (a terminal's output can hold others).
+/// `truncated` output (cut short, or the command timed out) loses its last line,
+/// which may end mid-age (`1-06:2` would read as two seconds).
+pub(crate) fn parse_etimes(out: &str, truncated: bool) -> HashMap<u64, i64> {
+    let mut lines: Vec<&str> = out.lines().collect();
+    if truncated {
+        lines.pop();
+    }
+    lines
+        .into_iter()
+        .filter_map(|line| {
+            let mut f = line.split_whitespace();
+            let pid = u64::try_from(parse_u32_digits(f.next()?)?).ok()?;
+            let age = elapsed(f.next()?)?;
+            f.next().is_none().then_some((pid, age))
+        })
+        .collect()
+}
+
+pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -173,19 +282,32 @@ fn stat_starttime(stat: &str) -> Option<i64> {
     stat_field(stat, 22)?.parse().ok()
 }
 
-/// `ps`'s `etime`, `[[dd-]hh:]mm:ss`, in seconds.
+/// `ps`'s `etime`, `[[dd-]hh:]mm:ss`, in seconds. It can come from another host's
+/// terminal, so only ASCII digits are taken (no sign), and a value that does not
+/// fit is none.
 fn elapsed(etime: &str) -> Option<i64> {
     let (days, clock) = match etime.split_once('-') {
-        Some((d, rest)) => (d.parse::<i64>().ok()?, rest),
+        Some((d, rest)) => (parse_u32_digits(d)?, rest),
         None => (0, etime),
     };
-    let mut secs = 0;
+    let mut secs: i64 = 0;
     let mut parts = 0;
     for p in clock.split(':') {
-        secs = secs * 60 + p.parse::<i64>().ok()?;
+        secs = secs.checked_mul(60)?.checked_add(parse_u32_digits(p)?)?;
         parts += 1;
     }
-    (2..=3).contains(&parts).then_some(days * 86_400 + secs)
+    if !(2..=3).contains(&parts) {
+        return None;
+    }
+    days.checked_mul(86_400)?.checked_add(secs)
+}
+
+/// A run of ASCII digits that fits a `u32`, as a number.
+fn parse_u32_digits(s: &str) -> Option<i64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u32>().ok().map(i64::from)
 }
 
 #[cfg(test)]
@@ -256,9 +378,9 @@ mod tests {
             "ps -o pid=,etime= -p 7",
             CommandOutput::ok("    7       01:05\n"),
         );
-        let seen = Seen::default();
-        let first = started_with(&r, &["7"], &HashMap::new(), &seen, || 1_000);
-        let second = started_with(&r, &["7"], &HashMap::new(), &seen, || 1_001);
+        let (seen, boot) = (Seen::default(), Boot::default());
+        let first = started_with(&r, &["7"], &HashMap::new(), clocks(&seen, &boot, 1_000));
+        let second = started_with(&r, &["7"], &HashMap::new(), clocks(&seen, &boot, 1_001));
         assert_eq!(first["7"], 935);
         assert_eq!(second["7"], 935);
     }
@@ -274,14 +396,155 @@ mod tests {
             "ps -o pid=,etime= -p 7",
             CommandOutput::ok("    7       00:03\n"),
         );
-        let seen = Seen::default();
+        let (seen, boot) = (Seen::default(), Boot::default());
         assert_eq!(
-            started_with(&old, &["7"], &HashMap::new(), &seen, || 1_000)["7"],
+            started_with(&old, &["7"], &HashMap::new(), clocks(&seen, &boot, 1_000))["7"],
             935
         );
         assert_eq!(
-            started_with(&new, &["7"], &HashMap::new(), &seen, || 1_100)["7"],
+            started_with(&new, &["7"], &HashMap::new(), clocks(&seen, &boot, 1_100))["7"],
             1_097
+        );
+    }
+
+    fn clocks<'s>(seen: &'s Seen, boot: &'s Boot, now: i64) -> Clocks<'s, impl Fn() -> i64> {
+        Clocks {
+            seen,
+            boot,
+            now: move || now,
+        }
+    }
+
+    fn proc(btime: i64) -> FixtureRunner {
+        FixtureRunner::new()
+            .with_file("/proc/stat", &format!("btime {btime}\n"))
+            .with_file("/proc/sys/kernel/random/boot_id", "boot-1\n")
+            .with_file(
+                "/proc/42/stat",
+                "42 (claude) S 1 42 42 34817 42 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 0",
+            )
+    }
+
+    /// The clock steps an hour forward after the agent's first event: `btime` moves
+    /// with it, and the agent read against the new one would have started an hour
+    /// after the event it sent. Its start stays where it was read before the step.
+    #[test]
+    fn a_forward_clock_step_never_moves_a_start_later() {
+        let (seen, boot) = (Seen::default(), Boot::default());
+        let none = HashMap::new();
+        let before = started_with(
+            &proc(1_700_000_000),
+            &["42"],
+            &none,
+            clocks(&seen, &boot, 0),
+        );
+        assert_eq!(before["42"], 1_700_000_010);
+        let after = started_with(
+            &proc(1_700_003_600),
+            &["42"],
+            &none,
+            clocks(&seen, &boot, 0),
+        );
+        assert_eq!(
+            after["42"], 1_700_000_010,
+            "read against the btime before the step"
+        );
+    }
+
+    /// A step back moves `btime` earlier: starts are read against it, earlier
+    /// still, never later than on the clock before.
+    #[test]
+    fn a_backward_clock_step_reads_from_the_new_btime() {
+        let (seen, boot) = (Seen::default(), Boot::default());
+        let none = HashMap::new();
+        started_with(
+            &proc(1_700_000_000),
+            &["42"],
+            &none,
+            clocks(&seen, &boot, 0),
+        );
+        let after = started_with(
+            &proc(1_699_996_400),
+            &["42"],
+            &none,
+            clocks(&seen, &boot, 0),
+        );
+        assert_eq!(after["42"], 1_699_996_410);
+    }
+
+    /// Another boot (another machine's `/proc` read over ssh, or a reboot) keeps a
+    /// `btime` of its own; one with no `boot_id` is read as it is.
+    #[test]
+    fn each_boot_keeps_its_own_btime() {
+        let (seen, boot) = (Seen::default(), Boot::default());
+        let none = HashMap::new();
+        started_with(
+            &proc(1_700_000_000),
+            &["42"],
+            &none,
+            clocks(&seen, &boot, 0),
+        );
+        let other = FixtureRunner::new()
+            .with_file("/proc/stat", "btime 1800000000\n")
+            .with_file("/proc/sys/kernel/random/boot_id", "boot-2\n")
+            .with_file(
+                "/proc/42/stat",
+                "42 (claude) S 1 42 42 34817 42 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 0",
+            );
+        let got = started_with(&other, &["42"], &none, clocks(&seen, &boot, 0));
+        assert_eq!(got["42"], 1_800_000_010);
+        let unkeyed = FixtureRunner::new()
+            .with_file("/proc/stat", "btime 1800000000\n")
+            .with_file(
+                "/proc/42/stat",
+                "42 (claude) S 1 42 42 34817 42 0 0 0 0 0 0 0 0 0 20 0 1 0 1000 0",
+            );
+        let got = started_with(&unkeyed, &["42"], &none, clocks(&seen, &boot, 0));
+        assert_eq!(got["42"], 1_800_000_010);
+    }
+
+    #[test]
+    fn etimes_parse_from_a_terminals_output() {
+        let out = " 7       01:05\r\n    8 1-02:03:04\nmotd text here\n9 garbage\n-3 00:01\n";
+        let got = parse_etimes(out, false);
+        assert_eq!(got.get(&7), Some(&65));
+        assert_eq!(got.get(&8), Some(&(86_400 + 2 * 3600 + 3 * 60 + 4)));
+        assert_eq!(got.len(), 2);
+    }
+
+    /// Output cut short loses its last line: `1-06:2` is the start of an age, not
+    /// two seconds.
+    #[test]
+    fn a_cut_output_loses_its_last_line() {
+        let out = "    7       01:05\n    8  1-06:2";
+        assert_eq!(
+            parse_etimes(out, false).get(&8),
+            Some(&(86_400 + 6 * 60 + 2))
+        );
+        let got = parse_etimes(out, true);
+        assert_eq!(got.get(&7), Some(&65));
+        assert!(!got.contains_key(&8));
+    }
+
+    /// The clock [`clock_now`] gives does not move with a step: `btime` jumps, the
+    /// time since boot does not.
+    #[test]
+    fn the_start_clock_does_not_move_with_a_step() {
+        let boot = Boot::default();
+        let at = |btime: i64, up: &str| {
+            let r = FixtureRunner::new()
+                .with_file("/proc/stat", &format!("btime {btime}\n"))
+                .with_file("/proc/sys/kernel/random/boot_id", "boot-1\n")
+                .with_file("/proc/uptime", up);
+            clock_now_with(&r, &boot)
+        };
+        assert_eq!(at(1_700_000_000, "100.57 300.00\n"), 1_700_000_100);
+        // An hour's step forward, five seconds later.
+        assert_eq!(at(1_700_003_600, "105.01 301.00\n"), 1_700_000_105);
+        let none = clock_now_with(&FixtureRunner::new(), &boot);
+        assert!(
+            (unix_now() - 1..=unix_now()).contains(&none),
+            "no /proc: the wall clock"
         );
     }
 
@@ -298,5 +561,18 @@ mod tests {
         assert_eq!(elapsed("2-00:00:00"), Some(172_800));
         assert_eq!(elapsed("7"), None);
         assert_eq!(elapsed("a:b"), None);
+        assert_eq!(elapsed("1--5:00"), None, "no sign");
+        assert_eq!(elapsed("-5:00"), None);
+        assert_eq!(elapsed("+1:00"), None);
+        assert_eq!(elapsed("99999999999-00:00"), None, "past u32");
+        let max = u32::MAX;
+        assert_eq!(
+            elapsed(&format!("{max}-00:00")),
+            Some(i64::from(max) * 86_400)
+        );
+        assert!(
+            elapsed(&format!("{max}:{max}:{max}")).is_some(),
+            "no overflow"
+        );
     }
 }

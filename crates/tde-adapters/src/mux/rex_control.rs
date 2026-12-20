@@ -16,9 +16,11 @@
 //!
 //! Every `rex` call is a client of its own and produces `client_*` events, tde's
 //! reads included: those never trigger a read ([`classify`]), or tde would feed
-//! itself. A tree change also drops what the shared Rex cache holds of it
-//! ([`super::rex_poll`]): the listings, or the block whose process, title or
-//! directory changed, so the read it triggers asks Rex.
+//! itself. So does the hidden terminal `rex.exec.session` runs tde's `ps` on
+//! another server in: every event of a block created with Rex's `exec` label is
+//! ignored until it closes. A tree change also drops what the shared Rex cache
+//! holds of it ([`super::rex_poll`]): the listings, or the block whose process,
+//! title or directory changed, so the read it triggers asks Rex.
 //!
 //! The same events carry the agents' program status (OSC 7501), which `tde hook rex
 //! events` reads from a `rex events` pipe: a [`Tap`] gets every event as that pipe
@@ -30,6 +32,7 @@ use std::process::{Child, Command, Stdio};
 use serde_json::Value;
 
 use super::events::{Note, Sink, Source};
+use super::rex::SHELL_FLAVOR;
 use super::rex_poll::{RexCache, RexPoller};
 
 /// The oldest control API revision tde speaks: the one it was built and tested
@@ -103,12 +106,71 @@ pub fn classify(event: &Value) -> Kind {
     }
 }
 
+/// The label Rex gives the terminal `rex.exec.session` runs a command in: a block in
+/// no window, which no listing shows. tde's own read of another server's processes
+/// runs one ([`super::rex_poll::BATCH`]).
+const EXEC_LABEL: &str = "exec";
+
+/// The `rex.exec.session` blocks open now: created with [`EXEC_LABEL`], in no
+/// window, so nothing they do changes what tde shows. Without this, tde's own read
+/// of another server would announce itself as a change, and every read would set
+/// off another.
+#[derive(Debug, Default)]
+struct ExecBlocks(std::sync::Mutex<std::collections::HashSet<String>>);
+
+impl ExecBlocks {
+    /// Whether `event` is of an exec block: its creation, anything it does, or its
+    /// close (which forgets it).
+    fn ignores(&self, event: &Value) -> bool {
+        let Some(inner) = event
+            .pointer("/payload/event")
+            .filter(|_| event.get("type").and_then(Value::as_str) == Some("session_event"))
+        else {
+            return false;
+        };
+        let name = inner
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let payload = inner.get("payload").unwrap_or(&Value::Null);
+        let Some(id) = payload.get("block_id").and_then(Value::as_str) else {
+            return false;
+        };
+        let field = |k: &str| payload.get(k).and_then(Value::as_str);
+        let mut open = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if name == "block_created"
+            && field("label") == Some(EXEC_LABEL)
+            && field("flavor") == Some(SHELL_FLAVOR)
+        {
+            open.insert(id.to_owned());
+            return true;
+        }
+        if name == "block_closed" {
+            return open.remove(id);
+        }
+        open.contains(id)
+    }
+
+    /// Forget every exec block: a new connection sees none of the old one's close
+    /// events, so a block still in the set would mute a block id forever.
+    fn clear(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+}
+
 /// What a running source tells: [`Note`]s to the daemon, every line to the tap, and
 /// tree changes to the shared Rex cache.
 struct Handler {
     sink: Sink,
     tap: Option<Tap>,
     poll: RexPoller,
+    exec: ExecBlocks,
 }
 
 impl Handler {
@@ -125,13 +187,26 @@ impl Handler {
             Some(s) => poll.for_server(s),
             None => poll,
         };
-        Self { sink, tap, poll }
+        Self {
+            sink,
+            tap,
+            poll,
+            exec: ExecBlocks::default(),
+        }
+    }
+
+    /// A connection starts: what an earlier one knew of exec blocks is dropped.
+    fn connected(&self) {
+        self.exec.clear();
     }
 
     /// Pass on one event: to the tap, and as a change when it is one.
     fn handle(&self, event: &Value, line: &str) {
         if let Some(tap) = &self.tap {
             tap(line);
+        }
+        if self.exec.ignores(event) {
+            return;
         }
         match classify(event) {
             Kind::Ignore => {}
@@ -317,6 +392,7 @@ pub fn unix_url_path(s: &str) -> Option<String> {
 
 /// `rex events --json --all`, read line by line.
 fn stream(server: Option<&str>, handler: Handler) -> Result<Events, String> {
+    handler.connected();
     let mut child = rex(server)
         .args(["events", "--json", "--all"])
         .stdin(Stdio::null())
@@ -397,6 +473,7 @@ mod control {
     /// Connect to the control API on the Unix socket `path`, attach to every
     /// session and follow its events on a thread of their own.
     pub(super) fn connect(path: &str, handler: Handler) -> Result<Events, Failed> {
+        handler.connected();
         let refused = |e: io::Error| Failed::Refused(format!("rex: {path}: {e}"));
         let stream = UnixStream::connect(path).map_err(refused)?;
         stream.set_read_timeout(Some(SETUP)).map_err(refused)?;
@@ -718,6 +795,51 @@ mod tests {
 
     fn session_event(inner: Value) -> Value {
         json!({"type": "session_event", "payload": {"session_id": "session:s", "event": inner}})
+    }
+
+    /// The events of a `rex.exec.session` command (tde reading another server's
+    /// processes) are ignored, from its block's creation to its close; a block
+    /// made for a window is not.
+    #[test]
+    fn an_exec_blocks_events_are_ignored_until_it_closes() {
+        let exec = ExecBlocks::default();
+        let created = |id: &str, label: &str| {
+            session_event(json!({"type": "block_created", "payload": {
+                "block_id": id, "creator_name": "com.superlogical.terminal",
+                "flavor": SHELL_FLAVOR, "label": label}}))
+        };
+        let changed = |id: &str| {
+            session_event(json!({"type": "block_event", "payload": {
+                "block_id": id, "name": "process_changed"}}))
+        };
+        let closed =
+            |id: &str| session_event(json!({"type": "block_closed", "payload": {"block_id": id}}));
+        assert!(exec.ignores(&created("block:x", EXEC_LABEL)));
+        assert!(exec.ignores(&changed("block:x")));
+        assert!(!exec.ignores(&changed("block:y")), "another block");
+        assert!(exec.ignores(&closed("block:x")));
+        assert!(!exec.ignores(&changed("block:x")), "forgotten once closed");
+        assert!(!exec.ignores(&created("block:z", "shell")));
+        assert!(!exec.ignores(&closed("block:z")));
+        assert!(!exec.ignores(&json!({"type": "session_created"})));
+    }
+
+    /// A connection that starts again (the control API fell back to `rex events`)
+    /// forgets the exec blocks of the one before: their close may never come.
+    #[test]
+    fn a_new_connection_forgets_the_exec_blocks() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handler = Handler::new(None, None, tx, None);
+        let created = session_event(json!({"type": "block_created", "payload": {
+            "block_id": "block:x", "flavor": SHELL_FLAVOR, "label": EXEC_LABEL}}));
+        let changed = session_event(json!({"type": "block_event", "payload": {
+            "block_id": "block:x", "name": "process_changed"}}));
+        handler.handle(&created, "");
+        handler.handle(&changed, "");
+        assert!(rx.try_recv().is_err(), "an exec block's events are ignored");
+        handler.connected();
+        handler.handle(&changed, "");
+        assert!(rx.try_recv().is_ok(), "forgotten on a new connection");
     }
 
     #[test]

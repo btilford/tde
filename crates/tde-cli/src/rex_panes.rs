@@ -27,13 +27,11 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 use tde_adapters::mux::Env;
+use tde_adapters::mux::rex::SHELL_FLAVOR;
 use tde_core::layout::{Side, Surface};
 use tde_core::marks;
 
 use crate::split::{Marked, Panes, Split};
-
-/// The block flavor of a Rex terminal.
-const TERMINAL: &str = "com.superlogical.terminal.shell";
 
 /// A ratio Rex accepts: strictly between 0 and 1, with room left on both sides.
 const RATIO_MIN: f64 = 0.02;
@@ -449,7 +447,7 @@ impl Panes for RexPanes {
             "ratio": new_ratio(split.side, split.size, whole),
             "focus": !split.detached,
             "layout": { "block": {
-                "flavor": TERMINAL,
+                "flavor": SHELL_FLAVOR,
                 "label": marks::rex_label(word, &[(mark.to_owned(), value.to_owned())]),
                 "options": options,
             }},

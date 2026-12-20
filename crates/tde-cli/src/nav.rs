@@ -696,7 +696,7 @@ pub(crate) fn runs_of(
 ///   its own (`sh -c 'claude; zsh'`) can show its shell while the agent runs, and a
 ///   wrapper script is a job of its own, so neither is idle;
 /// - or what holds the pane's terminal started after the agent's last event
-///   ([`Detail::Pane`]'s `foreground_started`, on tmux and on a local Rex server): a
+///   ([`Detail::Pane`]'s `foreground_started`, on tmux and on Rex): a
 ///   TUI, `sudo` at its prompt or `ssh` run after the agent was killed. The agent
 ///   ran before it reported anything, so that program is not the agent, whatever
 ///   it is called (pi and opencode run as `node`). A wrapper or the `sh` of
