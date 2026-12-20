@@ -565,13 +565,28 @@ mod unix {
     /// to split) is run again on a timer, [`FILL_RETRY`] doubled after each such
     /// run up to [`FILL_RETRY_MAX`], until one leaves none: a window that only
     /// becomes shown is no new window, so no read would kick a fill for it.
+    ///
+    /// What a fill says (a window it could not give a nav) goes to the daemon's log
+    /// once, not at every retry: a window too small to split would otherwise be
+    /// logged every [`FILL_RETRY_MAX`] for as long as it stays small. A fill that
+    /// leaves none forgets what was said, so a later failure is logged again.
     struct Filler {
-        /// Runs one fill: whether it left a window to try again.
-        run: Box<dyn Fn(MuxKind) -> Fill + Send + Sync>,
+        /// Runs one fill, giving each line it says to the callback: whether it left
+        /// a window to try again.
+        run: RunFillFn,
         /// The first wait before a retry ([`FILL_RETRY`]; shorter in tests).
         retry: Duration,
+        /// Where a line a fill says goes (the daemon's log; a stand-in in tests).
+        log: Box<dyn Fn(&str) + Send + Sync>,
+        /// The lines logged since the last fill that left no window.
+        said: Mutex<Vec<String>>,
         fill: Mutex<FillState>,
     }
+
+    type RunFillFn = Box<dyn Fn(MuxKind, &mut dyn FnMut(&str)) -> Fill + Send + Sync>;
+
+    /// The most lines [`Filler::said`] keeps; past that it starts over.
+    const SAID_MAX: usize = 256;
 
     /// What one fill did.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -606,17 +621,37 @@ mod unix {
             let (config_path, state, socket) =
                 (config_path.to_owned(), state.to_owned(), socket.to_owned());
             Self::with(
-                Box::new(move |kind| run_fill(&config_path, &state, &socket, kind)),
+                Box::new(move |kind, say| run_fill(&config_path, &state, &socket, kind, say)),
                 FILL_RETRY,
+                Box::new(|line| eprintln!("{line}")),
             )
         }
 
-        fn with(run: Box<dyn Fn(MuxKind) -> Fill + Send + Sync>, retry: Duration) -> Arc<Self> {
+        fn with(
+            run: RunFillFn,
+            retry: Duration,
+            log: Box<dyn Fn(&str) + Send + Sync>,
+        ) -> Arc<Self> {
             Arc::new(Self {
                 run,
                 retry,
+                log,
+                said: Mutex::new(Vec::new()),
                 fill: Mutex::new(FillState::default()),
             })
+        }
+
+        /// Log `line` unless it was logged since the last fill that left none.
+        fn say(&self, line: &str) {
+            let mut said = lock(&self.said);
+            if said.iter().any(|l| l == line) {
+                return;
+            }
+            if said.len() >= SAID_MAX {
+                said.clear();
+            }
+            said.push(line.to_owned());
+            (self.log)(line);
         }
 
         fn kick(self: &Arc<Self>, kind: MuxKind) {
@@ -643,7 +678,10 @@ mod unix {
                             }
                             st.again.remove(0)
                         };
-                        let fill = (me.run)(next);
+                        let fill = (me.run)(next, &mut |line| me.say(line));
+                        if fill == Fill::Done {
+                            lock(&me.said).clear();
+                        }
                         me.after(next, fill);
                     }
                 });
@@ -695,8 +733,15 @@ mod unix {
 
     /// Run `tde nav --fill` on `kind` with this daemon's state directory and
     /// socket, given to each fill and by it to the navs it opens: they talk to this
-    /// daemon, never start another.
-    fn run_fill(config_path: &Path, state: &Path, socket: &Path, kind: MuxKind) -> Fill {
+    /// daemon, never start another. Each line it prints to stderr is given to
+    /// `say`.
+    fn run_fill(
+        config_path: &Path,
+        state: &Path,
+        socket: &Path,
+        kind: MuxKind,
+        say: &mut dyn FnMut(&str),
+    ) -> Fill {
         let mux = match kind {
             MuxKind::Tmux => "tmux",
             MuxKind::Rex => "rex",
@@ -715,6 +760,7 @@ mod unix {
             .env(tde_daemon::SOCKET_VAR, socket)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn();
         let mut child = match child {
             Ok(c) => c,
@@ -723,12 +769,28 @@ mod unix {
                 return Fill::Done;
             }
         };
+        // Read as it comes, so a fill that says much never blocks on a full pipe.
+        let lines = child.stderr.take().map(|err| {
+            std::thread::spawn(move || {
+                use std::io::BufRead as _;
+                std::io::BufReader::new(err)
+                    .lines()
+                    .map_while(Result::ok)
+                    .collect::<Vec<String>>()
+            })
+        });
+        let said = |say: &mut dyn FnMut(&str)| {
+            for line in lines.and_then(|t| t.join().ok()).unwrap_or_default() {
+                say(&line);
+            }
+        };
         let start = Instant::now();
         loop {
             match child.try_wait() {
                 // A run that failed outright (a bad config) is not tried again
                 // until a window appears: only one that left a window is.
                 Ok(Some(status)) => {
+                    said(say);
                     return if status.code() == Some(i32::from(crate::nav::FILL_LEFT)) {
                         Fill::Left
                     } else {
@@ -741,6 +803,7 @@ mod unix {
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    said(say);
                     eprintln!("tde daemon: nav --fill {mux}: killed after {FILL_LIMIT:?}");
                     return Fill::Left;
                 }
@@ -2373,6 +2436,47 @@ mod unix {
             );
         }
 
+        /// A window that stays too small fails every retry: what the fill says
+        /// about it is logged once, and again only after a fill that left none.
+        #[test]
+        fn a_window_that_keeps_failing_is_logged_once() {
+            let runs = Arc::new(Mutex::new(0_usize));
+            let logged = Arc::new(Mutex::new(Vec::<String>::new()));
+            let filler = {
+                let (runs, logged) = (Arc::clone(&runs), Arc::clone(&logged));
+                Filler::with(
+                    Box::new(move |_, say| {
+                        let mut runs = lock(&runs);
+                        *runs += 1;
+                        // Runs 1-3 fail on @3, run 4 leaves none, run 5 fails again.
+                        if *runs == 4 {
+                            return Fill::Done;
+                        }
+                        say("tde nav --fill: @3: no space for a new pane");
+                        if *runs < 4 { Fill::Left } else { Fill::Done }
+                    }),
+                    Duration::from_millis(10),
+                    Box::new(move |line| lock(&logged).push(line.to_owned())),
+                )
+            };
+            filler.kick(MuxKind::Tmux);
+            let start = Instant::now();
+            while *lock(&runs) < 4 && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(*lock(&runs), 4);
+            let once = lock(&logged).clone();
+            assert_eq!(once.len(), 1, "{once:?}");
+            filler.kick(MuxKind::Tmux);
+            while *lock(&runs) < 5 && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let twice = lock(&logged).clone();
+            assert_eq!(twice.len(), 2, "{twice:?}");
+        }
+
         /// A fill that left a window is run again on a timer, waiting longer each
         /// time, until one leaves none; then the timer stops.
         #[test]
@@ -2381,7 +2485,7 @@ mod unix {
             let filler = {
                 let runs = Arc::clone(&runs);
                 Filler::with(
-                    Box::new(move |kind| {
+                    Box::new(move |kind, _| {
                         let mut runs = lock(&runs);
                         runs.push((kind, Instant::now()));
                         if runs.len() < 3 {
@@ -2391,6 +2495,7 @@ mod unix {
                         }
                     }),
                     Duration::from_millis(40),
+                    Box::new(|_| {}),
                 )
             };
             filler.kick(MuxKind::Rex);

@@ -64,6 +64,8 @@ pub(crate) struct RexPanes {
     /// size, the user's own if they resized it, and only a pane this command opens
     /// gets its initial size.
     before: RefCell<HashMap<String, (u64, u64)>>,
+    /// The server as the seen file keys it ([`server_key`]), found once per command.
+    server_key: std::cell::OnceCell<String>,
 }
 
 /// How long to wait for the app to draw a block just opened, before its terminal
@@ -87,7 +89,32 @@ impl RexPanes {
             opened: RefCell::default(),
             pads: RefCell::default(),
             before: RefCell::default(),
+            server_key: std::cell::OnceCell::new(),
         }
+    }
+
+    /// This command's server as the seen file keys it ([`server_key`]): the
+    /// default one is asked for its endpoint only when `$REX_SERVER` names one.
+    fn seen_key(&self) -> &str {
+        self.server_key.get_or_init(|| {
+            let raw = std::env::var("REX_SERVER").ok();
+            server_key(raw.as_deref(), || {
+                // The default server, as `rex` finds it with no `$REX_SERVER`.
+                let out = tde_adapters::runner::output_of("rex", |c| {
+                    c.env_remove("REX_SERVER").args([
+                        "--autostart=false",
+                        "--timeout",
+                        "3s",
+                        "server",
+                        "status",
+                        "--json",
+                    ]);
+                })
+                .ok()?;
+                let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+                str_at(&v, &["endpoint"])
+            })
+        })
     }
 
     /// Run `rex` with `args` (after `--autostart=false`) and return what it printed.
@@ -297,7 +324,7 @@ impl Panes for RexPanes {
     /// ([`SEEN_FILE`]).
     fn windows_seen(&self) -> Result<Vec<(String, bool)>> {
         let windows = self.all_windows()?;
-        let seen = read_seen(&seen_path()?, &server_key())?;
+        let seen = read_seen(&seen_path()?, self.seen_key())?;
         Ok(windows
             .into_iter()
             .map(|w| {
@@ -308,11 +335,11 @@ impl Panes for RexPanes {
     }
 
     fn set_seen(&self, window: &str) -> Result<()> {
-        add_seen(&seen_path()?, &server_key(), window)
+        add_seen(&seen_path()?, self.seen_key(), window)
     }
 
     fn prune_seen(&self, live: &[String]) -> Result<()> {
-        prune_seen(&seen_path()?, &server_key(), live)
+        prune_seen(&seen_path()?, self.seen_key(), live)
     }
 
     /// Not the status bar: the Rex app gives a block at least about 5 rows, so a
@@ -683,13 +710,24 @@ fn seen_path() -> Result<PathBuf> {
     Ok(tde_store::state_dir()?.join(SEEN_FILE))
 }
 
-/// The Rex server this command talks to, as the seen file keys it: `$REX_SERVER`,
-/// or empty for the local one.
-fn server_key() -> String {
-    std::env::var("REX_SERVER")
-        .ok()
-        .filter(|s| !s.is_empty() && !s.contains(['\t', '\n']))
-        .unwrap_or_default()
+/// A Rex server as the seen file keys it, one key per server however it is
+/// spelled: `raw` is `$REX_SERVER`. Unset, or naming the server `default` gives
+/// (the endpoint `rex` finds with no `$REX_SERVER`; asked only when `raw` is set),
+/// it is the empty key, the local server's, as an older build's line is. Any other
+/// is its socket path, percent-decoded from a `unix://` address, or the address
+/// as given when it is not a Unix socket.
+fn server_key(raw: Option<&str>, default: impl FnOnce() -> Option<String>) -> String {
+    let Some(raw) = raw.filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    let path =
+        |s: &str| tde_adapters::mux::rex_control::unix_url_path(s).unwrap_or_else(|| s.to_owned());
+    let key = path(raw);
+    if default().is_some_and(|d| path(&d) == key) {
+        return String::new();
+    }
+    // A tab or newline would break the file's lines.
+    key.replace(['\t', '\n'], " ")
 }
 
 /// The lines of the seen file at `path` as (server, window).
@@ -1006,12 +1044,57 @@ fn path_to<'a>(node: &'a Value, block: &str, path: &mut Vec<(&'a Value, &'static
 
 #[cfg(test)]
 mod tests {
-    /// A seen file of its own, in a scratch dir.
-    fn seen_file(name: &str) -> std::path::PathBuf {
+    /// A seen file of its own, in a scratch dir removed when this is dropped.
+    struct SeenFile {
+        dir: std::path::PathBuf,
+        path: std::path::PathBuf,
+    }
+
+    impl Drop for SeenFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn seen_file(name: &str) -> SeenFile {
         let dir = std::env::temp_dir().join(format!("tde-rex-seen-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
-        dir.join(super::SEEN_FILE)
+        let path = dir.join(super::SEEN_FILE);
+        SeenFile { dir, path }
+    }
+
+    /// One server, however `$REX_SERVER` spells it, is one key: unset or the
+    /// default server's endpoint is the local key, and a `unix://` address is its
+    /// decoded socket path.
+    #[test]
+    fn a_server_has_one_key_however_it_is_spelled() {
+        let default = || Some("unix:///path/to/run/rex/server.sock".to_owned());
+        let none = || -> Option<String> { panic!("asked the default for an unset server") };
+        assert_eq!(super::server_key(None, none), "");
+        assert_eq!(super::server_key(Some(""), none), "");
+        assert_eq!(
+            super::server_key(Some("unix:///path/to/run/rex/server.sock"), default),
+            ""
+        );
+        assert_eq!(
+            super::server_key(Some("/path/to/run/rex/server.sock"), default),
+            ""
+        );
+        let other = || Some("unix:///path/to/run/rex/server.sock".to_owned());
+        assert_eq!(
+            super::server_key(Some("unix:///path/to/Application%20Support/s.sock"), other),
+            "/path/to/Application Support/s.sock"
+        );
+        assert_eq!(
+            super::server_key(Some("unix:///path/to/Application Support/s.sock"), other),
+            "/path/to/Application Support/s.sock"
+        );
+        // No default server answers: an explicit address keeps its own key.
+        assert_eq!(
+            super::server_key(Some("unix:///path/to/run/rex/server.sock"), || None),
+            "/path/to/run/rex/server.sock"
+        );
     }
 
     /// The seen file keys each window by its server: a fill on one server prunes
@@ -1019,16 +1102,17 @@ mod tests {
     /// server's.
     #[test]
     fn seen_windows_are_kept_per_server() {
-        let path = seen_file("per-server");
-        std::fs::write(&path, "$1 @old\n").expect("an older build's line");
+        let file = seen_file("per-server");
+        let path = &file.path;
+        std::fs::write(path, "$1 @old\n").expect("an older build's line");
         let a = "unix:///path/to/a.sock";
         let b = "unix:///path/to/b.sock";
-        super::add_seen(&path, a, "$1 @1").expect("mark");
-        super::add_seen(&path, a, "$1 @1").expect("mark again");
-        super::add_seen(&path, b, "$1 @1").expect("mark");
-        super::add_seen(&path, b, "$1 @2").expect("mark");
+        super::add_seen(path, a, "$1 @1").expect("mark");
+        super::add_seen(path, a, "$1 @1").expect("mark again");
+        super::add_seen(path, b, "$1 @1").expect("mark");
+        super::add_seen(path, b, "$1 @2").expect("mark");
         let read = |server| {
-            let mut v: Vec<String> = super::read_seen(&path, server)
+            let mut v: Vec<String> = super::read_seen(path, server)
                 .expect("read")
                 .into_iter()
                 .collect();
@@ -1039,11 +1123,11 @@ mod tests {
         assert_eq!(read(b), ["$1 @1", "$1 @2"]);
         assert_eq!(read(""), ["$1 @old"]);
         // Server a now has no windows: only its line goes.
-        super::prune_seen(&path, a, &[]).expect("prune");
+        super::prune_seen(path, a, &[]).expect("prune");
         assert!(read(a).is_empty());
         assert_eq!(read(b), ["$1 @1", "$1 @2"]);
         assert_eq!(read(""), ["$1 @old"]);
-        super::prune_seen(&path, b, &["$1 @2".to_owned()]).expect("prune");
+        super::prune_seen(path, b, &["$1 @2".to_owned()]).expect("prune");
         assert_eq!(read(b), ["$1 @2"]);
     }
 
@@ -1051,7 +1135,8 @@ mod tests {
     /// of a prune never interleave with an append.
     #[test]
     fn a_prune_loses_no_concurrent_mark() {
-        let path = &seen_file("concurrent");
+        let file = seen_file("concurrent");
+        let path = &file.path;
         let server = "";
         let marks: Vec<String> = (0..200).map(|n| format!("$1 @{n}")).collect();
         std::thread::scope(|s| {

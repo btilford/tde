@@ -86,7 +86,8 @@ pub struct NavArgs {
     /// With `nav.every_window`: open a nav in each window of this multiplexer
     /// (`tmux` or `rex`) that has never had one. Internal: the daemon runs it when
     /// a window appears, and again later while it exits 3 (a window left without
-    /// a nav). With `--fake`, the navs it opens show the sample data (the demo).
+    /// a nav). With `--fake` (the demo), a nav it opens in a pane of its own shows
+    /// the sample data; one it opens in a layout's slot runs as that layout says.
     #[arg(
         long,
         hide = true,
@@ -1670,6 +1671,7 @@ fn open_nav(
         argv.extend(["--profile".to_owned(), p.name().to_owned()]);
     }
     // `--fill --fake` (the demo): the sample data, condensed so every session fits.
+    // A layout's slot above runs the layout's own argv, never this.
     if args.fake {
         argv.extend(["--fake", "--dense"].map(str::to_owned));
     }

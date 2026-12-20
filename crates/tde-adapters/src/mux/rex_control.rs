@@ -274,8 +274,7 @@ fn socket_path(server: Option<&str>) -> Option<String> {
 /// `$REX_SERVER` to a URL, so the space in macOS's `Application Support` arrives as
 /// `%20`. A `%` not followed by two hex digits stays as it is. `None` when `s` is not
 /// such an address, or decodes to bytes that are not UTF-8.
-#[cfg(any(unix, test))]
-fn unix_url_path(s: &str) -> Option<String> {
+pub fn unix_url_path(s: &str) -> Option<String> {
     let p = s
         .strip_prefix("unix://")
         .or_else(|| s.strip_prefix("unix:"))?;

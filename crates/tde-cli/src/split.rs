@@ -707,12 +707,6 @@ pub(crate) fn require_tmux(what: &str, env: &Env) -> Result<(), ExitCode> {
     }
 }
 
-/// The panes of a `list-panes` answer (id, mark, command, start command) that tde
-/// opened: marked, running tde now (or about to: just forked), and started as `<exe> … <word>` by this tde
-/// binary, the program first (tmux joins an argv with spaces, quoting a path that
-/// has one). A shell where someone ran the surface by hand was started as the shell,
-/// and a command line given to tmux as one string starts with whatever ran first
-/// (`exec env … tde …`), so neither is one, even with a mark an older tde left on it.
 /// [`marked_panes`] of a listing with `n` marks between the pane id and its
 /// commands: one list for each mark, in order.
 fn marked_panes_many(list: &str, n: usize, exe: &str, word: &str) -> Vec<Vec<Marked>> {
@@ -745,6 +739,12 @@ fn windows_seen_of(rows: &str) -> Vec<(String, bool)> {
     out
 }
 
+/// The panes of a `list-panes` answer (id, mark, command, start command) that tde
+/// opened: marked, running tde now (or about to: just forked), and started as `<exe> … <word>` by this tde
+/// binary, the program first (tmux joins an argv with spaces, quoting a path that
+/// has one). A shell where someone ran the surface by hand was started as the shell,
+/// and a command line given to tmux as one string starts with whatever ran first
+/// (`exec env … tde …`), so neither is one, even with a mark an older tde left on it.
 pub(crate) fn marked_panes(list: &str, exe: &str, word: &str) -> Vec<Marked> {
     let word = format!(" {word}");
     list.lines()
