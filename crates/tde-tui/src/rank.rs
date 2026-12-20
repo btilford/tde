@@ -279,6 +279,7 @@ mod tests {
             note: None,
             title: None,
             gone: false,
+            agent_name: None,
         }
     }
 

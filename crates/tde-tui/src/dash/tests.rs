@@ -253,6 +253,28 @@ fn decisions_are_what_waits_on_you_then_errors() {
     assert_eq!(m.decision_counts.get(Attention::Error), 1);
 }
 
+/// Story tde-agent-session-name: a decision card names an agent as the nav does:
+/// its session's name, else its program.
+#[test]
+fn a_decision_names_its_agent_by_its_sessions_name() {
+    let data = sample_with(|i| {
+        if i.id.as_str() == "agent:host-a:%10"
+            && let tde_core::Detail::Agent { name, .. } = &mut i.detail
+        {
+            *name = Some("routing review".to_owned());
+        }
+    });
+    let m = model_of(&data, None);
+    let who = |id: &str| {
+        m.decisions
+            .iter()
+            .find(|d| d.id.as_str() == id)
+            .map(|d| d.who.clone())
+    };
+    assert_eq!(who("agent:host-a:%10").as_deref(), Some("routing review"));
+    assert_eq!(who("agent:host-a:%14").as_deref(), Some("claude"));
+}
+
 #[test]
 fn the_width_rule_switches_at_180_and_120() {
     assert_eq!(columns(180), Columns::Cards(3));

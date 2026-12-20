@@ -193,6 +193,17 @@ impl Look {
         }
     }
 
+    /// [`Look::agent`] muted, for a leftover's row: a glyph or label in the muted
+    /// style; a logo as it is, which has no muted form.
+    pub(crate) fn agent_muted(&self, program: &str) -> Vec<Span<'static>> {
+        match self.icons.program(program) {
+            Some(g) if self.slots.id(program).is_none() => {
+                vec![Span::styled(format!("{g} "), self.muted())]
+            }
+            _ => self.slots.spans(program, self.muted()),
+        }
+    }
+
     /// Foreground `c`. `dim` is the default foreground plus the dim attribute, so it
     /// needs no palette slot.
     pub(crate) fn fg(c: Color) -> Style {

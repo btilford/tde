@@ -224,6 +224,10 @@ pub struct Agent {
     pub viewed: bool,
     /// What it works on, as its pane's title says, when the pane has one.
     pub title: Option<String>,
+    /// The name the user gave its session in the agent (Claude Code's `/rename`,
+    /// pi's `/name`), as the source read it on this refresh: the row shows it in
+    /// place of the program. `None` when it has none.
+    pub name: Option<String>,
     /// Whether its pane's directory is gone (a removed worktree): a leftover to
     /// close, drawn dim with `worktree gone`.
     pub gone: bool,
@@ -233,6 +237,11 @@ impl Agent {
     /// Whether it waits on the user now ([`Attention::needs_you`]).
     pub const fn needs_you(&self) -> bool {
         self.attention.needs_you()
+    }
+
+    /// What its row calls it: the name the user gave its session, else the program.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.program)
     }
 
     /// Whether it finished and the user has not looked: its last lines show.
@@ -369,10 +378,12 @@ impl Block {
                 .project()
                 .is_some_and(|p| p.to_lowercase().contains(needle))
             || self.host.as_str().to_lowercase().contains(needle)
-            || self
-                .agents
-                .iter()
-                .any(|a| a.program.to_lowercase().contains(needle))
+            || self.agents.iter().any(|a| {
+                a.program.to_lowercase().contains(needle)
+                    || a.name
+                        .as_ref()
+                        .is_some_and(|n| n.to_lowercase().contains(needle))
+            })
     }
 }
 
@@ -633,6 +644,7 @@ impl Parts<'_> {
             changed_at: e.changed_at,
             viewed,
             title: e.title.clone(),
+            name: e.agent_name.clone(),
             gone: e.gone,
         }
     }
@@ -2105,7 +2117,7 @@ impl Nav {
                 pane: a.pane.clone()?,
                 head: Head {
                     kind: EntityKind::Agent,
-                    name: format!("{}/{}", block.name, a.program),
+                    name: format!("{}/{}", block.name, a.label()),
                     program: Some(a.program.clone()),
                     state: a.state,
                     age: age_of(self.now, a.changed_at),
@@ -2470,7 +2482,7 @@ impl Nav {
                 }
                 Ok(vec![pane(
                     p,
-                    format!("{} in {}", agent.program, block.name),
+                    format!("{} in {}", agent.label(), block.name),
                 )])
             }
             LineKey::Pane(_, p) => {
@@ -2510,7 +2522,7 @@ impl Nav {
                 .filter_map(|a| {
                     a.pane
                         .clone()
-                        .map(|p| (p, format!("{} in {}", a.program, b.name)))
+                        .map(|p| (p, format!("{} in {}", a.label(), b.name)))
                 })
                 .chain(b.panes.iter().filter(|p| p.gone).map(|p| {
                     let what = p
@@ -2626,7 +2638,7 @@ impl Nav {
                 let (_, a) = self.agent_at_cursor()?;
                 (
                     a.pane.clone().unwrap_or_else(|| a.id.clone()),
-                    format!("{} in {}", a.program, block.name),
+                    format!("{} in {}", a.label(), block.name),
                 )
             }
             LineKey::Pane(_, p) => (p.clone(), block.name.clone()),
@@ -2993,7 +3005,7 @@ impl Nav {
             return;
         }
         let Some(pane) = agent.pane.clone() else {
-            self.status = Some(format!("{} has no pane to type into", agent.program));
+            self.status = Some(format!("{} has no pane to type into", agent.label()));
             return;
         };
         if !self.reach.reply {
@@ -3022,7 +3034,7 @@ impl Nav {
             session: block.name.clone(),
             target: Target {
                 id: pane,
-                name: format!("{} in {}", agent.program, block.name),
+                name: format!("{} in {}", agent.label(), block.name),
                 path: block.path.clone(),
             },
             text: String::new(),
@@ -3047,7 +3059,7 @@ impl Nav {
         let message = agent.message.clone();
         let since = agent.changed_at;
         let aid = agent.id.clone();
-        let what = format!("{} in {}", agent.program, block.name);
+        let what = format!("{} in {}", agent.label(), block.name);
         let path = block.path.clone();
         let choice = match self.answers.press(&aid, message.as_deref(), d, clicked) {
             Press::NotACard | Press::NoSuch => return None,
@@ -3859,13 +3871,54 @@ const TITLE_MIN: usize = 8;
 /// ` · <title>` in the room a row of `w` columns leaves after `left` and `right`:
 /// see [`cut_title`].
 fn title_in(title: &str, left: &[Seg], right: &[Seg], w: usize) -> Option<String> {
-    let used = |segs: &[Seg]| segs.iter().map(|s| s.text.width()).sum::<usize>();
-    // The cursor's bar takes a column, and a space keeps the two sides apart.
-    let gap = usize::from(!right.is_empty());
-    let room = w
-        .saturating_sub(1 + used(left) + gap + used(right))
-        .saturating_sub(" · ".width());
+    let room = row_room(left, right, w).saturating_sub(" · ".width());
     cut_title(title, room).map(|t| format!(" · {t}"))
+}
+
+/// The columns a row of `w` has left after `left` and `right`: the cursor's bar
+/// takes one, and a space keeps the two sides apart.
+fn row_room(left: &[Seg], right: &[Seg], w: usize) -> usize {
+    let used = |segs: &[Seg]| segs.iter().map(|s| s.text.width()).sum::<usize>();
+    let gap = usize::from(!right.is_empty());
+    w.saturating_sub(1 + used(left) + gap + used(right))
+}
+
+/// An agent's name in `room` columns that cannot hold it whole: cut after a word,
+/// as a title is ([`cut_title`]), else after as many characters as fit.
+fn cut_name(name: &str, room: usize) -> String {
+    if let Some(t) = cut_title(name, room) {
+        return t;
+    }
+    let mut out = String::new();
+    for c in name.chars() {
+        if out.width() + unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) + 1 > room {
+            break;
+        }
+        out.push(c);
+    }
+    format!("{out}…")
+}
+
+/// Whether pane title `title` only says agent name `name` again, so a row showing
+/// the name leaves it out. Both are put on one line and compared without case,
+/// past any leading characters that are not letters or digits (Claude Code's
+/// `✳ `); a name cut short (`…`) repeats any title it begins.
+pub(crate) fn repeats_name(title: &str, name: &str) -> bool {
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .trim_start_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let title = norm(title);
+    match name.strip_suffix('…') {
+        Some(cut) => {
+            let cut = norm(cut);
+            !cut.is_empty() && title.starts_with(&cut)
+        }
+        None => title == norm(name),
+    }
 }
 
 /// A pane title in `room` columns: whole, else its first words and `…`. `None`
@@ -4274,7 +4327,7 @@ fn block_lines(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>
             && l.label.is_none()
             && let Some(agent) = b.agents.iter().find(|x| &x.id == a)
         {
-            l.parents.push(agent.program.clone());
+            l.parents.push(agent.label().to_owned());
         }
         if let Some(p) = b.nest.project() {
             l.parents.insert(0, p.to_owned());
@@ -4707,19 +4760,39 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
             tone,
         ),
         {
-            let (glyph, color) = g.agent_mark(&a.program);
+            let (glyph, color) = g.named_agent_mark(&a.program);
             seg(format!("{glyph} "), mark_tone(color))
         },
-        seg(
-            a.program.clone(),
-            if a.gone { Tone::Muted } else { Tone::Plain },
-        ),
     ];
-    // What it works on, after the program. Cut to the room the row has, and left
+    // The name, whole when the row has room for it, else cut after a word: then
+    // the line under the row says it all (story tde-agent-session-name). The
+    // program, short, stays whole.
+    let label = a.label();
+    let room = row_room(&left, &right, w);
+    let whole = a.name.is_none() || label.width() <= room;
+    left.push(seg(
+        if whole {
+            label.to_owned()
+        } else {
+            cut_name(label, room)
+        },
+        if a.gone { Tone::Muted } else { Tone::Plain },
+    ));
+    // What it works on, after the name. Cut to the room the row has, and left
     // out when too little of it would show: `claude…` would read as a cut program.
-    let inline = a
-        .title
-        .as_deref()
+    // A title that only repeats a whole name is left out; under a cut name, the
+    // title, or the name itself, goes whole on the line under the row.
+    let repeats = |t: &&str| a.name.as_deref().is_some_and(|n| repeats_name(t, n));
+    let title = if whole {
+        a.title.as_deref().filter(|t| !repeats(t))
+    } else {
+        a.title
+            .as_deref()
+            .filter(|t| !repeats(t))
+            .or(a.name.as_deref())
+    };
+    let inline = title
+        .filter(|_| whole)
         .and_then(|t| title_in(t, &left, &right, w));
     let titled = inline.is_some();
     if let Some(t) = inline {
@@ -4745,7 +4818,7 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
     // In the default 34-column nav the icon, the state word and the age leave a
     // title no room on the row: it gets a line of its own, so agents of one
     // program stay told apart.
-    if !titled && let Some(t) = a.title.as_deref().and_then(|t| cut_title(t, inner)) {
+    if !titled && let Some(t) = title.and_then(|t| cut_title(t, inner)) {
         out.push(sub(t, Tone::Muted));
     }
     if st == Some(State::Blocked) {

@@ -2,10 +2,11 @@
 //! each file, skip it when its size and mtime match the cache, and otherwise read
 //! only the bytes after the offset the last read stopped at.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
@@ -16,6 +17,14 @@ use crate::AdapterError;
 
 /// How many leading bytes identify a file.
 const HEAD: usize = 64;
+
+/// The rows of files read while the cache could not be written, for this process:
+/// at most [`KEPT_MAX`] of them.
+static KEPT: Mutex<BTreeMap<String, FileRow>> = Mutex::new(BTreeMap::new());
+
+/// The most rows [`KEPT`] holds: with no cache at all, every file History lists
+/// passes through it, and a long-lived process must not keep them all.
+const KEPT_MAX: usize = 256;
 
 /// Folds one parsed line into a conversation.
 pub(crate) type Fold = fn(&mut Conversation, &Value);
@@ -38,7 +47,7 @@ pub(crate) fn read(
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .and_then(|d| i64::try_from(d.as_millis()).ok())
         .unwrap_or(0);
-    let cached = cache.file(&key);
+    let cached = cache.file(&key).or_else(|| lock(&KEPT).get(&key).cloned());
     if let Some(row) = cached
         .as_ref()
         .filter(|r| r.mtime == mtime && r.size == size)
@@ -69,16 +78,24 @@ pub(crate) fn read(
         }
     }
     offset += end as u64;
-    cache.put_file(
-        &key,
-        &FileRow {
-            mtime,
-            size,
-            offset,
-            head,
-            conversation: conv.clone(),
-        },
-    );
+    let row = FileRow {
+        mtime,
+        size,
+        offset,
+        head,
+        conversation: conv.clone(),
+    };
+    // With no cache to write to (none, or a write that failed), this process keeps
+    // the row: a refresh still reads only what was appended.
+    if cache.put_file(&key, &row) {
+        lock(&KEPT).remove(&key);
+    } else {
+        let mut kept = lock(&KEPT);
+        if kept.len() >= KEPT_MAX && !kept.contains_key(&key) {
+            kept.pop_first();
+        }
+        kept.insert(key, row);
+    }
     Ok(conv)
 }
 
@@ -108,6 +125,92 @@ pub(crate) fn files(root: &Path, keep: impl Fn(&str) -> bool) -> io::Result<Vec<
     }
     out.sort();
     Ok(out)
+}
+
+/// The file under `root` (one directory down) whose stem `is`.
+pub(crate) fn find(root: &Path, is: impl Fn(&str) -> bool) -> Option<PathBuf> {
+    files(root, |_| true)
+        .ok()?
+        .into_iter()
+        .find(|p| p.file_stem().is_some_and(|s| is(&s.to_string_lossy())))
+}
+
+/// The file `<id>.jsonl` one directory down `root`, looked up in each directory by
+/// name, without listing them ([`find_once`]). `None` for an id that could name a
+/// path (`/`, `\\`, `..`): ids come from hook payloads.
+pub(crate) fn find_named(root: &Path, id: &str) -> Option<PathBuf> {
+    if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
+        return None;
+    }
+    remembered(root, id, || {
+        fs::read_dir(root)
+            .ok()?
+            .flatten()
+            .map(|d| d.path().join(format!("{id}.jsonl")))
+            .find(|p| p.is_file())
+    })
+}
+
+/// Session `id`'s file under `root`, the one whose stem `is` ([`find`]), looked
+/// for once and remembered ([`remembered`]).
+pub(crate) fn find_once(root: &Path, id: &str, is: impl Fn(&str) -> bool) -> Option<PathBuf> {
+    remembered(root, id, || find(root, is))
+}
+
+/// Session `id`'s file under `root`, from what this process found before while that
+/// file is still there, else from `look`. A session's file stays where it is, so a
+/// refresh is one `stat` rather than a walk of the store.
+fn remembered(root: &Path, id: &str, look: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    static FOUND: Mutex<BTreeMap<(PathBuf, String), PathBuf>> = Mutex::new(BTreeMap::new());
+    let key = (root.to_owned(), id.to_owned());
+    if let Some(p) = lock(&FOUND).get(&key).filter(|p| p.is_file()) {
+        return Some(p.clone());
+    }
+    let path = look();
+    let mut found = lock(&FOUND);
+    match &path {
+        Some(p) => found.insert(key, p.clone()),
+        None => found.remove(&key),
+    };
+    path
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// How many bytes from its end [`last_in_tail`] looks at.
+pub const TAIL: u64 = 64 * 1024;
+
+/// What `take` gets from the last line of `kind` (its `type`) among the whole lines
+/// in the last [`TAIL`] bytes of `path`. `None` when there is none there, or the
+/// file cannot be read: the caller reads the file whole.
+pub(crate) fn last_in_tail<T>(
+    path: &Path,
+    kind: &str,
+    take: impl Fn(&Value) -> Option<T>,
+) -> Option<T> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let from = len.saturating_sub(TAIL);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    // A cut first line is not a whole one; nor is a last one still being written.
+    let start = if from == 0 {
+        0
+    } else {
+        buf.iter().position(|b| *b == b'\n')? + 1
+    };
+    let end = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let needle = format!("\"{kind}\"");
+    buf.get(start..end)?
+        .split(|b| *b == b'\n')
+        .rev()
+        .filter(|l| l.windows(needle.len()).any(|w| w == needle.as_bytes()))
+        .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
+        .filter(|v| v.get("type").and_then(Value::as_str) == Some(kind))
+        .find_map(|v| take(&v))
 }
 
 /// Read every file of one agent, keeping those that have at least one message,

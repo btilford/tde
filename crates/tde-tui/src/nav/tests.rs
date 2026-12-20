@@ -870,6 +870,77 @@ fn slash_filters_the_blocks_and_esc_clears_the_filter() {
     assert!(screen(&mut n, 34, 50).contains("tools"));
 }
 
+/// Story tde-agent-session-name: `/` finds an agent by its session's name, and
+/// the nav's messages call it by that name.
+#[test]
+fn a_named_agent_is_found_and_called_by_its_name() {
+    let mut n = nav();
+    n.key(Key::Char('/'));
+    for c in "ui-port".chars() {
+        n.key(Key::Char(c));
+    }
+    let text = screen(&mut n, 34, 50);
+    assert!(text.lines().any(|l| l.contains("▾ cli")), "{text}");
+    assert!(!text.contains("tools"), "{text}");
+    n.key(Key::Esc);
+    n.key(Key::Esc);
+    on_agent(&mut n, STALLED_BLOCK, "agent:host-a:%11");
+    match n.key(Key::Enter) {
+        NavOutcome::Run(NavRequest::Jump(t)) => assert_eq!(t.name, "ui-port in cli"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Claude Code's own title is the name of a session never renamed, and also its
+/// pane title. In the default 34-column nav the row has no room for it whole: the
+/// row cuts it after a word, and the line under the row says it whole, as an
+/// unnamed agent's title does. Where the row holds it, the title is not repeated.
+#[test]
+fn a_long_automatic_name_is_cut_on_the_row_and_whole_below_it() {
+    // billing-fix is on the other profile: the lineage lens shows both.
+    let mut n = lineage_nav();
+    let key = layout(&n, IconSet::Unicode, 34)
+        .into_iter()
+        .filter_map(|l| l.key)
+        .find(|k| matches!(k, LineKey::Agent(_, a) if a.as_str() == "agent:host-a:%7"))
+        .expect("billing-fix's agent has a row");
+    let lines = lines_of(&n, &key, 34);
+    let row = text_of(&lines[0]);
+    assert!(row.contains("Invoice…"), "{row}");
+    assert!(!row.contains("rounding"), "{row}");
+    let below = text_of(&lines[1]);
+    assert!(below.contains("Invoice rounding fix"), "{below}");
+    // Drawn deeper in the tree, the line under the row says all it has room for.
+    let text = screen(&mut n, 34, 80);
+    assert!(text.contains("Invo… working"), "{text}");
+    assert!(text.contains("  Invoice rounding…"), "{text}");
+    // Wide enough for it whole: the name, and no title repeating it.
+    let lines = lines_of(&n, &key, 60);
+    let row = text_of(&lines[0]);
+    assert!(row.contains("Invoice rounding fix"), "{row}");
+    assert!(!row.contains('·'), "{row}");
+    assert!(
+        lines.get(1).is_none_or(|l| !text_of(l).contains("Invoice")),
+        "{lines:?}"
+    );
+}
+
+/// A pane title repeats an agent's name when they say the same on one line, in any
+/// case, past Claude Code's status glyph; a cut name repeats any title it begins.
+#[test]
+fn a_title_that_repeats_the_name_is_told_apart() {
+    assert!(repeats_name("Routing ADR", "Routing ADR"));
+    assert!(repeats_name("✳ routing   adr", "Routing ADR"));
+    assert!(repeats_name("⠂ Routing ADR", "routing adr"));
+    assert!(repeats_name(
+        "Routing ADR for the v2 API",
+        "Routing ADR for…"
+    ));
+    assert!(!repeats_name("Routing ADR for the v2 API", "Routing ADR"));
+    assert!(!repeats_name("Fix the flaky test", "ci triage"));
+    assert!(!repeats_name("anything", "…"));
+}
+
 #[test]
 fn enter_jumps_to_the_agents_pane() {
     let mut n = nav();
@@ -3056,6 +3127,15 @@ fn line_of(n: &Nav, key: &LineKey, w: usize) -> NavLine {
         .unwrap_or_else(|| panic!("no line {key:?}"))
 }
 
+/// Every line of `key` in the layout at `w` columns: its row, then what goes
+/// under it.
+fn lines_of(n: &Nav, key: &LineKey, w: usize) -> Vec<NavLine> {
+    layout(n, IconSet::Unicode, w)
+        .into_iter()
+        .filter(|l| l.key.as_ref() == Some(key))
+        .collect()
+}
+
 fn text_of(l: &NavLine) -> String {
     l.left
         .iter()
@@ -3126,6 +3206,8 @@ fn live_agents_show_their_titles_in_the_default_width_nav() {
             Detail::Agent {
                 program: "claude".to_owned(),
                 message: None,
+                name: None,
+                name_set: false,
             },
         )
         .with_state(State::Working)
@@ -3177,6 +3259,107 @@ fn live_agents_show_their_titles_in_the_default_width_nav() {
         3,
         "{text}"
     );
+}
+
+/// Story tde-agent-session-name: an agent row shows the name the user gave its
+/// session (Claude Code's `/rename`) in place of the program, and the program only
+/// when it has none. A pane title that only repeats the name is not said twice,
+/// and the row follows a rename on the next data, with nothing kept.
+#[test]
+fn agent_rows_show_their_sessions_names_and_follow_a_rename() {
+    use tde_core::{Detail, HostId, Item, LinkKind, Profile};
+
+    let h = HostId::new("my-host");
+    let session = Item::new(
+        ItemId::on_host(EntityKind::Session, &h, "tmux/work"),
+        "work",
+        h.clone(),
+        Profile::Personal,
+        Detail::Session {
+            mux: "tmux".to_owned(),
+            attached: false,
+            key: None,
+            server_started: None,
+        },
+    );
+    let data = |names: [Option<&str>; 3]| {
+        let mut items = vec![session.clone()];
+        let titles = [Some("Fix the flaky test"), Some("Routing ADR"), None];
+        for (i, (title, name)) in titles.into_iter().zip(names).enumerate() {
+            let pane = format!("tmux/%{i}");
+            let agent = Item::new(
+                ItemId::on_host(EntityKind::Agent, &h, &pane),
+                "claude",
+                h.clone(),
+                Profile::Personal,
+                Detail::Agent {
+                    program: "claude".to_owned(),
+                    message: None,
+                    name: name.map(str::to_owned),
+                    name_set: true,
+                },
+            )
+            .with_state(State::Working)
+            .changed_at(FAKE_NOW - 60);
+            items.push(
+                Item::new(
+                    ItemId::on_host(EntityKind::Pane, &h, &pane),
+                    format!("%{i}"),
+                    h.clone(),
+                    Profile::Personal,
+                    Detail::Pane {
+                        cwd: Some("/path/to/project".to_owned()),
+                        command: Some("claude".to_owned()),
+                        chrome: None,
+                        title: title.map(str::to_owned),
+                        idle: false,
+                        foreground_started: None,
+                    },
+                )
+                .child_of(&session.id)
+                .link(LinkKind::Runs, &agent.id),
+            );
+            items.push(agent);
+        }
+        NavData {
+            graph: Graph::build(items)
+                .expect("valid model")
+                .view(ProfileFilter::only(Profile::Personal)),
+            ..NavData::default()
+        }
+    };
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    n.set_data(data([Some("ci triage"), Some("Routing ADR"), None]));
+    let text = screen(&mut n, 60, 30);
+    let row = |text: &str, needle: &str| -> String {
+        text.lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no `{needle}` in\n{text}"))
+            .to_owned()
+    };
+    // The name, then what the pane title says it works on.
+    let named = row(&text, "ci triage");
+    assert!(!named.contains("claude"), "{text}");
+    assert!(named.contains("Fix the flaky test"), "{text}");
+    // A title that is the name shows once.
+    assert_eq!(text.matches("Routing ADR").count(), 1, "{text}");
+    // No name: the program.
+    assert_eq!(
+        text.lines().filter(|l| l.contains("claude")).count(),
+        1,
+        "{text}"
+    );
+
+    // Renamed in the agent: the next data says so.
+    n.set_data(data([Some("ci triage, part 2"), None, None]));
+    let text = screen(&mut n, 60, 30);
+    assert!(text.contains("ci triage, part 2"), "{text}");
+    assert!(row(&text, "Routing ADR").contains("claude"), "{text}");
+
+    // In the default 34-column nav the name stays on the row.
+    n.set_data(data([Some("ci triage"), None, None]));
+    let text = screen(&mut n, 34, 30);
+    assert!(text.contains("ci triage"), "{text}");
 }
 
 /// A session left in a removed worktree reads as a leftover: dim, `worktree gone`
@@ -3758,6 +3941,8 @@ fn a_shell_hooks_own_status_reads_as_its_shell_and_program() {
             tde_core::Detail::Agent {
                 program: "shell".to_owned(),
                 message: None,
+                name: None,
+                name_set: false,
             },
         )
         .with_state(State::Working),
@@ -4452,7 +4637,7 @@ fn the_peek_headers_agent_glyph_is_the_nav_rows() {
         42,
     );
     let program = n.agent_at_cursor().expect("agent").1.program.clone();
-    let (glyph, color) = Glyphs::from(IconSet::Unicode).agent_mark(&program);
+    let (glyph, color) = Glyphs::from(IconSet::Unicode).named_agent_mark(&program);
     assert!(color.is_some(), "{program} has a color of its own");
     let mark = |segs: &[Seg]| {
         segs.iter()
