@@ -167,6 +167,14 @@ impl NavSource for FakeSource {
         fake_blocked_on(Fake::sample(), agent, false)
     }
 
+    fn state_of(&self, agent: &ItemId) -> Result<Option<tde_core::State>, String> {
+        let items = Fake::sample().snapshot().map_err(|e| e.to_string())?;
+        Ok(items
+            .into_iter()
+            .find(|i| &i.id == agent)
+            .and_then(|i| i.state))
+    }
+
     fn now(&self) -> i64 {
         FAKE_NOW
     }
@@ -431,6 +439,10 @@ impl NavSource for LiveSource {
 
     fn blocked_on(&self, agent: &ItemId) -> tde_tui::card::Read {
         blocked_now(agent)
+    }
+
+    fn state_of(&self, agent: &ItemId) -> Result<Option<tde_core::State>, String> {
+        state_now(agent, timeouts(&self.config))
     }
 
     fn now(&self) -> i64 {
@@ -732,6 +744,23 @@ fn session_of<'a>(items: &'a [Item], item: &Item) -> Option<&'a Item> {
 /// What `agent` is blocked on now, from the event log itself, never a snapshot: the
 /// send guard of the nav's and the portal's cards. `Ok(None)` when it is not blocked.
 pub(crate) fn blocked_now(agent: &ItemId) -> tde_tui::card::Read {
+    status_now(agent, |st, now| {
+        (st.state(now, Timeouts::default()) == tde_core::State::Blocked).then(|| block_of(st))
+    })
+}
+
+/// `agent`'s state in the status log now, past every cache, for a rename's check
+/// right before `/rename` is typed: `Ok(None)` when the log has no such agent.
+pub(crate) fn state_now(agent: &ItemId, t: Timeouts) -> Result<Option<tde_core::State>, String> {
+    status_now(agent, |st, now| Some(st.state(now, t)))
+}
+
+/// What `read` makes of `agent`'s status in the event log itself, never a
+/// snapshot, as of now: `Ok(None)` when the log has no such agent.
+fn status_now<T>(
+    agent: &ItemId,
+    read: impl FnOnce(&tde_store::Status, i64) -> Option<T>,
+) -> Result<Option<T>, String> {
     let host = LocalHost::new(SystemRunner, Profile::Personal)
         .host_id()
         .map_err(|e| format!("{e:#}"))?;
@@ -739,8 +768,7 @@ pub(crate) fn blocked_now(agent: &ItemId) -> tde_tui::card::Read {
     let now = unix_now();
     Ok(s.iter()
         .find(|(key, st)| &Statuses::agent_id(&host, key, st) == agent)
-        .filter(|(_, st)| st.state(now, Timeouts::default()) == tde_core::State::Blocked)
-        .map(|(_, st)| block_of(st)))
+        .and_then(|(_, st)| read(st, now)))
 }
 
 /// A blocked status as the card's send guard knows it: the message and the time the

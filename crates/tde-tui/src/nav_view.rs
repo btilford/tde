@@ -209,6 +209,10 @@ pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine 
     // Hints, the first kept longest.
     let hints: Vec<String> = match (nav.input(), nav.overlay()) {
         (Some(Input::Reply { .. }), _) => vec!["esc cancel".into(), "⏎ send".into()],
+        // The commit key first: it stays when the line is narrow.
+        (Some(Input::Rename { .. }), _) => {
+            vec!["⏎ rename".into(), "esc cancel".into(), "^u clear".into()]
+        }
         (Some(Input::Filter(_)), _) => vec!["esc cancel".into(), "⏎ keep".into()],
         (Some(Input::Command(_)), _) => vec![
             "esc cancel".into(),
@@ -301,7 +305,14 @@ pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine 
         tries.push((true, More::No, hints.clone()));
         tries.push((false, More::Glyphs, hints.clone()));
     }
-    for long in [true, false] {
+    // A rename line keeps its keys: the short count (`? 3`) leaves them room.
+    let renaming = matches!(nav.input(), Some(Input::Rename { .. }));
+    let order = if renaming {
+        [false, true]
+    } else {
+        [true, false]
+    };
+    for long in order {
         // With extras, the long count with every hint was tried above.
         let top = if more && long {
             hints.len().saturating_sub(1)
@@ -352,6 +363,29 @@ enum More {
     No,
 }
 
+/// A rename's prompt in `w` columns, leaving half of them to type in: the agent
+/// and its session where they fit (`rename claude in web › `), then the verb, and
+/// at least the noun (`window › `), like a reply's `claude › `.
+fn rename_prompt(of: &crate::nav::Renaming, w: usize) -> String {
+    let noun = of.noun();
+    let mut tries = Vec::new();
+    if let crate::nav::Renaming::Agent { session, .. } = of {
+        tries.push(format!("rename {noun} in {session} › "));
+    }
+    tries.push(format!("rename {noun} › "));
+    let last = format!("{noun} › ");
+    // In the default 34-column nav (30 inside its frame) the verb goes: the line
+    // is already a rename, and the noun says what of. From the 42-column sidebar
+    // (38 inside) it stays.
+    if w < 34 {
+        return last;
+    }
+    tries
+        .into_iter()
+        .find(|p| p.width() * 2 <= w)
+        .unwrap_or(last)
+}
+
 /// The line being typed, `/ api▏` or `reply claude › …`, and where the cursor goes
 /// in it.
 pub fn input_line(nav: &Nav, w: usize) -> Option<(NavLine, usize)> {
@@ -364,6 +398,7 @@ pub fn input_line(nav: &Nav, w: usize) -> Option<(NavLine, usize)> {
             text,
             ..
         } => (format!("reply {session}/{program} › "), text.clone()),
+        Input::Rename { of, text, .. } => (rename_prompt(of, w), text.clone()),
     };
     // A narrow pane keeps room to type: the prompt shortens to its agent.
     let prompt = match nav.input()? {
@@ -715,11 +750,34 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
     let mut cursor_at = None;
     let input = input_line(nav, bw);
     let status = nav.status().map(str::to_owned);
+    // A refusal in the attention tone; anything else the status says, dim.
+    let status_tone = if nav.warned() {
+        Tone::State(tde_core::State::Stalled)
+    } else {
+        Tone::Muted
+    };
     if free > 0 {
         if let Some((l, at)) = &input {
             put(above - 1, l, false, buf);
             cursor_at = Some((col(bx + at), row(above - 1)));
             free -= 1;
+            // Over a rename line: why it was refused, else where the name goes.
+            if free > 0
+                && let Some(goes) = nav.renaming_to()
+            {
+                let (text, tone) = match status {
+                    Some(s) => (s, status_tone),
+                    None => (goes.to_owned(), Tone::Muted),
+                };
+                above -= 1;
+                put(
+                    above - 1,
+                    &line(vec![seg(text, tone)], Vec::new()),
+                    false,
+                    buf,
+                );
+                free -= 1;
+            }
         } else if let Some(q) = nav.confirm() {
             // The question, cut before its `y/n` is: a long name loses its end.
             let alarm = Tone::State(tde_core::State::Error);
@@ -733,7 +791,7 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         } else if let Some(s) = status {
             put(
                 above - 1,
-                &line(vec![seg(s, Tone::Muted)], Vec::new()),
+                &line(vec![seg(s, status_tone)], Vec::new()),
                 false,
                 buf,
             );
