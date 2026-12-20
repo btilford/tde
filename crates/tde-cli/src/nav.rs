@@ -364,7 +364,18 @@ impl NavSource for LiveSource {
                     .map_err(String::as_str),
             );
         }
-        let mut items = found?.items;
+        let found = found?;
+        // A daemon answers but does not serve this nav's server: say so on every
+        // snapshot, after any other problem (the status line shows the first),
+        // rather than poll the multiplexer unseen.
+        if let Some(line) = found
+            .mux
+            .as_ref()
+            .and_then(|m| crate::panes::polling(m.kind()))
+        {
+            problems.push(line);
+        }
+        let mut items = found.items;
         // The nav's own pane is where you are reading this: not a row. It stays in
         // the snapshot as tde's own (chrome), which no row shows, so a close knows
         // that its session holds this nav and that tmux keeps the session for it.

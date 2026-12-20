@@ -102,8 +102,9 @@ pub const MAX_SERVER_BYTES: usize = 1024;
 /// which the daemon passes to the multiplexer as one argument, never to a shell:
 ///
 /// - tmux: an absolute socket path (`tmux -S`);
-/// - Rex: a server as `rex -S` takes it, a host label or an address, with no
-///   whitespace and not starting with `-`;
+/// - Rex: a server as `rex -S` takes it: a Unix socket (an absolute path, or
+///   `unix:` and one), which may hold spaces as a tmux socket path may; else a
+///   host label or an address, with no whitespace. Never starting with `-`;
 /// - zellij has no server to name.
 ///
 /// Each at most [`MAX_SERVER_BYTES`], with no control or invisible formatting
@@ -117,8 +118,11 @@ pub fn check_mux_server(kind: MuxKind, server: &str) -> Result<(), Failure> {
             "an absolute tmux socket path",
         ),
         MuxKind::Rex => (
-            plain && !server.starts_with('-') && !server.chars().any(char::is_whitespace),
-            "a Rex server: a host label or address, no whitespace, not starting with `-`",
+            plain
+                && !server.starts_with('-')
+                && (is_rex_socket(server) || !server.chars().any(char::is_whitespace)),
+            "a Rex server: a Unix socket path, or a host label or address with no \
+             whitespace, not starting with `-`",
         ),
         MuxKind::Zellij => return Err(refused("zellij has no server to name")),
     };
@@ -130,6 +134,15 @@ pub fn check_mux_server(kind: MuxKind, server: &str) -> Result<(), Failure> {
              control or invisible formatting characters"
         )))
     }
+}
+
+/// Whether a Rex server names a Unix socket: an absolute path, or `unix:` and one.
+fn is_rex_socket(server: &str) -> bool {
+    let path = server
+        .strip_prefix("unix://")
+        .or_else(|| server.strip_prefix("unix:"))
+        .unwrap_or(server);
+    path.starts_with('/')
 }
 
 /// A character no pushed name or URL may hold, and that is stripped from text: a
@@ -552,6 +565,12 @@ mod tests {
         assert!(ok(MuxKind::Rex, "my-host"));
         assert!(ok(MuxKind::Rex, "192.0.2.7:7070"));
         assert!(ok(MuxKind::Rex, "/path/to/rex.sock"));
+        // A socket path may hold a space, as on macOS; it is one argument.
+        assert!(ok(MuxKind::Rex, "/path/to/Application Support/rex.sock"));
+        assert!(ok(
+            MuxKind::Rex,
+            "unix:///path/to/Application Support/rex.sock"
+        ));
         let long = format!("/{}", "a".repeat(MAX_SERVER_BYTES));
         for (k, s) in [
             (MuxKind::Tmux, ""),
@@ -565,6 +584,8 @@ mod tests {
             (MuxKind::Rex, "-S"),
             (MuxKind::Rex, "--autostart=true"),
             (MuxKind::Rex, "my host"),
+            (MuxKind::Rex, "unix:relative path"),
+            (MuxKind::Rex, "/path/to/a\nb"),
             (MuxKind::Rex, "my-host\t"),
             (MuxKind::Rex, "my\u{7f}host"),
             (MuxKind::Zellij, "x"),
