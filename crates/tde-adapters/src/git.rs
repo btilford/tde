@@ -214,6 +214,16 @@ pub struct Spice {
 /// [`crate::BoundedRunner::within`] one budget, so a slow git or git-spice cannot
 /// hold up the bar.
 pub fn spice(runner: &dyn Runner, path: &Path) -> Option<Spice> {
+    spice_state(runner, path)?;
+    spice_log(runner, path).ok()?
+}
+
+/// What [`spice`]'s answer for the checkout at `path` depends on: the commit of
+/// `refs/spice/data` (where git-spice keeps its stacks and change ids) and the ref
+/// `HEAD` names. While it is the same, so is git-spice's answer, and a caller may
+/// keep it instead of running git-spice again. One `git` run; `None` when the repo
+/// has no git-spice state, or git fails.
+pub fn spice_state(runner: &dyn Runner, path: &Path) -> Option<String> {
     let dir = utf8(path).ok()?;
     runner
         .stdout(
@@ -223,28 +233,35 @@ pub fn spice(runner: &dyn Runner, path: &Path) -> Option<Spice> {
                 dir,
                 "--no-optional-locks",
                 "rev-parse",
-                "--verify",
-                "--quiet",
                 "refs/spice/data",
+                "--symbolic-full-name",
+                "HEAD",
+                "--",
             ],
         )
-        .ok()?;
-    let out = runner
-        .stdout(
-            "git-spice",
-            &[
-                "-C",
-                dir,
-                "--no-prompt",
-                "log",
-                "short",
-                "--json",
-                "--no-cr-status",
-                "--no-cr-comments",
-            ],
-        )
-        .ok()?;
-    parse_spice_log(&out)
+        .ok()
+}
+
+/// `git-spice log short` for the checkout at `path`, parsed ([`parse_spice_log`]).
+/// `Err` when git-spice could not run or failed, so a caller can tell that from an
+/// answer. Runs git-spice unconditionally: call it only where [`spice_state`] found
+/// git-spice's state, since `git-spice log` initializes a repo that has none.
+pub fn spice_log(runner: &dyn Runner, path: &Path) -> Result<Option<Spice>, AdapterError> {
+    let dir = utf8(path)?;
+    let out = runner.stdout(
+        "git-spice",
+        &[
+            "-C",
+            dir,
+            "--no-prompt",
+            "log",
+            "short",
+            "--json",
+            "--no-cr-status",
+            "--no-cr-comments",
+        ],
+    )?;
+    Ok(parse_spice_log(&out))
 }
 
 #[derive(Deserialize)]
@@ -474,14 +491,14 @@ prunable gitdir file points to non-existent location
         // Only the rev-parse is answered: running git-spice would fail to start, and
         // with no state it must not even be tried (it would initialize the repo).
         let runner = FixtureRunner::new().with(
-            "git -C /path/to/api --no-optional-locks rev-parse --verify --quiet refs/spice/data",
-            CommandOutput::failed(1, ""),
+            "git -C /path/to/api --no-optional-locks rev-parse refs/spice/data --symbolic-full-name HEAD --",
+            CommandOutput::failed(128, ""),
         );
         assert_eq!(spice(&runner, Path::new("/path/to/api")), None);
         let runner = FixtureRunner::new()
             .with(
-                "git -C /path/to/api --no-optional-locks rev-parse --verify --quiet refs/spice/data",
-                CommandOutput::ok("0123abcd\n"),
+                "git -C /path/to/api --no-optional-locks rev-parse refs/spice/data --symbolic-full-name HEAD --",
+                CommandOutput::ok("0123abcd\nrefs/heads/x\n--\n"),
             )
             .with(
                 "git-spice -C /path/to/api --no-prompt log short --json --no-cr-status --no-cr-comments",

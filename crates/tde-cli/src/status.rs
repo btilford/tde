@@ -308,7 +308,7 @@ pub(crate) struct BranchInfo {
 /// [`SPICE_BUDGET`]; the forge and gh stack answer within [`FORGE_BUDGET`], from a
 /// cache kept [`FORGE_TTL`].
 pub(crate) fn branch_info(dir: &Path) -> BranchInfo {
-    let (stack, change) = match git::spice(&BoundedRunner::within(SPICE_BUDGET), dir) {
+    let (stack, change) = match spice(dir) {
         Some(sp) => (sp.stack.map(|p| (p.at, p.of)), sp.change),
         // Not git-spice's: a gh stack's, if the repo has one.
         None => dir
@@ -357,6 +357,47 @@ fn branch_segments(bar: &mut Bar, dir: &Path) {
             Pipeline::Running => None,
         };
     }
+}
+
+/// What git-spice said of each checkout, and the [`git::spice_state`] it said it for.
+type SpiceCache =
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, (String, Option<git::Spice>)>>;
+
+/// [`git::spice`] for the checkout at `dir`, within [`SPICE_BUDGET`]. git-spice runs
+/// only when the checkout's [`git::spice_state`] changed since its last answer: a nav
+/// asks on every refresh of its status line, and a dozen of them asked git-spice
+/// about one checkout more than once a second.
+fn spice(dir: &Path) -> Option<git::Spice> {
+    static CACHE: std::sync::OnceLock<SpiceCache> = std::sync::OnceLock::new();
+    spice_from(
+        CACHE.get_or_init(Default::default),
+        &BoundedRunner::within(SPICE_BUDGET),
+        dir,
+    )
+}
+
+/// [`spice`] with its cache and runner given. A failed git-spice run is not kept: the
+/// next read tries again.
+fn spice_from(
+    cache: &SpiceCache,
+    runner: &dyn tde_adapters::Runner,
+    dir: &Path,
+) -> Option<git::Spice> {
+    let lock = || {
+        cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let state = git::spice_state(runner, dir)?;
+    if let Some((was, answer)) = lock().get(dir)
+        && *was == state
+    {
+        return answer.clone();
+    }
+    // Not held while git-spice runs: another checkout's answer need not wait on it.
+    let answer = git::spice_log(runner, dir).ok()?;
+    lock().insert(dir.to_owned(), (state, answer.clone()));
+    answer
 }
 
 /// What the forge said, by checkout and question, and when.
@@ -503,6 +544,85 @@ fn styled(spans: &[Span], theme: &Theme) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::path::Path;
+
+    use tde_adapters::{CommandOutput, Runner};
+
+    /// git answers `state` (`None`: the repo has no git-spice state); git-spice
+    /// answers `log` (`None`: it fails), counted in `runs`.
+    #[derive(Default)]
+    struct Spice {
+        state: RefCell<Option<String>>,
+        log: RefCell<Option<String>>,
+        runs: Cell<u32>,
+    }
+
+    impl Runner for Spice {
+        fn run(&self, program: &str, _args: &[&str]) -> std::io::Result<CommandOutput> {
+            let out = match program {
+                "git" => self.state.borrow().clone(),
+                "git-spice" => {
+                    self.runs.set(self.runs.get() + 1);
+                    self.log.borrow().clone()
+                }
+                other => panic!("unexpected {other}"),
+            };
+            Ok(out.map_or_else(|| CommandOutput::failed(128, ""), |o| CommandOutput::ok(&o)))
+        }
+
+        fn read(&self, path: &str) -> std::io::Result<String> {
+            Err(std::io::Error::other(format!("no file {path}")))
+        }
+    }
+
+    /// git-spice runs once per checkout and state: again when the state changes (a
+    /// branch switched, a stack edited), and again after a failed run, never while
+    /// nothing changed. With no state it never runs.
+    #[test]
+    fn git_spice_runs_again_only_when_its_state_changes() {
+        let cache = super::SpiceCache::default();
+        let r = Spice::default();
+        let dir = Path::new("/path/to/api");
+        let ask = || super::spice_from(&cache, &r, dir).and_then(|s| s.change);
+        let log = |id: &str| {
+            Some(format!(
+                "{{\"name\":\"main\"}}\n{{\"name\":\"x\",\"current\":true,\"down\":{{\"name\":\"main\"}},\"change\":{{\"id\":\"{id}\"}}}}\n"
+            ))
+        };
+
+        assert_eq!(ask(), None);
+        assert_eq!(r.runs.get(), 0, "no git-spice state: git-spice never runs");
+
+        *r.state.borrow_mut() = Some("0123abcd\nrefs/heads/x\n--\n".into());
+        *r.log.borrow_mut() = log("#1");
+        for _ in 0..5 {
+            assert_eq!(ask().as_deref(), Some("#1"));
+        }
+        assert_eq!(r.runs.get(), 1, "same state: one run");
+
+        *r.state.borrow_mut() = Some("4567cdef\nrefs/heads/x\n--\n".into());
+        *r.log.borrow_mut() = log("#2");
+        assert_eq!(ask().as_deref(), Some("#2"));
+        assert_eq!(ask().as_deref(), Some("#2"));
+        assert_eq!(r.runs.get(), 2, "new state: one more run");
+
+        // A failed run is not kept.
+        *r.state.borrow_mut() = Some("89abef01\nrefs/heads/x\n--\n".into());
+        *r.log.borrow_mut() = None;
+        assert_eq!(ask(), None);
+        *r.log.borrow_mut() = log("#3");
+        assert_eq!(ask().as_deref(), Some("#3"));
+        assert_eq!(r.runs.get(), 4, "a failure is retried");
+
+        // Another checkout is its own question.
+        assert_eq!(
+            super::spice_from(&cache, &r, Path::new("/path/to/web")).and_then(|s| s.change),
+            Some("#3".to_owned())
+        );
+        assert_eq!(r.runs.get(), 5);
+    }
+
     /// What the forge said is asked once per checkout and question within
     /// [`super::FORGE_TTL`], a failed answer too; another checkout or change is
     /// its own question.

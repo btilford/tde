@@ -70,7 +70,9 @@ names the change (`mr !36`, `!36`) is not repeated.
 
 The stack segment needs a repo that git-spice already tracks: tde only reads, and
 never runs git-spice in a repo without its state (that would initialize it). git and
-git-spice share one short time budget; past it the segment is left out. A branch
+git-spice share one short time budget; past it the segment is left out. Each read runs
+one `git rev-parse`; git-spice itself runs again only when its state ref or the checked-out
+branch changed, so a status line that refreshes often (one in every nav) costs little. A branch
 git-spice does not track can be in a [gh stack](https://github.com/github/gh-stack)
 instead: where git's common dir holds a `gh-stack` file, `gh stack view --json` gives
 the branch's place and its PR. Without that file nothing is run.
