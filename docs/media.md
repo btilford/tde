@@ -90,6 +90,12 @@ the rest of the description is left alone. `scripts/media.py mr --print` shows t
 section without changing the MR. It refuses to run until HEAD is pushed, so no link
 points at a commit the forge does not have.
 
+On GitHub (an `origin` on github.com) it writes the section into the branch's open
+pull request through `gh`, with GitHub's link forms. The branch it looks up on
+`origin` is the upstream's, else the local branch's name; pass `--branch NAME`
+(`mise run media:mr -- --branch NAME`) when HEAD was pushed to a branch of another
+name.
+
 ## History
 
 Captures only show the latest look. To keep a timeline, archive them from
