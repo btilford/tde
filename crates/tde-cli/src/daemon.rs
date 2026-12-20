@@ -570,6 +570,10 @@ mod unix {
     /// once, not at every retry: a window too small to split would otherwise be
     /// logged every [`FILL_RETRY_MAX`] for as long as it stays small. A fill that
     /// leaves none forgets what was said, so a later failure is logged again.
+    ///
+    /// A fill killed at [`FILL_LIMIT`], or one that could not start, is not retried
+    /// on the timer: one that always hangs would hold up every fill for that long
+    /// at each retry. The next new window runs it again.
     struct Filler {
         /// Runs one fill, giving each line it says to the callback: whether it left
         /// a window to try again.
@@ -595,16 +599,28 @@ mod unix {
         Done,
         /// A window was left without one, to be tried again.
         Left,
+        /// It could not start, or ran past [`FILL_LIMIT`] and was killed: not
+        /// tried again until a new window kicks it, and what it said stays said,
+        /// so the same failure at each kick is logged once.
+        Failed,
     }
 
     #[derive(Default)]
     struct FillState {
         running: bool,
         again: Vec<MuxKind>,
-        /// The next wait before a retry of each multiplexer whose last fill left a
-        /// window; one with a retry pending is in `waiting` too.
-        backoff: Vec<(MuxKind, Duration)>,
-        waiting: Vec<MuxKind>,
+        /// Each multiplexer's retries, by [`panes::kind_index`].
+        retries: [Retry; 3],
+    }
+
+    /// The retries of one multiplexer's fill.
+    #[derive(Debug, Clone, Copy, Default)]
+    struct Retry {
+        /// The wait before the next retry, once a fill left a window; `None` after
+        /// one that left none.
+        next: Option<Duration>,
+        /// Whether a retry is waiting to run.
+        pending: bool,
     }
 
     /// The longest one `tde nav --fill` may run before it is killed.
@@ -692,28 +708,23 @@ mod unix {
             }
         }
 
-        /// After a fill of `kind`: none left, the retries stop; else one is due
-        /// after the wait, unless one is due already.
+        /// After a fill of `kind`: none left (or it failed), the retries stop; else
+        /// one is due after the wait, unless one is due already.
         fn after(self: &Arc<Self>, kind: MuxKind, fill: Fill) {
+            let at = panes::kind_index(kind);
             let wait = {
                 let mut st = lock(&self.fill);
-                let at = st.backoff.iter().position(|(k, _)| *k == kind);
-                if fill == Fill::Done {
-                    if let Some(i) = at {
-                        st.backoff.swap_remove(i);
-                    }
+                let retry = &mut st.retries[at];
+                if fill != Fill::Left {
+                    retry.next = None;
                     return;
                 }
-                if st.waiting.contains(&kind) {
+                if retry.pending {
                     return;
                 }
-                let wait = at.map_or(self.retry, |i| st.backoff[i].1);
-                let next = (wait * 2).min(FILL_RETRY_MAX.max(self.retry));
-                match at {
-                    Some(i) => st.backoff[i].1 = next,
-                    None => st.backoff.push((kind, next)),
-                }
-                st.waiting.push(kind);
+                let wait = retry.next.unwrap_or(self.retry);
+                retry.next = Some((wait * 2).min(FILL_RETRY_MAX.max(self.retry)));
+                retry.pending = true;
                 wait
             };
             let me = Arc::clone(self);
@@ -721,11 +732,11 @@ mod unix {
                 .name("nav-fill-retry".to_owned())
                 .spawn(move || {
                     std::thread::sleep(wait);
-                    lock(&me.fill).waiting.retain(|k| *k != kind);
+                    lock(&me.fill).retries[at].pending = false;
                     me.kick(kind);
                 });
             if let Err(e) = spawned {
-                lock(&self.fill).waiting.retain(|k| *k != kind);
+                lock(&self.fill).retries[at].pending = false;
                 eprintln!("tde daemon: nav --fill: {e}");
             }
         }
@@ -733,8 +744,8 @@ mod unix {
 
     /// Run `tde nav --fill` on `kind` with this daemon's state directory and
     /// socket, given to each fill and by it to the navs it opens: they talk to this
-    /// daemon, never start another. Each line it prints to stderr is given to
-    /// `say`.
+    /// daemon, never start another. Each line it prints to stderr, and each of its
+    /// own failures, is given to `say`.
     fn run_fill(
         config_path: &Path,
         state: &Path,
@@ -750,8 +761,8 @@ mod unix {
         let argv = match crate::split::tde_argv(config_path, &["nav", "--fill", mux]) {
             Ok(a) => a,
             Err(e) => {
-                eprintln!("tde daemon: nav --fill: {e:#}");
-                return Fill::Done;
+                say(&format!("tde daemon: nav --fill: {e:#}"));
+                return Fill::Failed;
             }
         };
         let child = Command::new(&argv[0])
@@ -765,8 +776,8 @@ mod unix {
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("tde daemon: nav --fill: {e}");
-                return Fill::Done;
+                say(&format!("tde daemon: nav --fill: {e}"));
+                return Fill::Failed;
             }
         };
         // Read as it comes, so a fill that says much never blocks on a full pipe.
@@ -804,8 +815,10 @@ mod unix {
                     let _ = child.kill();
                     let _ = child.wait();
                     said(say);
-                    eprintln!("tde daemon: nav --fill {mux}: killed after {FILL_LIMIT:?}");
-                    return Fill::Left;
+                    say(&format!(
+                        "tde daemon: nav --fill {mux}: killed after {FILL_LIMIT:?}"
+                    ));
+                    return Fill::Failed;
                 }
             }
         }
@@ -2436,6 +2449,22 @@ mod unix {
             );
         }
 
+        /// Whether `done` holds within a few seconds, asked every few ms.
+        fn soon(done: impl Fn() -> bool) -> bool {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(5) {
+                if done() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            done()
+        }
+
+        /// How long a test waits for something that must not happen: a run that
+        /// would come several retries later.
+        const QUIET: Duration = Duration::from_millis(300);
+
         /// A window that stays too small fails every retry: what the fill says
         /// about it is logged once, and again only after a fill that left none.
         #[test]
@@ -2460,19 +2489,15 @@ mod unix {
                 )
             };
             filler.kick(MuxKind::Tmux);
-            let start = Instant::now();
-            while *lock(&runs) < 4 && start.elapsed() < Duration::from_secs(5) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            std::thread::sleep(Duration::from_millis(100));
+            assert!(soon(|| *lock(&runs) >= 4), "runs: {}", *lock(&runs));
+            // Run 4 left none: no retry follows it.
+            std::thread::sleep(QUIET);
             assert_eq!(*lock(&runs), 4);
             let once = lock(&logged).clone();
             assert_eq!(once.len(), 1, "{once:?}");
             filler.kick(MuxKind::Tmux);
-            while *lock(&runs) < 5 && start.elapsed() < Duration::from_secs(5) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            std::thread::sleep(Duration::from_millis(100));
+            assert!(soon(|| lock(&logged).len() >= 2), "{:?}", lock(&logged));
+            assert_eq!(*lock(&runs), 5);
             let twice = lock(&logged).clone();
             assert_eq!(twice.len(), 2, "{twice:?}");
         }
@@ -2499,11 +2524,9 @@ mod unix {
                 )
             };
             filler.kick(MuxKind::Rex);
-            let start = Instant::now();
-            while lock(&runs).len() < 3 && start.elapsed() < Duration::from_secs(5) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            std::thread::sleep(Duration::from_millis(300));
+            assert!(soon(|| lock(&runs).len() >= 3), "{:?}", lock(&runs));
+            // The third left none: no fourth.
+            std::thread::sleep(QUIET);
             let runs = lock(&runs).clone();
             assert_eq!(runs.len(), 3, "{runs:?}");
             assert!(runs.iter().all(|(k, _)| *k == MuxKind::Rex));
@@ -2512,6 +2535,39 @@ mod unix {
             let second = runs[2].1 - runs[1].1;
             assert!(first >= Duration::from_millis(40), "{first:?}");
             assert!(second >= Duration::from_millis(80), "{second:?}");
+        }
+
+        /// A fill killed at its time limit (one that always hangs) is not run
+        /// again on the timer, and what it says is logged once however many new
+        /// windows kick it again.
+        #[test]
+        fn a_killed_fill_is_not_tried_again() {
+            let runs = Arc::new(Mutex::new(0_usize));
+            let logged = Arc::new(Mutex::new(Vec::<String>::new()));
+            let filler = {
+                let (runs, logged) = (Arc::clone(&runs), Arc::clone(&logged));
+                Filler::with(
+                    Box::new(move |_, say| {
+                        *lock(&runs) += 1;
+                        say("tde daemon: nav --fill rex: killed after 60s");
+                        Fill::Failed
+                    }),
+                    Duration::from_millis(10),
+                    Box::new(move |line| lock(&logged).push(line.to_owned())),
+                )
+            };
+            filler.kick(MuxKind::Rex);
+            assert!(soon(|| *lock(&runs) >= 1));
+            // A retry would come after 10 ms, and more after it.
+            std::thread::sleep(QUIET);
+            assert_eq!(*lock(&runs), 1);
+            // A new window runs it again; the same failure is not logged again.
+            filler.kick(MuxKind::Rex);
+            assert!(soon(|| *lock(&runs) >= 2));
+            std::thread::sleep(QUIET);
+            assert_eq!(*lock(&runs), 2);
+            let logged = lock(&logged).clone();
+            assert_eq!(logged.len(), 1, "{logged:?}");
         }
 
         /// Spawn lineage infers a parent once per session: on the first read it is
