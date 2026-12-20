@@ -18,8 +18,13 @@ use crate::AdapterError;
 /// How many leading bytes identify a file.
 const HEAD: usize = 64;
 
-/// The rows of files read while the cache could not be written, for this process.
+/// The rows of files read while the cache could not be written, for this process:
+/// at most [`KEPT_MAX`] of them.
 static KEPT: Mutex<BTreeMap<String, FileRow>> = Mutex::new(BTreeMap::new());
+
+/// The most rows [`KEPT`] holds: with no cache at all, every file History lists
+/// passes through it, and a long-lived process must not keep them all.
+const KEPT_MAX: usize = 256;
 
 /// Folds one parsed line into a conversation.
 pub(crate) type Fold = fn(&mut Conversation, &Value);
@@ -85,7 +90,11 @@ pub(crate) fn read(
     if cache.put_file(&key, &row) {
         lock(&KEPT).remove(&key);
     } else {
-        lock(&KEPT).insert(key, row);
+        let mut kept = lock(&KEPT);
+        if kept.len() >= KEPT_MAX && !kept.contains_key(&key) {
+            kept.pop_first();
+        }
+        kept.insert(key, row);
     }
     Ok(conv)
 }

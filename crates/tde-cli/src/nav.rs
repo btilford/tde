@@ -389,7 +389,7 @@ impl NavSource for LiveSource {
                 }
             }
         }
-        let names = crate::conversation::SessionNames::open();
+        let names = crate::conversation::SessionNames::shared();
         let name_of = |p: &str, id: &str| names.get(p, id);
         let mut data = live_data(
             &self.config,

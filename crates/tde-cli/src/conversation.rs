@@ -139,14 +139,17 @@ pub(crate) struct SessionNames {
 }
 
 impl SessionNames {
-    /// This user's stores and the cache. With no cache, each read is whole.
-    pub(crate) fn open() -> Self {
-        Self {
+    /// This user's stores and the cache, opened once for the process: a nav asks on
+    /// every snapshot, and the cache's connection need not be opened again each
+    /// time. With no cache, each read is whole.
+    pub(crate) fn shared() -> &'static Self {
+        static NAMES: std::sync::OnceLock<SessionNames> = std::sync::OnceLock::new();
+        NAMES.get_or_init(|| Self {
             stores: stores(),
             cache: cache_path()
                 .and_then(|p| Cache::open(&p).ok())
                 .unwrap_or_else(Cache::none),
-        }
+        })
     }
 
     /// The name of `program`'s session `session` ([`conversations::session_name`]).
