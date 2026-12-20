@@ -45,6 +45,12 @@ pub const PARALLEL: usize = 2;
 /// comma-separated list of `<session> <block>` pairs. It prints an object keyed by
 /// block id, each with `process` and `title` (Rex's answers) or `error`. A script
 /// talks to a session only once attached to it.
+///
+/// With `starts` (another server's blocks, whose processes tde cannot read) it also
+/// runs one `ps -o pid=,etime=` on the server's host, for every foreground pid it
+/// read, through `rex.exec.session` (run in the session `-s` names), and returns
+/// what `ps` printed as `etime`. That call is bounded by a timeout; any failure
+/// leaves `etime` out, and the blocks have no start, as before.
 pub const BATCH: &str = r#"local t = "com.superlogical.terminal"
 local out, attached = {}, {}
 for pair in string.gmatch(rex.args.blocks or "", "[^,]+") do
@@ -65,6 +71,26 @@ for pair in string.gmatch(rex.args.blocks or "", "[^,]+") do
     out[b] = r
   end
 end
+if rex.args.starts then
+  local pids = {}
+  for _, r in pairs(out) do
+    local v = r.process
+    local p = type(v) == "table" and v.foreground
+    if type(p) ~= "table" then p = type(v) == "table" and v.child end
+    local pid = type(p) == "table" and tonumber(p.pid)
+    if pid and pid > 0 and pid == math.floor(pid) then
+      pids[#pids + 1] = string.format("%d", pid)
+    end
+  end
+  if #pids > 0 then
+    local ok, r = pcall(rex.exec.session,
+      { "ps", "-o", "pid=,etime=", "-p", table.concat(pids, ",") },
+      { timeout = 3, max_bytes = 65536 })
+    if ok and type(r) == "table" and type(r.output) == "string" then
+      out.etime = r.output
+    end
+  end
+end
 return out"#;
 
 /// Runs `rex` with these arguments and returns what it printed.
@@ -78,6 +104,11 @@ pub struct BlockInfo {
     pub process: Option<Value>,
     /// `title`'s answer.
     pub title: Option<Value>,
+    /// When the foreground process started, seconds since the Unix epoch on this
+    /// machine's clock: read on another server's host by [`BATCH`]'s `ps` (its
+    /// elapsed time, counted back from when the answer came), never on this
+    /// machine's own server, where tde reads the process itself.
+    pub started: Option<i64>,
 }
 
 /// One terminal block: its session and its id.
@@ -104,19 +135,27 @@ impl BlockRef {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RexPoller {
     cache: Option<RexCache>,
+    /// Whether a block read also asks the server's host when each foreground
+    /// process started: another server's, whose processes are not on this machine.
+    starts: bool,
 }
 
 impl RexPoller {
     /// A poller sharing its reads through `cache`.
     pub const fn new(cache: Option<RexCache>) -> Self {
-        Self { cache }
+        Self {
+            cache,
+            starts: false,
+        }
     }
 
-    /// The poller of another server, with a cache of its own.
+    /// The poller of another server, with a cache of its own. Its block reads also
+    /// read when each foreground process started, on that server's host.
     #[must_use]
     pub fn for_server(&self, server: &str) -> Self {
         Self {
             cache: self.cache.as_ref().map(|c| c.for_server(server)),
+            starts: true,
         }
     }
 
@@ -204,7 +243,7 @@ impl RexPoller {
         focused: &[String],
     ) -> HashMap<String, BlockInfo> {
         let Some(c) = &self.cache else {
-            return read_blocks(rex, &blocks.iter().collect::<Vec<_>>()).0;
+            return read_blocks(rex, &blocks.iter().collect::<Vec<_>>(), self.starts).0;
         };
         let ids: Vec<String> = blocks.iter().map(|b| b.block.clone()).collect();
         let mut plan = c.plan(&ids, focused);
@@ -235,7 +274,7 @@ impl RexPoller {
             return infos;
         }
         let started = Instant::now();
-        let (read, failed) = read_blocks(rex, &wanted);
+        let (read, failed) = read_blocks(rex, &wanted, self.starts);
         if failed {
             c.record(
                 Reads::Blocks,
@@ -262,14 +301,19 @@ fn backed_off(error: String) -> AdapterError {
     }
 }
 
-/// Read `blocks`: one [`BATCH`] for them all, else one call per block. Also whether
-/// Rex answered for none of them.
-fn read_blocks(rex: Call<'_>, blocks: &[&BlockRef]) -> (HashMap<String, BlockInfo>, bool) {
+/// Read `blocks`: one [`BATCH`] for them all (with `starts`, also when their
+/// programs started), else one call per block. Also whether Rex answered for none
+/// of them.
+fn read_blocks(
+    rex: Call<'_>,
+    blocks: &[&BlockRef],
+    starts: bool,
+) -> (HashMap<String, BlockInfo>, bool) {
     let (batch, mut rest): (Vec<&BlockRef>, Vec<&BlockRef>) =
         blocks.iter().partition(|b| b.batchable());
     let mut read = HashMap::with_capacity(blocks.len());
     if !batch.is_empty() {
-        match run_batch(rex, &batch) {
+        match run_batch(rex, &batch, starts) {
             Some(got) => read.extend(got),
             None => rest.extend(batch),
         }
@@ -292,29 +336,66 @@ fn read_blocks(rex: Call<'_>, blocks: &[&BlockRef]) -> (HashMap<String, BlockInf
 }
 
 /// [`BATCH`] over `blocks`; `None` when Rex could not run it, or answered for none
-/// of them (a script that cannot reach any session).
-fn run_batch(rex: Call<'_>, blocks: &[&BlockRef]) -> Option<HashMap<String, BlockInfo>> {
+/// of them (a script that cannot reach any session). With `starts`, the script runs
+/// in the first block's session and reads when each block's program started.
+fn run_batch(
+    rex: Call<'_>,
+    blocks: &[&BlockRef],
+    starts: bool,
+) -> Option<HashMap<String, BlockInfo>> {
     let list: Vec<String> = blocks
         .iter()
         .map(|b| format!("{} {}", b.session, b.block))
         .collect();
     let arg = format!("blocks={}", list.join(","));
-    let out = rex(&["do", "-e", BATCH, &arg]).ok()?;
+    let session = blocks
+        .first()
+        .map(|b| b.session.as_str())
+        .filter(|_| starts);
+    let out = match session {
+        Some(s) => rex(&["do", "-s", s, "-e", BATCH, &arg, "starts=1"]),
+        None => rex(&["do", "-e", BATCH, &arg]),
+    }
+    .ok()?;
+    let now = super::started::unix_now();
     let v: Value = serde_json::from_str(&out).ok()?;
     let v = v.as_object()?;
+    let ages = v
+        .get("etime")
+        .and_then(Value::as_str)
+        .map(super::started::parse_etimes)
+        .unwrap_or_default();
     let object = |x: Option<&Value>| x.filter(|x| x.is_object()).cloned();
     let read: HashMap<String, BlockInfo> = blocks
         .iter()
         .map(|b| {
             let entry = v.get(&b.block);
+            let process = object(entry.and_then(|e| e.get("process")));
+            let started = process
+                .as_ref()
+                .and_then(foreground_pid)
+                .and_then(|pid| ages.get(&pid))
+                .map(|age| now - age);
             let info = BlockInfo {
-                process: object(entry.and_then(|e| e.get("process"))),
+                process,
                 title: object(entry.and_then(|e| e.get("title"))),
+                started,
             };
             (b.block.clone(), info)
         })
         .collect();
     read.values().any(|i| i.process.is_some()).then_some(read)
+}
+
+/// The pid of the program a `process` answer names: its foreground process, else
+/// its child, as [`BATCH`] picks them.
+fn foreground_pid(process: &Value) -> Option<u64> {
+    process
+        .get("foreground")
+        .filter(|p| p.is_object())
+        .or_else(|| process.get("child"))
+        .and_then(|p| p.get("pid"))
+        .and_then(Value::as_u64)
 }
 
 /// `rex block call` `process`, then `title`, for one block. A block that cannot say
@@ -331,6 +412,7 @@ fn block_calls(rex: Call<'_>, b: &BlockRef) -> BlockInfo {
     BlockInfo {
         process: Some(process),
         title: json("title"),
+        started: None,
     }
 }
 

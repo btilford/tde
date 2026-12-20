@@ -223,6 +223,56 @@ fn lists_creates_renames_and_kills_sessions_on_a_private_server() {
     assert!(rex.snapshot().expect("snapshot").is_empty());
 }
 
+/// The adapter reaches this server with `-S`, as another server: its processes are
+/// read on the server's host, by one `ps` the block read runs there
+/// (`rex.exec.session`), so the block's program carries when it started.
+#[test]
+fn a_block_on_another_server_carries_its_programs_start() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let rex = server.adapter();
+    let cwd = std::env::temp_dir().canonicalize().expect("temp dir");
+    let since = unix_now();
+    rex.create(&NewSession {
+        name: "started".to_owned(),
+        cwd: cwd.display().to_string(),
+        command: Some(vec!["sleep".to_owned(), "600".to_owned()]),
+    })
+    .expect("create");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let started = loop {
+        let items = rex.snapshot().expect("snapshot");
+        let started = of_kind(&items, EntityKind::Pane)
+            .iter()
+            .find_map(|p| match &p.detail {
+                Detail::Pane {
+                    command: Some(c),
+                    foreground_started: Some(t),
+                    ..
+                } if c == "sleep" => Some(*t),
+                _ => None,
+            });
+        if started.is_some() || Instant::now() > deadline {
+            break started;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let started = started.expect("sleep's start, read on the server's host");
+    // `ps` ages in whole seconds, read a moment before the clock is.
+    assert!(
+        (since - 2..=unix_now() + 1).contains(&started),
+        "{started} is not between {since} and now"
+    );
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or_default())
+        .unwrap_or_default()
+}
+
 impl Server {
     /// What a block shows, screen and scrollback.
     fn capture(&self, block: &str) -> String {

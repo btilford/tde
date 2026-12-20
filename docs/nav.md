@@ -111,9 +111,13 @@ row has the bar (`▌`) in the first column and is drawn bold.
     reported: a TUI (`aerc`), `sudo` at its prompt, `ssh` or a REPL run in the
     pane once the agent was gone. An agent runs before it reports anything, so
     that program is not it, whatever its name (pi and opencode run as `node`).
-    This holds in a Rex block too, on this machine's Rex server. A blocked agent
-    is the exception: one waiting on you may have handed the terminal to a
-    program it started (`$EDITOR`, a shell), so it keeps its row and its question.
+    This holds in a Rex block too. On another Rex server, tde asks that server's
+    host with one `ps` each time it reads the server's blocks (through
+    `rex.exec.session`, 3 seconds at most); if it cannot, that check is skipped.
+    On Linux a clock step never makes a program read as started later: start times count
+    from the earliest boot time tde has read. A blocked agent is the exception: one
+    waiting on you may have handed the terminal to a program it started
+    (`$EDITOR`, a shell), so it keeps its row and its question.
 
   A pane started with a command of its own (`sh -c 'claude; zsh'`) can show its
   shell while the agent runs, and an agent run by a wrapper script is a job of its

@@ -118,6 +118,8 @@ struct Entry {
     process: Option<serde_json::Value>,
     #[serde(default)]
     title: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started: Option<i64>,
 }
 
 impl Entry {
@@ -125,6 +127,7 @@ impl Entry {
         BlockInfo {
             process: self.process.clone(),
             title: self.title.clone(),
+            started: self.started,
         }
     }
 }
@@ -555,6 +558,7 @@ impl RexCache {
                         at: now,
                         process: info.process.clone(),
                         title: info.title.clone(),
+                        started: info.started,
                     },
                 );
             }
@@ -631,6 +635,7 @@ mod tests {
         BlockInfo {
             process: Some(serde_json::json!({"foreground": {"name": "sh"}})),
             title: Some(serde_json::json!({ "title": title })),
+            started: None,
         }
     }
 

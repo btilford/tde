@@ -6,6 +6,8 @@
 //! - Each terminal block's foreground process, cwd and title come from the poller
 //!   ([`super::rex_poll`]): one `rex do -e` script for every block, through a cache
 //!   on disk that every tde process shares, so many navs cost about what one does.
+//!   On another server (`-S`), the same script also reads when each block's
+//!   program started, with one `ps` on that server's host.
 //! - `rex -S <host> do session.select` switches; `rex new`, `rex session rename` and
 //!   `rex kill` create, rename and kill.
 //! - `rex run -s <session> --cwd <dir> --json -- <argv>` opens a block in a new
@@ -47,6 +49,9 @@ struct Found {
     /// The foreground process's pid, on this machine's server only: a remote
     /// server's processes are not ours to read.
     pid: Option<u32>,
+    /// When the foreground process started, as another server's host read it
+    /// ([`BlockInfo::started`]), kept steady across reads by its server and pid.
+    started: Option<i64>,
 }
 
 impl Found {
@@ -54,9 +59,11 @@ impl Found {
     /// answers. A block that cannot say is still listed, without them.
     ///
     /// On macOS Rex names `/usr/bin/login`, root's, with no cwd: then the pid comes
-    /// back too, for [`under_login`] to look below it. Only on this machine's server;
-    /// a remote server's (`local` false) processes are not ours to list.
-    fn from_info(info: &BlockInfo, local: bool) -> Self {
+    /// back too, for [`under_login`] to look below it. Only on this machine's server
+    /// (`server` none); another server's processes are not ours to list, and its
+    /// program's start comes from its own host instead.
+    fn from_info(info: &BlockInfo, server: Option<&str>) -> Self {
+        let local = server.is_none();
         let Some(v) = &info.process else {
             return Self::default();
         };
@@ -79,11 +86,16 @@ impl Found {
             .flatten()
             .and_then(|pid| u32::try_from(pid).ok());
         let login = pid.filter(|_| cwd.is_none() && name.as_deref() == Some("login"));
+        let started = server.zip(info.started).and_then(|(server, at)| {
+            let pid = p.get("pid").and_then(Value::as_u64)?;
+            Some(super::started::steady(&format!("{server} {pid}"), at))
+        });
         Self {
             process: (cwd, name),
             login,
             title,
             pid,
+            started,
         }
     }
 }
@@ -340,11 +352,11 @@ impl<R: Runner> Rex<R> {
         let infos = self
             .poll
             .blocks(&|a: &[&str]| self.rex(a), &blocks, focused);
-        let local = self.server.is_none();
+        let server = self.server.as_deref();
         let found: Vec<(usize, Found)> = terminals
             .iter()
             .map(|(i, _, b)| {
-                let f = infos.get(b).map(|f| Found::from_info(f, local));
+                let f = infos.get(b).map(|f| Found::from_info(f, server));
                 (*i, f.unwrap_or_default())
             })
             .collect();
@@ -374,7 +386,8 @@ impl<R: Runner> Rex<R> {
         for (i, f) in found {
             let foreground_started = f
                 .pid
-                .and_then(|p| starts.get(p.to_string().as_str()).copied());
+                .and_then(|p| starts.get(p.to_string().as_str()).copied())
+                .or(f.started);
             let (cwd, command) = f.process;
             if let Some(item) = items.get_mut(i) {
                 // A label outlives the tde that set it: a block whose program
@@ -1310,7 +1323,8 @@ mod tests {
 
     /// A local block's foreground program carries when it started, which is what
     /// tells it from an agent that reported from that block before. A remote
-    /// server's processes are not ours to read.
+    /// server's processes are not ours to read here: see
+    /// [`a_remote_blocks_start_is_read_on_its_host`].
     #[test]
     fn a_local_blocks_foreground_carries_its_start() {
         let started = |r: FixtureRunner, remote: bool| {
@@ -1339,6 +1353,75 @@ mod tests {
         assert_eq!(started(proc(listing("")), false), Some(1_700_000_009));
         assert_eq!(started(proc(listing("-S host-b ")), true), None);
         assert_eq!(started(listing(""), false), None, "nothing to read: none");
+    }
+
+    /// The batch read of another server's blocks with `starts`: every terminal
+    /// block, run in the first one's session.
+    fn remote_batch() -> String {
+        format!(
+            "rex -S host-b do -s {S1} -e {} blocks={S1} block:01a2-0111,{S1} block:01a2-0121,{S2} block:01a2-0211 starts=1",
+            super::super::rex_poll::BATCH
+        )
+    }
+
+    fn start_of(items: &[Item], block: &str) -> Option<i64> {
+        items
+            .iter()
+            .find(|i| i.id.as_str().ends_with(block))
+            .map(|i| match &i.detail {
+                Detail::Pane {
+                    foreground_started, ..
+                } => *foreground_started,
+                other => panic!("{other:?}"),
+            })
+            .expect("block")
+    }
+
+    /// Another server's block: its program's start is read on that server's host,
+    /// by the one `ps` the batch read runs there for every block, counted back from
+    /// now. A block whose pid `ps` did not list has none.
+    #[test]
+    fn a_remote_blocks_start_is_read_on_its_host() {
+        let batch = format!(
+            r#"{{"block:01a2-0111": {{"process": {NVIM}}},
+                "block:01a2-0121": {{"process": {{"foreground": {{"pid": 12, "name": "sleep"}}}}}},
+                "etime": "   11       01:05\r\n"}}"#
+        );
+        let r = listing("-S host-b ").with(&remote_batch(), CommandOutput::ok(&batch));
+        let before = super::super::started::unix_now();
+        let items = rex(r, Env::default())
+            .on_server("host-b")
+            .snapshot()
+            .expect("snapshot");
+        let after = super::super::started::unix_now();
+        let nvim = start_of(&items, "/block:01a2-0111").expect("nvim's start");
+        assert!(
+            (before - 65 - 2..=after - 65 + 2).contains(&nvim),
+            "{nvim} vs {before}"
+        );
+        assert_eq!(
+            start_of(&items, "/block:01a2-0121"),
+            None,
+            "not listed: none"
+        );
+    }
+
+    /// The host could not be asked (no `etime` in the answer, or the batch failed
+    /// and each block was read alone): no start, as before.
+    #[test]
+    fn a_remote_block_whose_host_cannot_say_has_no_start() {
+        let batch = format!(r#"{{"block:01a2-0111": {{"process": {NVIM}}}}}"#);
+        let r = listing("-S host-b ").with(&remote_batch(), CommandOutput::ok(&batch));
+        let items = rex(r, Env::default())
+            .on_server("host-b")
+            .snapshot()
+            .expect("snapshot");
+        assert_eq!(start_of(&items, "/block:01a2-0111"), None);
+        let items = rex(listing("-S host-b "), Env::default())
+            .on_server("host-b")
+            .snapshot()
+            .expect("snapshot");
+        assert_eq!(start_of(&items, "/block:01a2-0111"), None);
     }
 
     #[test]

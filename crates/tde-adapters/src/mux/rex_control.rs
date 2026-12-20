@@ -16,7 +16,9 @@
 //!
 //! Every `rex` call is a client of its own and produces `client_*` events, tde's
 //! reads included: those never trigger a read ([`classify`]), or tde would feed
-//! itself. A tree change also drops what the shared Rex cache holds of it
+//! itself. So does the hidden terminal `rex.exec.session` runs tde's `ps` on
+//! another server in: every event of a block created with Rex's `exec` label is
+//! ignored until it closes. A tree change also drops what the shared Rex cache holds of it
 //! ([`super::rex_poll`]): the listings, or the block whose process, title or
 //! directory changed, so the read it triggers asks Rex.
 //!
@@ -103,12 +105,65 @@ pub fn classify(event: &Value) -> Kind {
     }
 }
 
+/// The label Rex gives the terminal `rex.exec.session` runs a command in: a block in
+/// no window, which no listing shows. tde's own read of another server's processes
+/// runs one ([`super::rex_poll::BATCH`]).
+const EXEC_LABEL: &str = "exec";
+
+/// The terminal flavor of a `rex.exec.session` block.
+const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
+
+/// The `rex.exec.session` blocks open now: created with [`EXEC_LABEL`], in no
+/// window, so nothing they do changes what tde shows. Without this, tde's own read
+/// of another server would announce itself as a change, and every read would set
+/// off another.
+#[derive(Debug, Default)]
+struct ExecBlocks(std::sync::Mutex<std::collections::HashSet<String>>);
+
+impl ExecBlocks {
+    /// Whether `event` is of an exec block: its creation, anything it does, or its
+    /// close (which forgets it).
+    fn ignores(&self, event: &Value) -> bool {
+        let Some(inner) = event
+            .pointer("/payload/event")
+            .filter(|_| event.get("type").and_then(Value::as_str) == Some("session_event"))
+        else {
+            return false;
+        };
+        let name = inner
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let payload = inner.get("payload").unwrap_or(&Value::Null);
+        let Some(id) = payload.get("block_id").and_then(Value::as_str) else {
+            return false;
+        };
+        let field = |k: &str| payload.get(k).and_then(Value::as_str);
+        let mut open = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if name == "block_created"
+            && field("label") == Some(EXEC_LABEL)
+            && field("flavor") == Some(SHELL_FLAVOR)
+        {
+            open.insert(id.to_owned());
+            return true;
+        }
+        if name == "block_closed" {
+            return open.remove(id);
+        }
+        open.contains(id)
+    }
+}
+
 /// What a running source tells: [`Note`]s to the daemon, every line to the tap, and
 /// tree changes to the shared Rex cache.
 struct Handler {
     sink: Sink,
     tap: Option<Tap>,
     poll: RexPoller,
+    exec: ExecBlocks,
 }
 
 impl Handler {
@@ -125,13 +180,21 @@ impl Handler {
             Some(s) => poll.for_server(s),
             None => poll,
         };
-        Self { sink, tap, poll }
+        Self {
+            sink,
+            tap,
+            poll,
+            exec: ExecBlocks::default(),
+        }
     }
 
     /// Pass on one event: to the tap, and as a change when it is one.
     fn handle(&self, event: &Value, line: &str) {
         if let Some(tap) = &self.tap {
             tap(line);
+        }
+        if self.exec.ignores(event) {
+            return;
         }
         match classify(event) {
             Kind::Ignore => {}
@@ -718,6 +781,33 @@ mod tests {
 
     fn session_event(inner: Value) -> Value {
         json!({"type": "session_event", "payload": {"session_id": "session:s", "event": inner}})
+    }
+
+    /// The events of a `rex.exec.session` command (tde reading another server's
+    /// processes) are ignored, from its block's creation to its close; a block
+    /// made for a window is not.
+    #[test]
+    fn an_exec_blocks_events_are_ignored_until_it_closes() {
+        let exec = ExecBlocks::default();
+        let created = |id: &str, label: &str| {
+            session_event(json!({"type": "block_created", "payload": {
+                "block_id": id, "creator_name": "com.superlogical.terminal",
+                "flavor": SHELL_FLAVOR, "label": label}}))
+        };
+        let changed = |id: &str| {
+            session_event(json!({"type": "block_event", "payload": {
+                "block_id": id, "name": "process_changed"}}))
+        };
+        let closed =
+            |id: &str| session_event(json!({"type": "block_closed", "payload": {"block_id": id}}));
+        assert!(exec.ignores(&created("block:x", EXEC_LABEL)));
+        assert!(exec.ignores(&changed("block:x")));
+        assert!(!exec.ignores(&changed("block:y")), "another block");
+        assert!(exec.ignores(&closed("block:x")));
+        assert!(!exec.ignores(&changed("block:x")), "forgotten once closed");
+        assert!(!exec.ignores(&created("block:z", "shell")));
+        assert!(!exec.ignores(&closed("block:z")));
+        assert!(!exec.ignores(&json!({"type": "session_created"})));
     }
 
     #[test]
