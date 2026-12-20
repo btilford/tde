@@ -384,17 +384,20 @@ fn spice_from(
     runner: &dyn tde_adapters::Runner,
     dir: &Path,
 ) -> Option<git::Spice> {
+    let lock = || {
+        cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
     let state = git::spice_state(runner, dir)?;
-    let mut map = cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((was, answer)) = map.get(dir)
+    if let Some((was, answer)) = lock().get(dir)
         && *was == state
     {
         return answer.clone();
     }
+    // Not held while git-spice runs: another checkout's answer need not wait on it.
     let answer = git::spice_log(runner, dir).ok()?;
-    map.insert(dir.to_owned(), (state, answer.clone()));
+    lock().insert(dir.to_owned(), (state, answer.clone()));
     answer
 }
 

@@ -214,21 +214,7 @@ pub struct Spice {
 /// [`crate::BoundedRunner::within`] one budget, so a slow git or git-spice cannot
 /// hold up the bar.
 pub fn spice(runner: &dyn Runner, path: &Path) -> Option<Spice> {
-    let dir = utf8(path).ok()?;
-    runner
-        .stdout(
-            "git",
-            &[
-                "-C",
-                dir,
-                "--no-optional-locks",
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                "refs/spice/data",
-            ],
-        )
-        .ok()?;
+    spice_state(runner, path)?;
     spice_log(runner, path).ok()?
 }
 
@@ -505,14 +491,14 @@ prunable gitdir file points to non-existent location
         // Only the rev-parse is answered: running git-spice would fail to start, and
         // with no state it must not even be tried (it would initialize the repo).
         let runner = FixtureRunner::new().with(
-            "git -C /path/to/api --no-optional-locks rev-parse --verify --quiet refs/spice/data",
-            CommandOutput::failed(1, ""),
+            "git -C /path/to/api --no-optional-locks rev-parse refs/spice/data --symbolic-full-name HEAD --",
+            CommandOutput::failed(128, ""),
         );
         assert_eq!(spice(&runner, Path::new("/path/to/api")), None);
         let runner = FixtureRunner::new()
             .with(
-                "git -C /path/to/api --no-optional-locks rev-parse --verify --quiet refs/spice/data",
-                CommandOutput::ok("0123abcd\n"),
+                "git -C /path/to/api --no-optional-locks rev-parse refs/spice/data --symbolic-full-name HEAD --",
+                CommandOutput::ok("0123abcd\nrefs/heads/x\n--\n"),
             )
             .with(
                 "git-spice -C /path/to/api --no-prompt log short --json --no-cr-status --no-cr-comments",
