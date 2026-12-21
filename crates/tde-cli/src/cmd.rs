@@ -227,7 +227,10 @@ fn read_world(config: &Config) -> Result<WorldRead> {
         host,
     } = crate::read_local(config, Env::from_process(), true, &mut |w| warnings.push(w))?;
     match nav::statuses() {
-        Ok(s) => nav::add_agents(&mut items, &host, &s, unix_now(), nav::timeouts(config)),
+        Ok(s) => {
+            let s = nav::resumed(&items, &host, &s);
+            nav::add_agents(&mut items, &host, &s, unix_now(), nav::timeouts(config));
+        }
         Err(e) => warnings.push(format!("{e:#}")),
     }
     Ok(WorldRead {

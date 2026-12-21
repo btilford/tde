@@ -128,13 +128,26 @@ row has the bar (`▌`) in the first column and is drawn bold.
   A pane started with a command of its own (`sh -c 'claude; zsh'`) can show its
   shell while the agent runs, and an agent run by a wrapper script is a job of its
   own, so neither is judged idle, and both started before the agent did. An agent
-  suspended with Ctrl-Z leaves its pane idle, so it has no row until `fg`. An agent
-  resumed in a pane whose old agent was killed has no row until it first reports.
+  suspended with Ctrl-Z leaves its pane idle, so it has no row until `fg`.
   Under a terminal wrapper that shows its child's name to tmux, the wrapper always
   holds the terminal, so only the command decides, and an agent run by a wrapper
   script there reads as a shell.
   A pane made before `default-command` changed counts as started with a command
   of its own.
+
+  An agent resumed in a pane whose old agent was killed (`claude --resume`) gets a
+  row at once: the pane's command is the agent's own program (`claude`; `pi`,
+  `opencode` and `hermes` where they show their own name) and it started after the old status last spoke, so the old
+  status is replaced by a new one. It claims only what tde knows: idle since the
+  program started, quiet after 15 minutes, never stalled on elapsed time alone,
+  with none of the old run's question or session. Its first event takes over. One
+  that carries the old session id (Claude sends `SessionStart` with source
+  `resume` on `--resume`) goes on with that session's name and history, and a
+  session start clears what the old process left (a block, a turn, an unseen
+  result). A new session id is a new session. An agent that runs as `node` (pi,
+  opencode) cannot be told from other programs by its name, and has no row until
+  it reports. A blocked old agent keeps its row and question as before, unless its status is
+  of an earlier pane with the same id (from before the tmux server started).
 
   The nav reads tmux and git again every 5 seconds, all within 4 seconds. A tmux
   read that takes longer keeps the last rows on screen and says why, and the next

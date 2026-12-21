@@ -236,6 +236,7 @@ impl ContextSource for LiveContext {
         if let Some(host) = self.host() {
             match crate::nav::statuses() {
                 Ok(s) => {
+                    let s = crate::nav::resumed(&found.items, host, &s);
                     crate::nav::add_agents(
                         &mut found.items,
                         host,
