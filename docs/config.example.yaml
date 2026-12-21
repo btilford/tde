@@ -423,12 +423,14 @@ projects:
   # way. Skipped when zoxide is not installed.
   zoxide: "repos"
 
-# What the status machine decides from the event log: `status.stalled_after`.
+# What the status machine decides from the event log: `status.silent_after`.
 status:
   # How long an agent that is working may say nothing (no output, no tool event)
-  # before it shows as stalled, in orange, and counts as needing you (decision
-  # 50). A number and a unit: `90s`, `20m` (the default), `1h`, `1h30m`.
-  stalled_after: "20m"
+  # before it shows as silent, in a dimmed yellow (an unknown, not a warning: it
+  # counts as neither needing you nor wanting a look). A number and a unit: `90s`,
+  # `20m` (the default), `1h`, `1h30m`. Also accepted as `stalled_after`, its old
+  # name.
+  silent_after: "20m"
 
 # Semantic color tokens. Unset tokens keep the 16-ANSI-color default.
 # theme:
@@ -471,9 +473,13 @@ status:
 #     idle:
 #     # Quiet or cached. Default `dim`.
 #     quiet:
-#     # Working, but silent for too long. Default `color208` (orange), yellow on a
-#     # 16-color terminal.
-#     stalled:
+#     # Working, but silent for `status.silent_after`. Default `color136` (dim
+#     # yellow), yellow on a 16-color terminal. Also accepted as `stalled`, its old
+#     # name.
+#     silent:
+#     # A warning tone, not a state: a quota getting close, a refused key. Default
+#     # `color208` (orange), yellow on a 16-color terminal.
+#     warn:
 #     # Running.
 #     working:
 #   # `syntax.*` tokens: code in previews (a README, its code blocks). `default`

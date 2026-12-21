@@ -20,7 +20,7 @@ sets the tmux or Rex status line (decision 45): place it with a
 blocks are too tall for a 1-row pane, the nav shows the line above its footer
 instead ([nav.md](nav.md#the-status-line)). This is the
 `status` command, not the `status:` section of the config, which sets how long a
-silent agent may go before it counts as stalled.
+silent agent may go before it shows as silent (a dim yellow, not attention).
 
 ## Follow mode
 
@@ -117,7 +117,7 @@ ends at column 24.
 
 Colors are theme tokens: the work item glyph is `accent`, separators and labels
 `text.muted`, checks `status.done` and `status.error`. The quota bar is `text.muted`
-below 75%, `status.stalled` from 75% and `status.error` from 90%. While something
+below 75%, `status.warn` from 75% and `status.error` from 90%. While something
 needs you the count is a chip, reversed on `status.blocked`; at zero it is muted. From
 75% the quota percent takes the bar's warning color too, so the warning stays once the
 bar has dropped. Glyphs come from the icon set (`icons:`): the work item's glyph is

@@ -1,14 +1,14 @@
-# The attention cycle and the stalled signal (story tde-attention-cycle). `]a` and
+# The attention cycle and the silent signal (story tde-attention-cycle). `]a` and
 # `[a` step through what needs you (blocked first, then error), then what wants a
-# look (stalled, done-unseen), across every host. The `--fake` sample has three agents asking a
-# question or a permission on two hosts, one stalled agent
-# (`pi`, working but silent for 25 minutes) and one finished agent not looked at.
+# look (done-unseen), across every host. The `--fake` sample has three agents asking a
+# question or a permission on two hosts, one silent agent (`pi`, working but silent
+# for 25 minutes, which no walk stops on) and one finished agent not looked at.
 # Every Escape is followed by a Sleep, so it never reads as Alt with the next key.
 
 # `tde portal --attention` (what `prefix a a` runs) opens on the first item, in
 # normal mode: the most urgent, with its inline answer. The header counts what
 # needs you, `3 need you`, the same count the nav and the status bar show for the
-# sample; the walk goes on to the two that want a look.
+# sample; the walk goes on to the one that wants a look.
 @scene attention-start sizes=180,120,80,50 args=--attention
 Sleep 600ms
 Shot portal-attention-start
@@ -27,20 +27,25 @@ Type "]a"
 Sleep 600ms
 Shot portal-cycle-3
 
-# After the blocked ones comes the stalled agent, in orange: `◑ stalled` says it in
-# a glyph and a word as well as the color. It needs a look, not an answer.
-@scene attention-stalled sizes=180,120,80,50
+# The silent agent is on no walk: `]a` never stops on it. A search takes the cursor
+# there, and `◌ silent` says it in a glyph and a word as well as a dim yellow. It has
+# nothing to answer, so its card is one line of what to act on.
+@scene attention-silent sizes=180,120,80,50
 Escape
 Sleep 300ms
-Type "]a]a]a]a"
+Type "/cli"
+Sleep 300ms
+Escape
+Sleep 300ms
+Type "j"
 Sleep 600ms
-Shot portal-cycle-stalled
+Shot portal-silent-card
 
 # Then done and not seen, and `[a` goes back the other way.
 @scene attention-done sizes=120
 Escape
 Sleep 300ms
-Type "]a]a]a]a]a"
+Type "]a]a]a]a"
 Sleep 600ms
 Shot portal-cycle-done
 Type "[a"
@@ -51,7 +56,7 @@ Shot portal-cycle-back
 @scene attention-wrap sizes=120
 Escape
 Sleep 300ms
-Type "]a]a]a]a]a]a"
+Type "]a]a]a]a]a"
 Sleep 600ms
 Shot portal-cycle-wrapped
 
@@ -68,11 +73,15 @@ Shot portal-cycle-checking
 Sleep 2500ms
 Shot portal-cycle-answered
 
-# A 16-color terminal has no orange: the stalled color falls back to yellow, and the
+# A 16-color terminal has no dim yellow: the silent color falls back to yellow, and the
 # glyph and the word still tell it from working (also yellow).
 @scene attention-16-colors sizes=120 args=--colors 16
 Escape
 Sleep 300ms
-Type "]a]a]a]a"
+Type "/cli"
+Sleep 300ms
+Escape
+Sleep 300ms
+Type "j"
 Sleep 600ms
-Shot portal-stalled-16-colors
+Shot portal-silent-16-colors

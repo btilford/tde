@@ -270,16 +270,23 @@ of the 16 ANSI names, `color0` to `color255` (a slot of the 256-color palette; `
 to `color15` are the ANSI colors), or a quoted `"#rrggbb"`. An ANSI color above 15 is a
 config error naming the key, never masked into one of the 16.
 
-- `status.stalled` (default: `color208`, orange) is a working agent that went silent
-  (see Stalled agents below). Orange is outside the 16 ANSI colors, so it is a 256-color
-  slot. tde guesses whether the terminal has them from `COLORTERM` (`truecolor`) and
+- `status.silent` (default: `color136`, a dim yellow) is a working agent tde has
+  heard nothing from (see Silent agents below). Working is yellow; silent is the same
+  hue, dimmer. It was `status.stalled` before, which still loads. A dim yellow is
+  outside the 16 ANSI colors, so it is a 256-color slot. tde guesses whether the terminal has them from `COLORTERM` (`truecolor`) and
   `TERM` (`256color`, kitty, ghostty, alacritty, foot, wezterm have them; `linux`,
   `dumb`, `vt*` and a bare `xterm`, `screen` or `tmux` do not), and on a 16-color
-  terminal a 256-color slot becomes the nearest ANSI color: yellow for orange. There is
+  terminal a 256-color slot becomes the nearest ANSI color: yellow for the dim yellow. There is
   no terminal query, so a wrong guess has a flag: `tde portal --colors 16|256|truecolor`
-  (also on `tde nav` and `tde context`). Stalled also has its own glyph and the word
-  `stalled`, so color is never the only cue; the palette's ANSI 7 and 8 are never
+  (also on `tde nav` and `tde context`). Silent also has its own glyph and the word
+  `silent`, so color is never the only cue, and on 16 colors it falls to the same yellow
+  as working, which only the glyph and the word tell apart; the palette's ANSI 7 and 8 are never
   assumed to be grey.
+- `status.warn` (default: `color208`, orange) is the tone of a real warning, not of a
+  state: a quota getting close (75 to 89%, on the status line, the dashboard and the
+  nav bar) and a refused key. It stays orange whatever `status.silent` is, and on 16
+  colors it is yellow. Set it apart from `status.silent`, which is only the silent
+  agent state.
 - `text.muted` (default: `color247`, the grey `#9e9e9e`) is secondary text: paths,
   ages, labels such as `follows focus` and `from branch`, key hints. It carries
   information, so it is held to 4.5:1, not the 3:1 for decoration. On the default
@@ -370,12 +377,14 @@ the flat one (`background`, `foreground`, `color0` to `color15`). The output nam
 file. It checks `text.muted` and `status.quiet` on the terminal background: a color
 needs 4.5:1, `dim` 3:1. tde's own `text.muted` grey below 4.5:1 (a light palette) is a
 warning that does not fail the check; a color you set yourself still fails. A
-`status.*` or `syntax.*` token set to a 256-color slot (the default stalled orange,
-the comment grey) needs 3:1 there:
-its RGB is fixed, so it is measured on any palette. Orange is about 2.3:1 on a white
-background, so on a light palette tde's own default `status.stalled` is a **warning**
-that does not fail the check; a color you set yourself still fails. On a light palette
-set `theme.status.stalled` to something darker, for example `color166` or `color130`.
+`status.*` or `syntax.*` token set to a 256-color slot (the default silent dim yellow
+and orange warn, the comment grey) needs 3:1 there:
+its RGB is fixed, so it is measured on any palette. The dim yellow reads on a white
+background, so tde's own default raises no warning. Orange is about 2.3:1 on white,
+so on a light palette tde's own default `status.warn` is a **warning** that does not
+fail the check; a color you set yourself that falls short still fails. On a light
+palette set `theme.status.warn` to something darker, for example `color166` or
+`color130`.
 Dim is modelled as the foreground blended halfway to the background, an estimate
 because terminals render dim differently, and the report says so. It checks the
 selection pair, `text.selected` on `bg.selected`, at 4.5:1: that covers every muted
@@ -504,7 +513,7 @@ reply is not supported yet. The nav (`tde nav`) shares this card and its rules.
 ### The attention cycle
 
 `]a` and `[a` step through everything that needs you, like vim's quickfix list: blocked
-first, then error, stalled, and done-but-not-seen (the one definition of "needs you"), across every host, in the portal and
+first, then error, and done-but-not-seen (the one definition of "needs you"), across every host, in the portal and
 the nav. Inside a list the order is by host and name, never by age, so a row does not
 move because a clock ticked, and the walk keeps the order it started with while you go
 round. Each stop shows the inline answer: a blocked agent's card is the shared one
@@ -678,26 +687,32 @@ sidebar lines. A key another tde bind starts with, the keys of the nav toggle, t
 attention key or the dashboard key, or the nav's `prefix a b` (`tde nav --back`), is
 refused. It opens without moving focus, so the sidebar shows the pane you were in.
 
-### Stalled agents
+### Silent agents
 
-A working agent with no output and no tool event for `status.stalled_after` (default
-`20m`; `1h30m` works too, `1m30s` for ninety seconds; largest unit first) is stalled:
-`◑ stalled` in `status.stalled`, counted beside `? N need you` (never in it), and a
-stop of the attention cycle. Its row shows how long it has been silent, and its card is one line of what to
-act on: `◑ pi · no output 25m · ⏎ jump` in the portal. In the nav the agent's row
-already says the program and the age, so the line under it says only `no output · ⏎
-jump`. A command reported by the shell hooks (`tde shell init`) never stalls: they
-say when it starts and ends and nothing between, so a TUI or an `ssh` left open is
-working for as long as it runs.
+A working agent with no output and no tool event for `status.silent_after` (default
+`20m`; `1h30m` works too, `1m30s` for ninety seconds; largest unit first) is silent:
+`◌ silent` in `status.silent`, a dim yellow. Silent is an unknown, not a warning: tde
+has heard nothing, which is all it knows (a 25 minute build in one tool call looks the
+same), so it is not counted as needing you or wanting a look and is not a stop of the
+attention cycle. Its row shows how long it has been silent, and the row under the cursor
+is one line of what to act on: `◌ pi · no output 25m · ⏎ jump` in the portal. In the nav
+the agent's row already says the program and the age, so the line under it says only `silent ·
+⏎ jump`. A command reported by the shell hooks (`tde shell init`) never goes
+silent: they say when it starts and ends and nothing between, so a TUI or an `ssh` left
+open is working for as long as it runs.
+
+The old names still load: `status.stalled_after` is read as `status.silent_after`, and
+`theme.status.stalled` as `theme.status.silent`. The state is written `silent` in
+snapshots and IPC messages (it was `stalled`; either is read).
 
 "Needs you" has one meaning everywhere: waiting on you (blocked) or in error, what
 only you can move on. `? N need you` in the nav, the portal's header and the status
-line are the same number. A stalled agent and one done and not seen want a look but
-wait on no one: the nav's footer counts them beside it where it has room (`? 2 need
-you · 1 stalled · 3 done`, or `? 2 ◑1 ✓1` when narrow), and the dashboard's summary has
-a column for each. The `]a` cycle walks what needs you first, then what wants a look,
-and says where it is within its group (`2 of 3 need you · web`, `1 of 2 to look at ·
-cli`). An agent you answered stops counting at once and its row says
+line are the same number. An agent done and not seen wants a look but waits on no
+one: the nav's footer counts it beside the number where it has room (`? 2 need you ·
+3 done`, or `? 2 ✓3` when narrow), and the dashboard's summary has a column for it, and
+one for silent agents. The `]a` cycle walks what needs you first, then what wants a
+look, and says where it is within its group (`2 of 3 need you · web`, `1 of 2 to look
+at · cli`). An agent you answered stops counting at once and its row says
 `checking`, then `sent`.
 
 "Done and not seen" ends when you focus the agent's pane, which needs tde's tmux
@@ -705,7 +720,7 @@ focus hook: `tde shell init tmux` prints it, to source from your tmux.conf.
 
 Every tool call is a heartbeat. **Existing installs must run `tde setup claude` again**
 (and `tde setup opencode`, `tde setup pi`, `tde setup hermes` for those agents): without
-the new hook a long turn of tool calls looks silent and shows as stalled after 20
+the new hook a long turn of tool calls looks silent and shows as silent after 20
 minutes. Claude Code gets a `PreToolUse` hook on every tool that tde reads nothing from
 (it records only that a tool ran, never its input or output); opencode forwards a
 throttled, payload-free message-part event, pi its tool calls and Hermes `pre_tool_call`.
@@ -718,8 +733,8 @@ was reinstalled elsewhere): run `tde setup <agent>` again. `--bin <cmd>` writes 
 command, such as plain `tde` to look it up on the agent's PATH. Looking at a result
 (`Viewed`) is not output and does not reset the clock. The status machine decides it from the
 hook event log (one place, with done-unseen), so the nav, the portal and the context
-sidebar agree. A stalled agent that moves again is working again. Idle agents still go
-quiet after 15 minutes; a working one never does, it stalls instead.
+sidebar agree. A silent agent that moves again is working again. Idle agents still go
+quiet after 15 minutes; a working one never does, it goes silent instead.
 
 ### The client a surface follows
 
@@ -1005,7 +1020,7 @@ icons:
   programs:
     claude: { glyph: "󰚩" }
     nvim: { glyph: "", color: green }
-  # By state: blocked, done, working, stalled, idle, error, quiet. Glyph only:
+  # By state: blocked, done, working, silent, idle, error, quiet. Glyph only:
   # states keep their status.* theme colors.
   states:
     blocked: { glyph: "!" }
