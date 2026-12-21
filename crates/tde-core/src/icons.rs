@@ -326,6 +326,7 @@ fn brand(program: &str) -> Option<Color> {
 pub struct Glyphs {
     set: IconSet,
     over: &'static Overrides,
+    depth: ColorDepth,
 }
 
 /// What a set with no overrides points at.
@@ -336,6 +337,7 @@ impl From<IconSet> for Glyphs {
         Self {
             set,
             over: &NO_OVERRIDES,
+            depth: ColorDepth::TrueColor,
         }
     }
 }
@@ -362,35 +364,16 @@ impl Glyphs {
         Self {
             set,
             over: Box::leak(Box::new(over.clone())),
+            depth: ColorDepth::TrueColor,
         }
     }
 
-    /// The glyphs as a terminal of `depth` draws their colors, as
-    /// [`crate::Theme::for_depth`] does the theme's: on a 16-color terminal each
-    /// 256-color slot is the nearest ANSI color.
+    /// The glyphs as a terminal of `depth` draws their colors: an RGB color (the
+    /// config's, or Claude's brand color) is the nearest 256-color slot at
+    /// [`ColorDepth::Indexed256`], as [`crate::Theme::for_depth`] does the theme's.
     #[must_use]
     pub fn for_depth(self, depth: ColorDepth) -> Self {
-        if depth > ColorDepth::Ansi16 || self.over.is_empty() {
-            return self;
-        }
-        let down = |s: &IconStyle| IconStyle {
-            glyph: s.glyph.clone(),
-            color: s.color.map(|c| match c {
-                Color::Indexed(i) => crate::theme::nearest_ansi(i),
-                other => other,
-            }),
-        };
-        let over = Overrides {
-            kinds: self.over.kinds.iter().map(|(k, s)| (*k, down(s))).collect(),
-            programs: self
-                .over
-                .programs
-                .iter()
-                .map(|(k, s)| (k.clone(), down(s)))
-                .collect(),
-            states: self.over.states.clone(),
-        };
-        Self::new(self.set, &over)
+        Self { depth, ..self }
     }
 
     /// The set underneath.
@@ -409,7 +392,11 @@ impl Glyphs {
 
     /// A kind's color, when the config gives one.
     pub fn kind_color(self, kind: EntityKind) -> Option<Color> {
-        self.over.kinds.get(&kind).and_then(|s| s.color)
+        self.over
+            .kinds
+            .get(&kind)
+            .and_then(|s| s.color)
+            .map(|c| c.for_depth(self.depth))
     }
 
     /// The glyph for a state: the config's, else the set's.
@@ -467,6 +454,7 @@ impl Glyphs {
             .get(program)
             .and_then(|s| s.color)
             .or_else(|| brand(program))
+            .map(|c| c.for_depth(self.depth))
     }
 
     /// [`Glyphs::agent_mark`] for a row that may name the agent by its session's
@@ -740,14 +728,26 @@ mod tests {
     }
 
     #[test]
-    fn colors_follow_the_terminals_depth() {
-        let g = parse("kinds:\n  project: {color: color208}\n").glyphs();
-        assert_eq!(g.kind_color(EntityKind::Project), Some(Color::Indexed(208)));
-        let ansi = g.for_depth(ColorDepth::Ansi16);
-        assert!(matches!(
-            ansi.kind_color(EntityKind::Project),
-            Some(Color::Ansi(_))
-        ));
+    fn rgb_glyph_colors_are_slots_at_256_and_kept_at_truecolor() {
+        let g =
+            parse("kinds:\n  project: {color: \"#d97757\"}\n  host: {color: color208}\n").glyphs();
+        let clay = Color::Rgb(Rgb(0xd9, 0x77, 0x57));
+        assert_eq!(g.kind_color(EntityKind::Project), Some(clay));
+        let g256 = g.for_depth(ColorDepth::Indexed256);
+        assert_eq!(
+            g256.kind_color(EntityKind::Project),
+            Some(Color::Indexed(173))
+        );
+        assert_eq!(g256.kind_color(EntityKind::Host), Some(Color::Indexed(208)));
+        // Claude's brand color too.
+        let plain = Glyphs::default();
+        assert_eq!(plain.program_color("claude"), Some(clay));
+        assert_eq!(
+            plain
+                .for_depth(ColorDepth::Indexed256)
+                .program_color("claude"),
+            Some(Color::Indexed(173))
+        );
         assert_eq!(g.for_depth(ColorDepth::TrueColor), g);
     }
 

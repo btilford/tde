@@ -177,7 +177,7 @@
               "type": "null"
             }
           ],
-          "description": "The background of the focused section, inside its frame. Default `default`:\nno fill. A 256-color slot or an RGB color needs a 256-color or truecolor\nterminal (no fill on 16 colors); an ANSI color (0 to 15) is kept. A dark grey\nsuch as `color236` or `\"#1e2030\"` suits a dark palette."
+          "description": "The background of the focused section, inside its frame. Default `default`:\nno fill. A dark grey such as `color236` or `\"#1e2030\"` suits a dark palette."
         },
         "selected": {
           "anyOf": [
@@ -2227,7 +2227,7 @@
               "type": "null"
             }
           ],
-          "description": "Working, but silent for `status.silent_after`. Default `color136` (dim\nyellow), yellow on a 16-color terminal. Also accepted as `stalled`, its old\nname."
+          "description": "Working, but silent for `status.silent_after`. Default `color136` (dim\nyellow). Also accepted as `stalled`, its old\nname."
         },
         "warn": {
           "anyOf": [
@@ -2238,7 +2238,7 @@
               "type": "null"
             }
           ],
-          "description": "A warning tone, not a state: a quota getting close, a refused key. Default\n`color208` (orange), yellow on a 16-color terminal."
+          "description": "A warning tone, not a state: a quota getting close, a refused key. Default\n`color208` (orange)."
         },
         "working": {
           "anyOf": [
@@ -2339,7 +2339,7 @@
               "type": "null"
             }
           ],
-          "description": "Comments. Default `color247`, the muted grey (`dim` on a 16-color terminal)."
+          "description": "Comments. Default `color247`, the muted grey."
         },
         "function": {
           "anyOf": [
@@ -2412,7 +2412,7 @@
               "type": "null"
             }
           ],
-          "description": "Secondary text. Default `color247`, a grey (`dim` on a 16-color terminal;\n`text.selected` on the selected row's fill)."
+          "description": "Secondary text. Default `color247`, a grey (`text.selected` on the\nselected row's fill)."
         },
         "selected": {
           "anyOf": [
@@ -2907,7 +2907,7 @@
         "syntax": {},
         "text": {}
       },
-      "description": "Semantic color tokens. Unset tokens keep the 16-ANSI-color default."
+      "description": "Semantic color tokens. Unset tokens keep the default theme: ANSI colors and a few 256-color slots."
     },
     "tickets": {
       "$ref": "#/$defs/TicketsConfig",

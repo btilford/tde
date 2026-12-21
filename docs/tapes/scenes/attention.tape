@@ -72,16 +72,3 @@ Type "1"
 Shot portal-cycle-checking
 Sleep 2500ms
 Shot portal-cycle-answered
-
-# A 16-color terminal has no dim yellow: the silent color falls back to yellow, and the
-# glyph and the word still tell it from working (also yellow).
-@scene attention-16-colors sizes=120 args=--colors 16
-Escape
-Sleep 300ms
-Type "/cli"
-Sleep 300ms
-Escape
-Sleep 300ms
-Type "j"
-Sleep 600ms
-Shot portal-silent-16-colors

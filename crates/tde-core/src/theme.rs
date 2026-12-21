@@ -2,9 +2,10 @@
 //!
 //! Surfaces never name a color. They ask for a token (`status.blocked`,
 //! `border.focus`, `accent`, `text.muted`, `bg.selected`) and the [`Theme`] answers.
-//! The default theme uses only the terminal's 16 ANSI colors, so it follows whatever
-//! palette Ghostty, Rex or wallust set. A [`Palette`] says what RGB those 16 colors
-//! are, which is what the contrast lint ([`Theme::check`]) needs.
+//! The default theme is the terminal's ANSI colors plus three slots of the 256-color
+//! palette (silent 136, warn 208, muted 247), so it follows whatever palette Ghostty,
+//! Rex or wallust set. A [`Palette`] says what RGB the 16 ANSI colors are, which is
+//! what the contrast lint ([`Theme::check`]) needs.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -23,9 +24,7 @@ pub const MIN_MUTED_CONTRAST: f64 = 4.5;
 /// 6.1:1 on Catppuccin Mocha's background (`#1e1e2e`, the screenshots' theme) and 7.8:1
 /// on xterm's black, so muted text meets [`MIN_MUTED_CONTRAST`] on dark palettes. On a
 /// white background it is 2.7:1: `tde theme --check` warns there, and a light palette
-/// wants `text.muted: color240` (7.1:1 on white). A 16-color terminal draws `dim`,
-/// and so does a `text.muted: color247` set by hand: [`Theme::for_depth`] cannot tell
-/// it from the default.
+/// wants `text.muted: color240` (7.1:1 on white).
 pub const DEFAULT_MUTED: Color = Color::Indexed(247);
 
 /// The default `status.silent`: 256-color slot 136, a dimmed yellow. Working is ANSI
@@ -109,6 +108,31 @@ impl Rgb {
             mid(self.1, other.1),
             mid(self.2, other.2),
         )
+    }
+
+    /// The xterm-256 slot (16 to 255: the 6x6x6 cube and the grey ramp) nearest this
+    /// color in RGB. The 16 ANSI slots are never chosen: the terminal's palette
+    /// decides their RGB, so they are no match for a color given as RGB.
+    pub fn nearest_256(self) -> u8 {
+        const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+        let level = |v: u8| {
+            (0u8..6)
+                .min_by_key(|i| LEVELS[usize::from(*i)].abs_diff(v))
+                .unwrap_or(0)
+        };
+        let cube = 16 + 36 * level(self.0) + 6 * level(self.1) + level(self.2);
+        let avg = u8::try_from((u16::from(self.0) + u16::from(self.1) + u16::from(self.2)) / 3)
+            .unwrap_or(u8::MAX);
+        let step = (0u8..24)
+            .min_by_key(|k| (8 + 10 * u16::from(*k)).abs_diff(u16::from(avg)))
+            .unwrap_or(0);
+        let grey = 232 + step;
+        let want = |i: u8| xterm_256(i, &Palette::XTERM);
+        if want(grey).distance(self) < want(cube).distance(self) {
+            grey
+        } else {
+            cube
+        }
     }
 
     /// Euclidean distance in RGB.
@@ -281,11 +305,10 @@ fn xterm_256(i: u8, palette: &Palette) -> Rgb {
     }
 }
 
-/// How many colors the terminal draws, for [`Theme::for_depth`].
+/// How many colors the terminal draws. 256 is the floor: tde does not draw for fewer.
+/// Truecolor is optional, used when it is detected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ColorDepth {
-    /// The 16 ANSI colors only: the Linux console, a bare `xterm` or `screen`.
-    Ansi16,
     /// The 256-color palette.
     Indexed256,
     /// 24-bit color.
@@ -293,32 +316,16 @@ pub enum ColorDepth {
 }
 
 impl ColorDepth {
-    /// What the terminal draws, from `COLORTERM` and `TERM` read through `var`.
-    /// There is no terminal query: this is a heuristic.
+    /// What the terminal draws, from `COLORTERM` read through `var`. There is no
+    /// terminal query: this is a heuristic.
     ///
     /// - `COLORTERM=truecolor` or `24bit`: [`Self::TrueColor`].
-    /// - `TERM` naming `256color`, or a terminal known to draw 256 (kitty, ghostty,
-    ///   alacritty, foot, wezterm): [`Self::Indexed256`].
-    /// - `TERM` of `linux`, `dumb`, `ansi`, `vt*`, or a bare `xterm`, `screen` or
-    ///   `tmux`: [`Self::Ansi16`].
-    /// - Anything else, and no `TERM` at all: [`Self::Indexed256`], the case for a
-    ///   terminal modern enough to run tde.
+    /// - Anything else, whatever `TERM` says (a bare `xterm`, `screen` or `tmux`, or
+    ///   none): [`Self::Indexed256`], the floor.
     pub fn detect(var: impl Fn(&str) -> Option<String>) -> Self {
         let colorterm = var("COLORTERM").unwrap_or_default().to_ascii_lowercase();
         if colorterm == "truecolor" || colorterm == "24bit" {
-            return Self::TrueColor;
-        }
-        let term = var("TERM").unwrap_or_default().to_ascii_lowercase();
-        let known_256 = ["kitty", "ghostty", "alacritty", "foot", "wezterm"];
-        if term.contains("256color") || known_256.iter().any(|t| term.contains(t)) {
-            return Self::Indexed256;
-        }
-        let basic = matches!(
-            term.as_str(),
-            "linux" | "dumb" | "ansi" | "xterm" | "screen" | "tmux" | "cons25" | "cygwin"
-        ) || term.starts_with("vt");
-        if basic {
-            Self::Ansi16
+            Self::TrueColor
         } else {
             Self::Indexed256
         }
@@ -327,6 +334,37 @@ impl ColorDepth {
     /// [`Self::detect`] on this process's environment.
     pub fn from_env() -> Self {
         Self::detect(|k| std::env::var(k).ok())
+    }
+
+    /// Whether `features` (tmux's `#{client_termfeatures}`, a comma-separated list)
+    /// names `RGB`: the client terminal draws 24-bit color.
+    pub fn from_tmux_features(features: &str) -> Self {
+        if features.split(',').any(|f| f.trim() == "RGB") {
+            Self::TrueColor
+        } else {
+            Self::Indexed256
+        }
+    }
+
+    /// Whether `term` is a bare `screen` or `tmux`: no `-256color`, so a terminal
+    /// that cannot say it draws 256 colors. tde runs at 256 colors anyway; the caller
+    /// warns.
+    pub fn is_bare_multiplexer_term(term: &str) -> bool {
+        matches!(term, "screen" | "tmux")
+    }
+}
+
+impl Color {
+    /// The color as a terminal of `depth` draws it: an RGB color on a 256-color
+    /// terminal is the nearest slot of its palette ([`Rgb::nearest_256`]); at
+    /// truecolor it is sent as it is. Slots (`colorN`) and ANSI colors are the same at
+    /// both depths.
+    #[must_use]
+    pub fn for_depth(self, depth: ColorDepth) -> Self {
+        match (self, depth) {
+            (Self::Rgb(rgb), ColorDepth::Indexed256) => Self::Indexed(rgb.nearest_256()),
+            (c, _) => c,
+        }
     }
 }
 
@@ -552,17 +590,15 @@ pub struct Theme {
     /// `bg.selected`: the selected row.
     pub bg_selected: Color,
     /// `bg.focus`: the background of the focused section, inside its frame. `default`
-    /// (the default) draws no fill, so a light or dark 16-color palette looks right;
-    /// the frame in `border.focus` marks the section either way. A 256-color slot or
-    /// an RGB color needs a 256-color or truecolor terminal: [`Theme::for_depth`]
-    /// drops it on 16 colors, and keeps an ANSI color.
+    /// (the default) draws no fill, so a light or dark palette looks right; the frame
+    /// in `border.focus` marks the section either way.
     pub bg_focus: Color,
     /// `text.selected`: every text on the selected row's fill (and the active mode
     /// tab). Muted and status colors give way to it there, since a palette color on
     /// a palette-colored fill is the worst case for legibility; the state glyph
     /// still tells states apart. The default foreground by default.
     pub text_selected: Color,
-    /// `syntax.comment`: Comments. Default `color247`, the muted grey (`dim` on a 16-color terminal).
+    /// `syntax.comment`: Comments. Default `color247`, the muted grey.
     pub syntax_comment: Color,
     /// `syntax.keyword`: Keywords and storage (`fn`, `let`, `if`). Default blue (ANSI 4).
     pub syntax_keyword: Color,
@@ -577,7 +613,8 @@ pub struct Theme {
 }
 
 impl Default for Theme {
-    /// The 16-ANSI-color default.
+    /// The default theme: ANSI colors, with slots 136 (silent), 208 (warn) and 247
+    /// (muted, comments).
     ///
     /// `bg.selected` is `inverse`, reverse video: the fill is the terminal's
     /// foreground and `text.selected` (`default`) draws on it in the terminal's
@@ -588,8 +625,7 @@ impl Default for Theme {
     /// the default foreground, dim: a palette may set ANSI 7 and 8 anywhere (some
     /// invert them), but the foreground is always readable. `text.muted` is grey
     /// 256-color slot 247 ([`DEFAULT_MUTED`]), not dim: dim measured 3.9:1 on the
-    /// screenshots' background, short of the 4.5:1 that secondary text needs; it is
-    /// dim again on a 16-color terminal ([`Theme::for_depth`]). `selection`
+    /// screenshots' background, short of the 4.5:1 that secondary text needs. `selection`
     /// is the foreground, bold. `status.idle` follows the foreground so its glyph does
     /// not vanish into the fill. Status colors follow decision 50: blocked
     /// and error share red and differ by glyph, working is yellow, done is green.
@@ -598,10 +634,9 @@ impl Default for Theme {
             status_blocked: Color::Ansi(1),
             status_done: Color::Ansi(2),
             status_working: Color::Ansi(3),
-            // A dimmed yellow is outside the 16 ANSI colors: 256-color slot 136,
-            // which `Theme::for_depth` takes to yellow on a 16-color terminal.
+            // A dimmed yellow is outside the 16 ANSI colors: 256-color slot 136.
             status_silent: DEFAULT_SILENT,
-            // Orange, a 256-color slot: yellow on a 16-color terminal.
+            // Orange, a 256-color slot.
             status_warn: DEFAULT_WARN,
             status_idle: Color::Default,
             status_error: Color::Ansi(1),
@@ -740,66 +775,6 @@ impl Theme {
         t
     }
 
-    /// The theme as a terminal of `depth` can draw it. The 256-color slots (`color16`
-    /// to `color255`) need a terminal that has them: on a 16-color one each becomes
-    /// the nearest ANSI color, so the default `status.silent` (`color136`, dim yellow)
-    /// is yellow. Glyph and word still tell silent from working, which is yellow
-    /// too.
-    ///
-    /// `bg.focus` is the exception: a 256-color slot or an RGB color is dropped (no
-    /// fill) on a 16-color terminal rather than taken to the nearest ANSI color. A
-    /// subtle fill has no 16-color equivalent (`color236` is nearest black, `color238`
-    /// and up bright black), and muted text, which is dim there, does not read on
-    /// bright black. An ANSI color (`0` to `15`) is the user's explicit choice of a
-    /// palette color, which a 16-color terminal draws as well as any: it is kept.
-    /// Every other token's RGB color is left as it is at every depth.
-    #[must_use]
-    pub fn for_depth(mut self, depth: ColorDepth) -> Self {
-        if depth > ColorDepth::Ansi16 {
-            return self;
-        }
-        let down = |c: Color| match c {
-            Color::Indexed(i) => nearest_ansi(i),
-            other => other,
-        };
-        self.status_blocked = down(self.status_blocked);
-        self.status_done = down(self.status_done);
-        self.status_working = down(self.status_working);
-        self.status_silent = down(self.status_silent);
-        self.status_warn = down(self.status_warn);
-        self.status_idle = down(self.status_idle);
-        self.status_error = down(self.status_error);
-        self.status_quiet = down(self.status_quiet);
-        self.border_focus = down(self.border_focus);
-        self.accent = down(self.accent);
-        self.selection = down(self.selection);
-        self.mark = down(self.mark);
-        // tde's own grey has no ANSI color that is grey on every palette: dim is.
-        self.text_muted = if self.text_muted == DEFAULT_MUTED {
-            Color::Dim
-        } else {
-            down(self.text_muted)
-        };
-        self.bg_selected = down(self.bg_selected);
-        // No subtle fill on 16 colors (see above): an ANSI color stays, a 256-color
-        // slot or an RGB color is no fill at all.
-        if matches!(self.bg_focus, Color::Indexed(_) | Color::Rgb(_)) {
-            self.bg_focus = Color::Default;
-        }
-        self.text_selected = down(self.text_selected);
-        self.syntax_comment = if self.syntax_comment == DEFAULT_MUTED {
-            Color::Dim
-        } else {
-            down(self.syntax_comment)
-        };
-        self.syntax_keyword = down(self.syntax_keyword);
-        self.syntax_string = down(self.syntax_string);
-        self.syntax_number = down(self.syntax_number);
-        self.syntax_function = down(self.syntax_function);
-        self.syntax_type = down(self.syntax_type);
-        self
-    }
-
     /// Lint the theme under `palette`. Empty means it passes.
     ///
     /// - `text.muted` and `status.quiet` are legible on the terminal background. A
@@ -918,6 +893,40 @@ impl Theme {
         out
     }
 
+    /// The theme as a terminal of `depth` draws it: each `#rrggbb` color becomes the
+    /// nearest 256-color slot at [`ColorDepth::Indexed256`] and is kept at
+    /// [`ColorDepth::TrueColor`]. Every other color is the same at both.
+    #[must_use]
+    pub fn for_depth(mut self, depth: ColorDepth) -> Self {
+        for c in [
+            &mut self.status_blocked,
+            &mut self.status_done,
+            &mut self.status_working,
+            &mut self.status_silent,
+            &mut self.status_warn,
+            &mut self.status_idle,
+            &mut self.status_error,
+            &mut self.status_quiet,
+            &mut self.border_focus,
+            &mut self.accent,
+            &mut self.selection,
+            &mut self.mark,
+            &mut self.text_muted,
+            &mut self.bg_selected,
+            &mut self.bg_focus,
+            &mut self.text_selected,
+            &mut self.syntax_comment,
+            &mut self.syntax_keyword,
+            &mut self.syntax_string,
+            &mut self.syntax_number,
+            &mut self.syntax_function,
+            &mut self.syntax_type,
+        ] {
+            *c = c.for_depth(depth);
+        }
+        self
+    }
+
     /// Whether `bg.focus` draws a fill: any color but `default` (and the attributes
     /// `dim` and `inverse`, which are not a fill color).
     pub const fn has_focus_fill(&self) -> bool {
@@ -975,20 +984,6 @@ fn self_default_is(token: &str, color: Color) -> bool {
         .tokens()
         .iter()
         .any(|(n, c)| *n == token && *c == color)
-}
-
-/// The ANSI color nearest to slot `i` of the 256-color palette, measured against xterm's
-/// stock 16, which is the palette `Theme::check` assumes. Slot 136 (dim yellow) is yellow.
-pub(crate) fn nearest_ansi(i: u8) -> Color {
-    let want = xterm_256(i, &Palette::XTERM);
-    let best = (0u8..16)
-        .min_by(|a, b| {
-            let da = Palette::XTERM.ansi[usize::from(*a)].distance(want);
-            let db = Palette::XTERM.ansi[usize::from(*b)].distance(want);
-            da.total_cmp(&db)
-        })
-        .unwrap_or(0);
-    Color::Ansi(best)
 }
 
 /// Two tokens that resolve to nearly the same color: a warning, not a failure.
@@ -1123,12 +1118,12 @@ pub struct StatusColors {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub working: Option<Color>,
     /// Working, but silent for `status.silent_after`. Default `color136` (dim
-    /// yellow), yellow on a 16-color terminal. Also accepted as `stalled`, its old
+    /// yellow). Also accepted as `stalled`, its old
     /// name.
     #[serde(alias = "stalled", skip_serializing_if = "Option::is_none")]
     pub silent: Option<Color>,
     /// A warning tone, not a state: a quota getting close, a refused key. Default
-    /// `color208` (orange), yellow on a 16-color terminal.
+    /// `color208` (orange).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warn: Option<Color>,
     /// Waiting for input.
@@ -1158,8 +1153,8 @@ pub struct BorderColors {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextColors {
-    /// Secondary text. Default `color247`, a grey (`dim` on a 16-color terminal;
-    /// `text.selected` on the selected row's fill).
+    /// Secondary text. Default `color247`, a grey (`text.selected` on the
+    /// selected row's fill).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted: Option<Color>,
     /// Text on the selected row's fill, muted and status text included (default
@@ -1176,9 +1171,7 @@ pub struct BgColors {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected: Option<Color>,
     /// The background of the focused section, inside its frame. Default `default`:
-    /// no fill. A 256-color slot or an RGB color needs a 256-color or truecolor
-    /// terminal (no fill on 16 colors); an ANSI color (0 to 15) is kept. A dark grey
-    /// such as `color236` or `"#1e2030"` suits a dark palette.
+    /// no fill. A dark grey such as `color236` or `"#1e2030"` suits a dark palette.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus: Option<Color>,
 }
@@ -1187,7 +1180,7 @@ pub struct BgColors {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct SyntaxColors {
-    /// Comments. Default `color247`, the muted grey (`dim` on a 16-color terminal).
+    /// Comments. Default `color247`, the muted grey.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<Color>,
     /// Keywords and storage (`fn`, `let`, `if`). Default blue (ANSI 4).
@@ -1456,15 +1449,6 @@ mod tests {
         // Dim, the old default, fell short there.
         let dim = Rgb(0xcd, 0xd6, 0xf4).blend_half(Rgb(0x1e, 0x1e, 0x2e));
         assert!(dim.contrast(Rgb(0x1e, 0x1e, 0x2e)) < MIN_MUTED_CONTRAST);
-        // A 16-color terminal has no grey that is grey everywhere: dim.
-        assert_eq!(
-            t.clone().for_depth(ColorDepth::Ansi16).text_muted,
-            Color::Dim
-        );
-        assert_eq!(
-            t.for_depth(ColorDepth::Indexed256).text_muted,
-            Color::Indexed(247)
-        );
     }
 
     #[test]
@@ -1718,7 +1702,7 @@ mod tests {
     }
 
     #[test]
-    fn silent_is_a_dim_yellow_with_a_yellow_fallback_on_16_colors() {
+    fn silent_is_a_dim_yellow() {
         let theme = Theme::default();
         assert_eq!(theme.status(State::Silent), Color::Indexed(136));
         assert_ne!(
@@ -1728,22 +1712,9 @@ mod tests {
         );
         assert_eq!(theme.tokens()[3].0, "status.silent");
         assert_eq!(
-            theme
-                .clone()
-                .for_depth(ColorDepth::Indexed256)
-                .status_silent,
-            Color::Indexed(136)
-        );
-        assert_eq!(
-            theme.clone().for_depth(ColorDepth::TrueColor).status_silent,
-            Color::Indexed(136)
-        );
-        let sixteen = theme.for_depth(ColorDepth::Ansi16);
-        assert_eq!(sixteen.status_silent, Color::Ansi(3), "yellow");
-        assert_eq!(
-            sixteen.status_blocked,
+            theme.status_blocked,
             Color::Ansi(1),
-            "ANSI colors are kept"
+            "ANSI colors stay valid"
         );
     }
 
@@ -1782,38 +1753,21 @@ mod tests {
     }
 
     #[test]
-    fn bg_focus_slots_and_rgb_need_256_colors_an_ansi_color_is_kept_on_16() {
+    fn bg_focus_keeps_any_color_it_is_set_to() {
         let rgb = Color::Rgb(Rgb(0x1e, 0x20, 0x30));
-        for (set, at256, at16) in [
-            (Color::Indexed(236), Color::Indexed(236), Color::Default),
-            (Color::Indexed(250), Color::Indexed(250), Color::Default),
-            (rgb, rgb, Color::Default),
-            // A palette color the user chose: 16 colors draw it.
-            (Color::Ansi(4), Color::Ansi(4), Color::Ansi(4)),
-            (Color::Ansi(8), Color::Ansi(8), Color::Ansi(8)),
-            (Color::Default, Color::Default, Color::Default),
+        for set in [
+            Color::Indexed(236),
+            Color::Indexed(250),
+            rgb,
+            Color::Ansi(4),
+            Color::Ansi(8),
+            Color::Default,
         ] {
             let theme = Theme {
                 bg_focus: set,
                 ..Theme::default()
             };
-            assert_eq!(
-                theme.clone().for_depth(ColorDepth::TrueColor).bg_focus,
-                set,
-                "{set}"
-            );
-            assert_eq!(
-                theme.clone().for_depth(ColorDepth::Indexed256).bg_focus,
-                at256,
-                "{set}"
-            );
-            let sixteen = theme.for_depth(ColorDepth::Ansi16);
-            assert_eq!(sixteen.bg_focus, at16, "{set}");
-            assert_eq!(
-                sixteen.has_focus_fill(),
-                matches!(at16, Color::Ansi(_)),
-                "{set}"
-            );
+            assert_eq!(theme.has_focus_fill(), set != Color::Default, "{set}");
         }
     }
 
@@ -1896,15 +1850,86 @@ mod tests {
         assert_eq!(depth("", "xterm-256color"), ColorDepth::Indexed256);
         assert_eq!(depth("", "tmux-256color"), ColorDepth::Indexed256);
         assert_eq!(depth("", "xterm-kitty"), ColorDepth::Indexed256);
-        assert_eq!(depth("", "linux"), ColorDepth::Ansi16);
-        assert_eq!(depth("", "xterm"), ColorDepth::Ansi16);
-        assert_eq!(depth("", "screen"), ColorDepth::Ansi16);
-        assert_eq!(depth("", "vt100"), ColorDepth::Ansi16);
+        // 256 is the floor: a bare or odd TERM is still 256, never fewer.
+        for term in ["linux", "xterm", "screen", "tmux", "vt100", "dumb"] {
+            assert_eq!(depth("", term), ColorDepth::Indexed256, "{term}");
+        }
         assert_eq!(
             depth("", ""),
             ColorDepth::Indexed256,
             "unknown: assume modern"
         );
+    }
+
+    #[test]
+    fn hex_colors_become_the_nearest_slot_at_256_and_stay_at_truecolor() {
+        // Claude's clay: the cube's #d7875f.
+        assert_eq!(Rgb(0xd9, 0x77, 0x57).nearest_256(), 173);
+        assert_eq!(Rgb(0, 0, 0).nearest_256(), 16);
+        assert_eq!(Rgb(255, 255, 255).nearest_256(), 231);
+        // Greys take the grey ramp where it is closer than the cube.
+        assert_eq!(Rgb(0x80, 0x80, 0x80).nearest_256(), 244);
+        assert_eq!(Rgb(0x1e, 0x1e, 0x2e).nearest_256(), 235);
+        // Never one of the 16 ANSI slots, whose RGB the terminal decides.
+        for (r, g, b) in [(1, 2, 3), (250, 10, 10), (10, 250, 10), (128, 0, 0)] {
+            assert!(Rgb(r, g, b).nearest_256() >= 16, "{r} {g} {b}");
+        }
+
+        let hex = Color::Rgb(Rgb(0xd9, 0x77, 0x57));
+        assert_eq!(hex.for_depth(ColorDepth::Indexed256), Color::Indexed(173));
+        assert_eq!(hex.for_depth(ColorDepth::TrueColor), hex);
+        for slot in [
+            Color::Default,
+            Color::Dim,
+            Color::Inverse,
+            Color::Ansi(3),
+            Color::Indexed(136),
+        ] {
+            assert_eq!(slot.for_depth(ColorDepth::Indexed256), slot);
+            assert_eq!(slot.for_depth(ColorDepth::TrueColor), slot);
+        }
+
+        let theme = Theme {
+            accent: hex,
+            bg_focus: Color::Rgb(Rgb(0x1e, 0x20, 0x30)),
+            ..Theme::default()
+        };
+        let at256 = theme.clone().for_depth(ColorDepth::Indexed256);
+        assert_eq!(at256.accent, Color::Indexed(173));
+        assert!(matches!(at256.bg_focus, Color::Indexed(i) if i >= 16));
+        assert!(at256.has_focus_fill());
+        assert_eq!(at256.status_silent, Color::Indexed(136), "slots untouched");
+        assert_eq!(at256.status_blocked, Color::Ansi(1), "ANSI untouched");
+        assert_eq!(theme.clone().for_depth(ColorDepth::TrueColor), theme);
+        assert_eq!(
+            Theme::default().for_depth(ColorDepth::Indexed256),
+            Theme::default()
+        );
+    }
+
+    #[test]
+    fn tmux_features_name_rgb_for_truecolor() {
+        let d = ColorDepth::from_tmux_features;
+        assert_eq!(d("256,RGB,bpaste,clipboard"), ColorDepth::TrueColor);
+        assert_eq!(d("RGB"), ColorDepth::TrueColor);
+        assert_eq!(d("256,bpaste"), ColorDepth::Indexed256);
+        assert_eq!(d(""), ColorDepth::Indexed256);
+        assert_eq!(d("RGBX,xRGB"), ColorDepth::Indexed256, "whole names only");
+    }
+
+    #[test]
+    fn only_a_bare_screen_or_tmux_term_is_flagged() {
+        let bare = ColorDepth::is_bare_multiplexer_term;
+        assert!(bare("screen") && bare("tmux"));
+        for t in [
+            "tmux-256color",
+            "screen-256color",
+            "xterm",
+            "xterm-256color",
+            "",
+        ] {
+            assert!(!bare(t), "{t}");
+        }
     }
 
     #[test]
@@ -1941,7 +1966,7 @@ mod tests {
     }
 
     #[test]
-    fn warn_is_orange_apart_from_silent_with_a_yellow_fallback_on_16_colors() {
+    fn warn_is_orange_apart_from_silent() {
         let theme = Theme::default();
         assert_eq!(theme.status_warn, Color::Indexed(208));
         assert_ne!(theme.status_warn, theme.status_silent);
@@ -1955,11 +1980,6 @@ mod tests {
         let t = Theme::from_config(&config);
         assert_eq!(t.status_warn, Color::Indexed(202));
         assert_eq!(t.status_silent, DEFAULT_SILENT);
-        assert_eq!(
-            theme.for_depth(ColorDepth::Ansi16).status_warn,
-            Color::Ansi(3),
-            "yellow"
-        );
     }
 
     #[test]

@@ -183,7 +183,7 @@ How it behaves:
   The message names the key to set by hand. A file that does not load is not edited at
   all: fix it first (`tde config check`).
 - **A color back at `default` loses its line.** The theme's colors always offer
-  `default` first (unset: the 16-ANSI-color default applies). Choosing it for a token
+  `default` first (unset: the default theme applies). Choosing it for a token
   the file sets removes the token's line, with the comment lines directly above it, and
   a `status:` or `theme:` it leaves with no key goes the same way, so the file never
   keeps an empty `theme:`. It is refused, like a set, where the editor cannot reach the
@@ -270,23 +270,38 @@ of the 16 ANSI names, `color0` to `color255` (a slot of the 256-color palette; `
 to `color15` are the ANSI colors), or a quoted `"#rrggbb"`. An ANSI color above 15 is a
 config error naming the key, never masked into one of the 16.
 
+**Color depth.** 256 colors is the floor: tde draws for no fewer, and the `color0`
+to `color15` ANSI colors are slots of that palette, so a theme that names them stays
+valid. Truecolor is optional and used when detected, because `COLORTERM` does not
+survive SSH, `sudo` or some launchers. The depth changes one thing: a color written
+as `"#rrggbb"` (in `theme:` or in an `icons:` color, and Claude's brand color) is sent
+as is at truecolor, and as the nearest slot of the 256-color palette (16 to 255: the
+6x6x6 cube or the grey ramp, by distance in RGB) at 256. `colorN` and ANSI colors are
+the same at both. tde decides once, at start:
+
+- `--colors 256|truecolor` (on `tde portal`, `nav`, `context`, `dash`, `observe` and
+  `status`) wins. `--colors 16` is an error: 256 is the minimum.
+- Inside tmux (`$TMUX` set) tde asks tmux for `#{client_termfeatures}`: truecolor if
+  it lists `RGB`. That also covers SSH into a tmux session. If tmux cannot answer in
+  half a second, or no client is attached, it falls back to `COLORTERM`.
+  `tde status` without `--follow` never asks tmux (a status bar runs it on every
+  refresh) and reads `--colors` and `COLORTERM` only; with `--follow` it asks once.
+- Anywhere else, `COLORTERM=truecolor` or `24bit` is truecolor; everything else, any
+  `TERM` included, is 256 colors.
+- A `TERM` of exactly `screen` or `tmux` draws at 256 colors but warns once on stderr
+  before the TUI starts: in tmux, add `set -g default-terminal "tmux-256color"` to
+  `tmux.conf`. `tde status` stays quiet, since it runs on a timer.
+
 - `status.silent` (default: `color136`, a dim yellow) is a working agent tde has
   heard nothing from (see Silent agents below). Working is yellow; silent is the same
   hue, dimmer. It was `status.stalled` before, which still loads. A dim yellow is
-  outside the 16 ANSI colors, so it is a 256-color slot. tde guesses whether the terminal has them from `COLORTERM` (`truecolor`) and
-  `TERM` (`256color`, kitty, ghostty, alacritty, foot, wezterm have them; `linux`,
-  `dumb`, `vt*` and a bare `xterm`, `screen` or `tmux` do not), and on a 16-color
-  terminal a 256-color slot becomes the nearest ANSI color: yellow for the dim yellow. There is
-  no terminal query, so a wrong guess has a flag: `tde portal --colors 16|256|truecolor`
-  (also on `tde nav` and `tde context`). Silent also has its own glyph and the word
-  `silent`, so color is never the only cue, and on 16 colors it falls to the same yellow
-  as working, which only the glyph and the word tell apart; the palette's ANSI 7 and 8 are never
-  assumed to be grey.
+  outside the 16 ANSI colors, so it is a 256-color slot. Silent also has its own
+  glyph and the word `silent`, so color is never the only cue; the palette's ANSI 7
+  and 8 are never assumed to be grey.
 - `status.warn` (default: `color208`, orange) is the tone of a real warning, not of a
   state: a quota getting close (75 to 89%, on the status line, the dashboard and the
-  nav bar) and a refused key. It stays orange whatever `status.silent` is, and on 16
-  colors it is yellow. Set it apart from `status.silent`, which is only the silent
-  agent state.
+  nav bar) and a refused key. It stays orange whatever `status.silent` is. Set it
+  apart from `status.silent`, which is only the silent agent state.
 - `text.muted` (default: `color247`, the grey `#9e9e9e`) is secondary text: paths,
   ages, labels such as `follows focus` and `from branch`, key hints. It carries
   information, so it is held to 4.5:1, not the 3:1 for decoration. On the default
@@ -294,8 +309,7 @@ config error naming the key, never masked into one of the 16.
   screenshots' theme) and 7.8:1 on xterm's black. It used to be `dim`, which measured
   3.9:1 on that background. Its RGB is fixed, so on a light palette it is 2.7:1 on
   white: `tde theme --check` warns, and `text.muted: color240` (7.1:1 on white) fixes
-  it. A 16-color terminal has no grey that is grey in every palette, so there it is
-  `dim`. A value you set wins.
+  it. A value you set wins.
 - `status.quiet` defaults to `dim`: the terminal's default foreground with the dim
   attribute (SGR 2). It needs no palette slot, so it stays readable on a palette that
   shifts ANSI 7 and 8 (some invert them), and the cached and quiet rows it colors
@@ -328,13 +342,8 @@ config error naming the key, never masked into one of the 16.
   focused. It also colors the portal's rule under its tabs and the `NORMAL` badge.
 - `bg.focus` (default: `default`, no fill) is the background of the focused section,
   inside its frame (never the frame itself). A 256-color slot (`color236`) or an RGB
-  color needs a 256-color or truecolor terminal: on a 16-color one tde draws no fill
-  for it, since a subtle fill has no 16-color equivalent (`color236` would be black,
-  a lighter grey bright black, where dim muted text does not read). One of the 16
-  ANSI colors (`0` to `15`) is kept at every depth: you chose that palette color,
-  and a 16-color terminal draws it. No fill is right for a 16-color palette, light
-  or dark; on a dark palette in a 256-color or truecolor terminal, `color236` or
-  `"#1e2030"` gives the focused section a faint panel. The selected row keeps its
+  color is drawn as set. No fill is right for a light or a dark palette; on a dark
+  palette, `color236` or `"#1e2030"` gives the focused section a faint panel. The selected row keeps its
   own `bg.selected` on top of it, and text keeps its colors. `tde theme --check`
   warns when `bg.focus` is close to `bg.selected` (the selected row would not stand
   out in the focused section) and fails when text or `text.muted` does not read on
@@ -353,7 +362,7 @@ config error naming the key, never masked into one of the 16.
   headings (the accent, bold), list markers, inline code and fenced blocks, each block
   by its info string (`rust`, `sh`, `py`, `ts`, `go`, `c`, `lua`, `sql`, `toml`,
   `yaml`, `json` and their usual aliases). `syntax.comment` (default: `color247`, the
-  muted grey; `dim` on a 16-color terminal), `syntax.keyword` (blue),
+  muted grey), `syntax.keyword` (blue),
   `syntax.string` (green; inline code too), `syntax.number` (cyan; constants such
   as `true` and `None` too), `syntax.function` (magenta) and `syntax.type` (cyan).
   Yellow (working, dirty) and the accent's magenta on a heading are left to what
@@ -1036,9 +1045,7 @@ icons:
   the program this way. An `icons.programs` or `icons.kinds.agent` glyph of yours
   wins over it.
 - **Colors** are written as theme colors are (an ANSI name, `color0` to `color255`,
-  a quoted `"#rrggbb"`) and follow the terminal's depth the same way: on a 16-color
-  terminal a 256-color slot is the nearest ANSI color. A glyph with no color of
-  yours stays muted, as before.
+  a quoted `"#rrggbb"`). A glyph with no color of yours stays muted, as before.
 - **Claude** is drawn in its brand color, `"#d97757"`, unless `programs.claude.color`
   says otherwise. tde knows no other agent's brand color.
 - **A glyph is one character, one cell**, so no column shifts. Anything else, or

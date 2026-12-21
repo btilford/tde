@@ -272,14 +272,7 @@ impl Look {
     }
 
     pub(crate) fn state(&self, s: State) -> Style {
-        let style = Self::fg(self.theme.status(s));
-        // On 16 colors silent falls to working's yellow: dim it, so the state tde
-        // cannot see never reads louder than the one it can.
-        if s == State::Silent && self.theme.status(s) == self.theme.status(State::Working) {
-            style.add_modifier(Modifier::DIM)
-        } else {
-            style
-        }
+        Self::fg(self.theme.status(s))
     }
 
     /// The selected row's fill, with its text in `text.selected`. Dim or palette

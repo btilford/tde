@@ -46,7 +46,7 @@ pub struct Config {
     /// program and state (`icons: {set: nerd, agents: auto, kinds: …, programs: …,
     /// states: …}`).
     pub icons: Icons,
-    /// Semantic color tokens. Unset tokens keep the 16-ANSI-color default.
+    /// Semantic color tokens. Unset tokens keep the default theme: ANSI colors and a few 256-color slots.
     pub theme: ThemeConfig,
     /// Keymap preset, key overrides and the multiplexer bind files to check.
     pub keys: KeysConfig,

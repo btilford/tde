@@ -287,15 +287,15 @@ fn theme_check_fails_on_low_contrast_and_passes_by_default() {
     assert!(o.status.success(), "{}", stderr(&o));
 }
 
-/// A light `bg.focus` fill fails the check where it is drawn (256 colors), and is
-/// not checked, with a note saying so, on a 16-color terminal that draws no fill.
+/// A light `bg.focus` fill fails the check whatever `TERM` says: 256 colors is the
+/// floor, so the fill is always drawn.
 #[test]
-fn theme_check_skips_bg_focus_where_no_fill_is_drawn() {
+fn theme_check_reads_bg_focus_at_every_term() {
     let dir = scratch("theme-check-focus");
     let path = dir.join("config.yaml");
     fs::write(&path, "theme:\n  bg:\n    focus: color252\n").expect("write");
-    let check = |term: &str| {
-        bin()
+    for term in ["xterm-256color", "xterm", "screen", "linux"] {
+        let o = bin()
             .args([
                 "--config",
                 path.to_str().expect("utf-8"),
@@ -309,19 +309,33 @@ fn theme_check_skips_bg_focus_where_no_fill_is_drawn() {
             .env("HOME", &dir)
             .env("XDG_CACHE_HOME", dir.join("cache"))
             .output()
-            .expect("run tde")
-    };
-    let o = check("xterm-256color");
-    assert!(!o.status.success(), "{}", stderr(&o));
-    assert!(stderr(&o).contains("on bg.focus"), "{}", stderr(&o));
-    let o = check("xterm");
-    assert!(o.status.success(), "{}", stderr(&o));
-    assert!(!stderr(&o).contains("on bg.focus"), "{}", stderr(&o));
-    assert!(
-        stderr(&o).contains("bg.focus not checked"),
-        "{}",
-        stderr(&o)
-    );
+            .expect("run tde");
+        assert!(!o.status.success(), "{term}: {}", stderr(&o));
+        assert!(stderr(&o).contains("on bg.focus"), "{term}: {}", stderr(&o));
+        assert!(
+            !stderr(&o).contains("not checked"),
+            "{term}: {}",
+            stderr(&o)
+        );
+    }
+}
+
+/// `--colors` takes 256 and truecolor; anything lower is refused with the reason.
+#[test]
+fn colors_16_is_refused_with_the_minimum_and_256_and_truecolor_parse() {
+    for sub in ["portal", "nav", "context", "dash", "status", "observe"] {
+        let o = tde(&[sub, "--colors", "16"]);
+        assert!(!o.status.success(), "{sub}");
+        let e = stderr(&o);
+        assert!(e.contains("256 is the minimum"), "{sub}: {e}");
+        assert!(!e.contains("unexpected argument"), "{sub}: {e}");
+    }
+    let o = tde(&["portal", "--colors", "banana"]);
+    assert!(stderr(&o).contains("not a color depth"), "{}", stderr(&o));
+    for ok in ["256", "truecolor"] {
+        let o = tde(&["status", "--fake", "--line", "--colors", ok]);
+        assert!(o.status.success(), "{ok}: {}", stderr(&o));
+    }
 }
 
 #[test]

@@ -161,16 +161,6 @@ Enter
 Sleep 300ms
 Shot nav-silent-condensed
 
-# A 16-color terminal: silent falls back to yellow, the word and glyph stay.
-@scene nav-silent-16-colors sizes=42 cmd=nav args=--colors 16 --lens host-project
-Type "/"
-Type "cli"
-Enter
-Sleep 300ms
-Type "j"
-Sleep 300ms
-Shot nav-silent-16-colors
-
 # The preview float (story tde-nav-float-preview): p opens it beside the nav. In
 # --fake the nav draws it itself, a framed box; on tmux it is a pane the nav owns,
 # split off beside it, and on Rex a floating layer, with the same header and mirror.
@@ -265,19 +255,6 @@ Sleep 300ms
 Type "j"
 Sleep 900ms
 Shot nav-float-nothing-said
-
-# A 16-color terminal: the header's answer is plain text, the guide and the rule
-# muted, as legible as the mirror under them.
-@scene nav-float-16-colors sizes=120 cmd=nav args=--colors 16 --lens host-project
-Type "/"
-Type "docs"
-Enter
-Sleep 300ms
-Type "j"
-Sleep 300ms
-Type "p"
-Sleep 900ms
-Shot nav-float-16-colors
 
 # Spawn lineage (story tde-spawn-lineage): each spawn chain as a tree under its
 # root. api-docs-sync › infra › billing-fix (nested); web › cli, inferred (`~`);

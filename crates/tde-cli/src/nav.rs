@@ -112,9 +112,10 @@ pub struct NavArgs {
     fake: bool,
     #[command(flatten)]
     delay: FakeDelay,
-    /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
-    /// from COLORTERM and TERM.
-    #[arg(long, value_enum, value_name = "DEPTH")]
+    /// How many colors the terminal draws: 256 (the minimum) or truecolor. At 256 a
+    /// `#rrggbb` theme color is sent as the nearest palette slot; at truecolor as it
+    /// is. Default: asked of tmux inside tmux, else guessed from COLORTERM.
+    #[arg(long, value_parser = crate::parse_colors, value_name = "DEPTH")]
     colors: Option<crate::ColorsArg>,
     /// Show only items of this profile.
     #[arg(long, value_enum)]
@@ -1056,9 +1057,10 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         eprintln!("tde nav: needs a terminal (stdin and stdout must be a tty)");
         return Ok(ExitCode::FAILURE);
     }
+    let depth = crate::depth::init(args.colors);
     let look = Look::new(
-        crate::terminal_theme(&config, args.colors),
-        crate::terminal_glyphs(&config, args.colors),
+        crate::terminal_theme(&config, depth),
+        crate::terminal_glyphs(&config, depth),
     )
     .with_logos_later(crate::logos::plan_later(&config, config_path, args.fake))
     .with_motion(config.ui.motion);
@@ -1423,8 +1425,8 @@ fn follower_argv(
     colors: Option<crate::ColorsArg>,
 ) -> Result<Vec<String>> {
     let mut argv = split::tde_argv(config_path, &["nav", "--follow", order])?;
-    if let Some(v) = colors.and_then(|c| clap::ValueEnum::to_possible_value(&c)) {
-        argv.extend(["--colors".to_owned(), v.get_name().to_owned()]);
+    if let Some(c) = colors {
+        argv.extend(["--colors".to_owned(), c.name().to_owned()]);
     }
     Ok(argv)
 }
@@ -1436,9 +1438,10 @@ fn keep_origin(own: &ItemId) -> Result<()> {
 
 /// `--follow`: the preview float's follower, until its nav is gone.
 fn follow(config: &Config, args: &NavArgs, order: &Path) -> Result<ExitCode> {
+    let depth = crate::depth::init_quiet(args.colors);
     let look = Look::new(
-        crate::terminal_theme(config, args.colors),
-        crate::terminal_glyphs(config, args.colors),
+        crate::terminal_theme(config, depth),
+        crate::terminal_glyphs(config, depth),
     );
     let env = Env::from_process();
     let kind = mux::detect(&env, config.default_mux.kind(), &SystemRunner);
@@ -2107,15 +2110,15 @@ mod tests {
     #[test]
     fn the_follower_draws_at_the_navs_colors() {
         let p = Path::new("/path/to/config.yaml");
-        let a =
-            follower_argv(p, "/path/to/order.json", Some(crate::ColorsArg::Ansi16)).expect("argv");
+        let a = follower_argv(p, "/path/to/order.json", Some(crate::ColorsArg::TrueColor))
+            .expect("argv");
         assert!(
             a.ends_with(&[
                 "nav".to_owned(),
                 "--follow".to_owned(),
                 "/path/to/order.json".to_owned(),
                 "--colors".to_owned(),
-                "16".to_owned(),
+                "truecolor".to_owned(),
             ]),
             "{a:?}"
         );

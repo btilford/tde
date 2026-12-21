@@ -78,10 +78,12 @@ pub struct StatusArgs {
     /// Show the built-in sample data instead of this machine: every segment.
     #[arg(long)]
     fake: bool,
-    /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
-    /// from COLORTERM and TERM. Color is used only when stdout is a terminal and
-    /// `NO_COLOR` is unset.
-    #[arg(long, value_enum, value_name = "DEPTH")]
+    /// How many colors the terminal draws: 256 (the minimum) or truecolor. At 256 a
+    /// `#rrggbb` theme color is sent as the nearest palette slot; at truecolor as it
+    /// is. Default: guessed from COLORTERM (`--follow` also asks tmux, once; without
+    /// `--follow` it never does, since a status bar runs it on every refresh). Color is used only
+    /// when stdout is a terminal and `NO_COLOR` is unset.
+    #[arg(long, value_parser = crate::parse_colors, value_name = "DEPTH")]
     colors: Option<crate::ColorsArg>,
     /// Count and show only items of this profile.
     #[arg(long, value_enum)]
@@ -115,7 +117,8 @@ pub fn run(config_path: &Path, args: &StatusArgs) -> Result<ExitCode> {
         .width
         .unwrap_or_else(|| tde_tui::terminal_cols().map_or(DEFAULT_WIDTH, usize::from));
     let color = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    let theme = color.then(|| crate::terminal_theme(&config, args.colors));
+    let depth = crate::depth::init_status(args.colors);
+    let theme = color.then(|| crate::terminal_theme(&config, depth));
     let text = line(&bar, width, &config, theme.as_ref());
     crate::emit(&format!("{text}\n"))?;
     Ok(ExitCode::SUCCESS)
@@ -148,7 +151,9 @@ fn follow(
         crate::feed::start(config_path);
     }
     let color = std::env::var_os("NO_COLOR").is_none();
-    let theme = color.then(|| crate::terminal_theme(config, args.colors));
+    // One process for the whole follow, so tmux is asked once, not per refresh.
+    let depth = crate::depth::init_quiet(args.colors);
+    let theme = color.then(|| crate::terminal_theme(config, depth));
     let mut last_focus = None;
     let fetch = || -> Result<Bar, String> {
         if args.fake {

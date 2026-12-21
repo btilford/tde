@@ -84,9 +84,10 @@ pub struct ObserveArgs {
     /// kinds name theirs in the config (`tenant`, `workspace`, `account`).
     #[arg(long, value_name = "PROJECT")]
     project: Option<String>,
-    /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
-    /// from COLORTERM and TERM.
-    #[arg(long, value_enum, value_name = "DEPTH")]
+    /// How many colors the terminal draws: 256 (the minimum) or truecolor. At 256 a
+    /// `#rrggbb` theme color is sent as the nearest palette slot; at truecolor as it
+    /// is. Default: asked of tmux inside tmux, else guessed from COLORTERM.
+    #[arg(long, value_parser = crate::parse_colors, value_name = "DEPTH")]
     colors: Option<crate::ColorsArg>,
 }
 
@@ -652,9 +653,10 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
         );
         return Ok(ExitCode::FAILURE);
     }
+    let depth = crate::depth::init(args.colors);
     let look = Look::new(
-        crate::terminal_theme(&config, args.colors),
-        crate::terminal_glyphs(&config, args.colors),
+        crate::terminal_theme(&config, depth),
+        crate::terminal_glyphs(&config, depth),
     );
     let picker = Observe::new(&shown, args.host.as_deref(), kind, own)
         .with_keys(keys)

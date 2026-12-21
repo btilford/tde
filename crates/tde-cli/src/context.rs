@@ -79,9 +79,10 @@ pub struct ContextArgs {
     fake: bool,
     #[command(flatten)]
     delay: FakeDelay,
-    /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
-    /// from COLORTERM and TERM.
-    #[arg(long, value_enum, value_name = "DEPTH")]
+    /// How many colors the terminal draws: 256 (the minimum) or truecolor. At 256 a
+    /// `#rrggbb` theme color is sent as the nearest palette slot; at truecolor as it
+    /// is. Default: asked of tmux inside tmux, else guessed from COLORTERM.
+    #[arg(long, value_parser = crate::parse_colors, value_name = "DEPTH")]
     colors: Option<crate::ColorsArg>,
     /// Show only items of this profile.
     #[arg(long, value_enum)]
@@ -480,9 +481,10 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         tde_core::custom_actions::binds::Scope::Context,
     )?;
     let env = Env::from_process();
+    let depth = crate::depth::init(args.colors);
     let look = Look::new(
-        crate::terminal_theme(&config, args.colors),
-        crate::terminal_glyphs(&config, args.colors),
+        crate::terminal_theme(&config, depth),
+        crate::terminal_glyphs(&config, depth),
     )
     .with_logos_later(crate::logos::plan_later(&config, config_path, args.fake))
     .with_motion(config.ui.motion);

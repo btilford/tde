@@ -190,8 +190,8 @@ pub fn run(config_path: &Path, config: Config, args: &KeysArgs) -> Result<ExitCo
     };
     let mut built = build(&sources, &keymap, &nav);
     let look = Look::new(
-        terminal_theme(&config, None),
-        terminal_glyphs(&config, None),
+        terminal_theme(&config, crate::depth::init_quiet(None)),
+        terminal_glyphs(&config, crate::depth::init_quiet(None)),
     )
     .with_motion(config.ui.motion);
     // TDE's group is drawn at once; the multiplexer's keys (`tmux list-keys`, `rex

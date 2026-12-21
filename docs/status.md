@@ -138,5 +138,5 @@ characters two cells wide overflows the line.
 | `--json` | print the segments as JSON instead |
 | `--width N` | the line's width; default the terminal's, else 120; at most 1000 |
 | `--fake` | the sample data |
-| `--colors 16\|256\|truecolor` | how many colors the terminal draws |
+| `--colors 256\|truecolor` | how many colors the terminal draws (256 is the minimum) |
 | `--profile` | count and show only one profile's items |
