@@ -112,8 +112,9 @@ pub struct NavArgs {
     fake: bool,
     #[command(flatten)]
     delay: FakeDelay,
-    /// How many colors the terminal draws: 256 (the minimum) or truecolor. Default:
-    /// asked of tmux inside tmux, else guessed from COLORTERM.
+    /// How many colors the terminal draws: 256 (the minimum) or truecolor. At 256 a
+    /// `#rrggbb` theme color is sent as the nearest palette slot; at truecolor as it
+    /// is. Default: asked of tmux inside tmux, else guessed from COLORTERM.
     #[arg(long, value_parser = crate::parse_colors, value_name = "DEPTH")]
     colors: Option<crate::ColorsArg>,
     /// Show only items of this profile.
@@ -1038,7 +1039,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
             tde_core::custom_actions::binds::Scope::Nav,
         )?);
     if let Some(order) = &args.follow {
-        return follow(&config, order);
+        return follow(&config, args, order);
     }
     if args.back {
         return back(&config, args);
@@ -1056,10 +1057,10 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         eprintln!("tde nav: needs a terminal (stdin and stdout must be a tty)");
         return Ok(ExitCode::FAILURE);
     }
-    crate::depth::init(args.colors);
+    let depth = crate::depth::init(args.colors);
     let look = Look::new(
-        crate::terminal_theme(&config),
-        crate::terminal_glyphs(&config),
+        crate::terminal_theme(&config, depth),
+        crate::terminal_glyphs(&config, depth),
     )
     .with_logos_later(crate::logos::plan_later(&config, config_path, args.fake))
     .with_motion(config.ui.motion);
@@ -1436,10 +1437,11 @@ fn keep_origin(own: &ItemId) -> Result<()> {
 }
 
 /// `--follow`: the preview float's follower, until its nav is gone.
-fn follow(config: &Config, order: &Path) -> Result<ExitCode> {
+fn follow(config: &Config, args: &NavArgs, order: &Path) -> Result<ExitCode> {
+    let depth = crate::depth::init_quiet(args.colors);
     let look = Look::new(
-        crate::terminal_theme(config),
-        crate::terminal_glyphs(config),
+        crate::terminal_theme(config, depth),
+        crate::terminal_glyphs(config, depth),
     );
     let env = Env::from_process();
     let kind = mux::detect(&env, config.default_mux.kind(), &SystemRunner);

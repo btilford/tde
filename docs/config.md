@@ -183,7 +183,7 @@ How it behaves:
   The message names the key to set by hand. A file that does not load is not edited at
   all: fix it first (`tde config check`).
 - **A color back at `default` loses its line.** The theme's colors always offer
-  `default` first (unset: the 16-ANSI-color default applies). Choosing it for a token
+  `default` first (unset: the default theme applies). Choosing it for a token
   the file sets removes the token's line, with the comment lines directly above it, and
   a `status:` or `theme:` it leaves with no key goes the same way, so the file never
   keeps an empty `theme:`. It is refused, like a set, where the editor cannot reach the
@@ -273,13 +273,19 @@ config error naming the key, never masked into one of the 16.
 **Color depth.** 256 colors is the floor: tde draws for no fewer, and the `color0`
 to `color15` ANSI colors are slots of that palette, so a theme that names them stays
 valid. Truecolor is optional and used when detected, because `COLORTERM` does not
-survive SSH, `sudo` or some launchers. tde decides once, at start:
+survive SSH, `sudo` or some launchers. The depth changes one thing: a color written
+as `"#rrggbb"` (in `theme:` or in an `icons:` color, and Claude's brand color) is sent
+as is at truecolor, and as the nearest slot of the 256-color palette (16 to 255: the
+6x6x6 cube or the grey ramp, by distance in RGB) at 256. `colorN` and ANSI colors are
+the same at both. tde decides once, at start:
 
 - `--colors 256|truecolor` (on `tde portal`, `nav`, `context`, `dash`, `observe` and
   `status`) wins. `--colors 16` is an error: 256 is the minimum.
 - Inside tmux (`$TMUX` set) tde asks tmux for `#{client_termfeatures}`: truecolor if
   it lists `RGB`. That also covers SSH into a tmux session. If tmux cannot answer in
   half a second, or no client is attached, it falls back to `COLORTERM`.
+  `tde status --line` never asks tmux (a status bar runs it on every refresh) and
+  reads `--colors` and `COLORTERM` only; `tde status --follow` asks once.
 - Anywhere else, `COLORTERM=truecolor` or `24bit` is truecolor; everything else, any
   `TERM` included, is 256 colors.
 - A `TERM` of exactly `screen` or `tmux` draws at 256 colors but warns once on stderr

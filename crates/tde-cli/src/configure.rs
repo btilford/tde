@@ -355,8 +355,8 @@ fn configure(path: &Path, opts: Options<'_>) -> Result<ExitCode> {
         let config: Config =
             serde_json::from_value(draft.json.clone()).context("the config as loaded")?;
         let look = Look::new(
-            crate::terminal_theme(&config),
-            crate::terminal_glyphs(&config),
+            crate::terminal_theme(&config, crate::depth::init_quiet(None)),
+            crate::terminal_glyphs(&config, crate::depth::init_quiet(None)),
         )
         .with_motion(config.ui.motion);
         let done = tde_tui::run_configure(
@@ -580,8 +580,8 @@ fn sample(args: &ConfigureArgs, config_path: &Path) -> Result<ExitCode> {
 fn sample_look(path: &Path) -> Result<(Theme, tde_core::Glyphs)> {
     let config = Config::load_from(path)?;
     Ok((
-        crate::terminal_theme(&config),
-        crate::terminal_glyphs(&config),
+        crate::terminal_theme(&config, crate::depth::init_quiet(None)),
+        crate::terminal_glyphs(&config, crate::depth::init_quiet(None)),
     ))
 }
 

@@ -5414,3 +5414,45 @@ fn a_rex_pane_row_renames_its_block_and_says_block() {
         input_text(&n, 38)
     );
 }
+
+/// A dimmed span (`status.quiet`, or any token set to `dim`) on the cursor's row
+/// stays dim and is never bolded, while the rest of that row is.
+#[test]
+fn a_dim_span_under_the_cursor_is_never_bold_and_the_rest_of_the_row_is() {
+    use ratatui::style::Modifier;
+    let theme = tde_core::Theme {
+        text_muted: tde_core::Color::Dim,
+        ..tde_core::Theme::default()
+    };
+    let dim = Look::new(theme, IconSet::Unicode);
+    let mut n = nav();
+    on_agent(&mut n, SILENT_BLOCK, FAKE_SILENT_AGENT);
+    let area = Rect::new(0, 0, 42, 40);
+    let mut buf = Buffer::empty(area);
+    render_nav(&mut n, &dim, area, &mut buf);
+    let (_, y) = (0..40u16)
+        .flat_map(|y| (0..36u16).map(move |x| (x, y)))
+        .find(|&(x, y)| {
+            (0..6u16)
+                .map(|d| buf[(x + d, y)].symbol())
+                .collect::<String>()
+                == "silent"
+        })
+        .expect("the word silent on screen");
+    let row: Vec<_> = (0..42u16).map(|x| &buf[(x, y)]).collect();
+    let dimmed = row
+        .iter()
+        .filter(|c| c.modifier.contains(Modifier::DIM) && c.symbol() != " ")
+        .count();
+    assert!(dimmed > 0, "the cursor row has muted text drawn dim");
+    assert!(
+        row.iter()
+            .all(|c| !(c.modifier.contains(Modifier::DIM) && c.modifier.contains(Modifier::BOLD))),
+        "no cell is dim and bold"
+    );
+    assert!(
+        row.iter()
+            .any(|c| c.modifier.contains(Modifier::BOLD) && c.symbol() != " "),
+        "the rest of the cursor row is bold"
+    );
+}

@@ -2,9 +2,10 @@
 //!
 //! Surfaces never name a color. They ask for a token (`status.blocked`,
 //! `border.focus`, `accent`, `text.muted`, `bg.selected`) and the [`Theme`] answers.
-//! The default theme uses only the terminal's 16 ANSI colors, so it follows whatever
-//! palette Ghostty, Rex or wallust set. A [`Palette`] says what RGB those 16 colors
-//! are, which is what the contrast lint ([`Theme::check`]) needs.
+//! The default theme is the terminal's ANSI colors plus three slots of the 256-color
+//! palette (silent 136, warn 208, muted 247), so it follows whatever palette Ghostty,
+//! Rex or wallust set. A [`Palette`] says what RGB the 16 ANSI colors are, which is
+//! what the contrast lint ([`Theme::check`]) needs.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -107,6 +108,31 @@ impl Rgb {
             mid(self.1, other.1),
             mid(self.2, other.2),
         )
+    }
+
+    /// The xterm-256 slot (16 to 255: the 6x6x6 cube and the grey ramp) nearest this
+    /// color in RGB. The 16 ANSI slots are never chosen: the terminal's palette
+    /// decides their RGB, so they are no match for a color given as RGB.
+    pub fn nearest_256(self) -> u8 {
+        const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+        let level = |v: u8| {
+            (0u8..6)
+                .min_by_key(|i| LEVELS[usize::from(*i)].abs_diff(v))
+                .unwrap_or(0)
+        };
+        let cube = 16 + 36 * level(self.0) + 6 * level(self.1) + level(self.2);
+        let avg = u8::try_from((u16::from(self.0) + u16::from(self.1) + u16::from(self.2)) / 3)
+            .unwrap_or(u8::MAX);
+        let step = (0u8..24)
+            .min_by_key(|k| (8 + 10 * u16::from(*k)).abs_diff(u16::from(avg)))
+            .unwrap_or(0);
+        let grey = 232 + step;
+        let want = |i: u8| xterm_256(i, &Palette::XTERM);
+        if want(grey).distance(self) < want(cube).distance(self) {
+            grey
+        } else {
+            cube
+        }
     }
 
     /// Euclidean distance in RGB.
@@ -325,6 +351,20 @@ impl ColorDepth {
     /// warns.
     pub fn is_bare_multiplexer_term(term: &str) -> bool {
         matches!(term, "screen" | "tmux")
+    }
+}
+
+impl Color {
+    /// The color as a terminal of `depth` draws it: an RGB color on a 256-color
+    /// terminal is the nearest slot of its palette ([`Rgb::nearest_256`]); at
+    /// truecolor it is sent as it is. Slots (`colorN`) and ANSI colors are the same at
+    /// both depths.
+    #[must_use]
+    pub fn for_depth(self, depth: ColorDepth) -> Self {
+        match (self, depth) {
+            (Self::Rgb(rgb), ColorDepth::Indexed256) => Self::Indexed(rgb.nearest_256()),
+            (c, _) => c,
+        }
     }
 }
 
@@ -573,7 +613,8 @@ pub struct Theme {
 }
 
 impl Default for Theme {
-    /// The 16-ANSI-color default.
+    /// The default theme: ANSI colors, with slots 136 (silent), 208 (warn) and 247
+    /// (muted, comments).
     ///
     /// `bg.selected` is `inverse`, reverse video: the fill is the terminal's
     /// foreground and `text.selected` (`default`) draws on it in the terminal's
@@ -850,6 +891,40 @@ impl Theme {
         }
         out.retain(|f| f.ratio < f.min);
         out
+    }
+
+    /// The theme as a terminal of `depth` draws it: each `#rrggbb` color becomes the
+    /// nearest 256-color slot at [`ColorDepth::Indexed256`] and is kept at
+    /// [`ColorDepth::TrueColor`]. Every other color is the same at both.
+    #[must_use]
+    pub fn for_depth(mut self, depth: ColorDepth) -> Self {
+        for c in [
+            &mut self.status_blocked,
+            &mut self.status_done,
+            &mut self.status_working,
+            &mut self.status_silent,
+            &mut self.status_warn,
+            &mut self.status_idle,
+            &mut self.status_error,
+            &mut self.status_quiet,
+            &mut self.border_focus,
+            &mut self.accent,
+            &mut self.selection,
+            &mut self.mark,
+            &mut self.text_muted,
+            &mut self.bg_selected,
+            &mut self.bg_focus,
+            &mut self.text_selected,
+            &mut self.syntax_comment,
+            &mut self.syntax_keyword,
+            &mut self.syntax_string,
+            &mut self.syntax_number,
+            &mut self.syntax_function,
+            &mut self.syntax_type,
+        ] {
+            *c = c.for_depth(depth);
+        }
+        self
     }
 
     /// Whether `bg.focus` draws a fill: any color but `default` (and the attributes
@@ -1783,6 +1858,52 @@ mod tests {
             depth("", ""),
             ColorDepth::Indexed256,
             "unknown: assume modern"
+        );
+    }
+
+    #[test]
+    fn hex_colors_become_the_nearest_slot_at_256_and_stay_at_truecolor() {
+        // Claude's clay: the cube's #d7875f.
+        assert_eq!(Rgb(0xd9, 0x77, 0x57).nearest_256(), 173);
+        assert_eq!(Rgb(0, 0, 0).nearest_256(), 16);
+        assert_eq!(Rgb(255, 255, 255).nearest_256(), 231);
+        // Greys take the grey ramp where it is closer than the cube.
+        assert_eq!(Rgb(0x80, 0x80, 0x80).nearest_256(), 244);
+        assert_eq!(Rgb(0x1e, 0x1e, 0x2e).nearest_256(), 235);
+        // Never one of the 16 ANSI slots, whose RGB the terminal decides.
+        for (r, g, b) in [(1, 2, 3), (250, 10, 10), (10, 250, 10), (128, 0, 0)] {
+            assert!(Rgb(r, g, b).nearest_256() >= 16, "{r} {g} {b}");
+        }
+
+        let hex = Color::Rgb(Rgb(0xd9, 0x77, 0x57));
+        assert_eq!(hex.for_depth(ColorDepth::Indexed256), Color::Indexed(173));
+        assert_eq!(hex.for_depth(ColorDepth::TrueColor), hex);
+        for slot in [
+            Color::Default,
+            Color::Dim,
+            Color::Inverse,
+            Color::Ansi(3),
+            Color::Indexed(136),
+        ] {
+            assert_eq!(slot.for_depth(ColorDepth::Indexed256), slot);
+            assert_eq!(slot.for_depth(ColorDepth::TrueColor), slot);
+        }
+
+        let theme = Theme {
+            accent: hex,
+            bg_focus: Color::Rgb(Rgb(0x1e, 0x20, 0x30)),
+            ..Theme::default()
+        };
+        let at256 = theme.clone().for_depth(ColorDepth::Indexed256);
+        assert_eq!(at256.accent, Color::Indexed(173));
+        assert!(matches!(at256.bg_focus, Color::Indexed(i) if i >= 16));
+        assert!(at256.has_focus_fill());
+        assert_eq!(at256.status_silent, Color::Indexed(136), "slots untouched");
+        assert_eq!(at256.status_blocked, Color::Ansi(1), "ANSI untouched");
+        assert_eq!(theme.clone().for_depth(ColorDepth::TrueColor), theme);
+        assert_eq!(
+            Theme::default().for_depth(ColorDepth::Indexed256),
+            Theme::default()
         );
     }
 

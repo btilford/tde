@@ -319,14 +319,15 @@ impl From<ColorsArg> for tde_core::ColorDepth {
     }
 }
 
-/// The theme a surface draws with: the config's.
-pub(crate) fn terminal_theme(config: &Config) -> Theme {
-    Theme::from_config(&config.theme)
+/// The theme a surface draws with: the config's, as a terminal of `depth` draws it
+/// (a `#rrggbb` color is the nearest 256-color slot unless it is truecolor).
+pub(crate) fn terminal_theme(config: &Config, depth: tde_core::ColorDepth) -> Theme {
+    Theme::from_config(&config.theme).for_depth(depth)
 }
 
 /// The config's glyphs and their colors, as [`terminal_theme`] does the theme.
-pub(crate) fn terminal_glyphs(config: &Config) -> tde_core::Glyphs {
-    config.icons.glyphs()
+pub(crate) fn terminal_glyphs(config: &Config, depth: tde_core::ColorDepth) -> tde_core::Glyphs {
+    config.icons.glyphs().for_depth(depth)
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -378,8 +379,9 @@ struct PortalArgs {
     client: Option<String>,
     #[command(flatten)]
     delay: stagger::FakeDelay,
-    /// How many colors the terminal draws: 256 (the minimum) or truecolor. Default:
-    /// asked of tmux inside tmux, else guessed from COLORTERM.
+    /// How many colors the terminal draws: 256 (the minimum) or truecolor. At 256 a
+    /// `#rrggbb` theme color is sent as the nearest palette slot; at truecolor as it
+    /// is. Default: asked of tmux inside tmux, else guessed from COLORTERM.
     #[arg(long, value_parser = crate::parse_colors, value_name = "DEPTH")]
     colors: Option<ColorsArg>,
     /// Show only items of this profile.
@@ -813,9 +815,12 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         args.start.map(Into::into),
         args.no_bookmarks,
     );
-    depth::init(args.colors);
-    let look = Look::new(terminal_theme(&config), terminal_glyphs(&config))
-        .with_logos_later(logos::plan_later(&config, config_path, args.fake));
+    let depth = depth::init(args.colors);
+    let look = Look::new(
+        terminal_theme(&config, depth),
+        terminal_glyphs(&config, depth),
+    )
+    .with_logos_later(logos::plan_later(&config, config_path, args.fake));
     let filter = args
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
@@ -1543,7 +1548,11 @@ fn which_key(
         eprintln!("tde keys --which-key: needs a terminal (stdin and stdout must be a tty)");
         return Ok(ExitCode::FAILURE);
     }
-    let look = Look::new(terminal_theme(config), terminal_glyphs(config));
+    let depth = depth::init_quiet(None);
+    let look = Look::new(
+        terminal_theme(config, depth),
+        terminal_glyphs(config, depth),
+    );
     let chosen = tde_tui::run_which_key(tde_tui::whichkey::WhichKey::new(title, entries), &look)?;
     let Some(key) = chosen else {
         return Ok(ExitCode::SUCCESS);

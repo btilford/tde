@@ -2907,7 +2907,7 @@
         "syntax": {},
         "text": {}
       },
-      "description": "Semantic color tokens. Unset tokens keep the 16-ANSI-color default."
+      "description": "Semantic color tokens. Unset tokens keep the default theme: ANSI colors and a few 256-color slots."
     },
     "tickets": {
       "$ref": "#/$defs/TicketsConfig",

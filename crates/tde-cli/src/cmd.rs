@@ -830,8 +830,8 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     let look = Look::new(
-        crate::terminal_theme(&config),
-        crate::terminal_glyphs(&config),
+        crate::terminal_theme(&config, crate::depth::init_quiet(None)),
+        crate::terminal_glyphs(&config, crate::depth::init_quiet(None)),
     )
     .with_motion(config.ui.motion);
     // The line takes keys at once: its targets (the panes and agents) are read on a

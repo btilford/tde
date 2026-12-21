@@ -27,19 +27,26 @@ static DEPTH: OnceLock<ColorDepth> = OnceLock::new();
 /// Resolve the depth for this run, once, and warn about a bare `TERM`. Call it
 /// before a TUI starts. A second call changes nothing.
 pub(crate) fn init(colors: Option<ColorsArg>) -> ColorDepth {
-    settle(colors, true)
+    settle(colors, true, true)
 }
 
-/// [`init`] without the warning: for a command that runs on a timer (`tde status`)
-/// or is not a TUI, where one line of stderr per run is noise.
+/// [`init`] without the warning: for a surface that is not the main TUI (the
+/// follower, the which-key menu), where one line of stderr per run is noise.
 pub(crate) fn init_quiet(colors: Option<ColorsArg>) -> ColorDepth {
-    settle(colors, false)
+    settle(colors, false, true)
 }
 
-fn settle(colors: Option<ColorsArg>, warn: bool) -> ColorDepth {
+/// [`init_quiet`] that never asks tmux: for `tde status`, which a status bar runs on
+/// every refresh and must not spawn `tmux display-message` each time. Inside tmux it
+/// reads `--colors` and `COLORTERM` only.
+pub(crate) fn init_status(colors: Option<ColorsArg>) -> ColorDepth {
+    settle(colors, false, false)
+}
+
+fn settle(colors: Option<ColorsArg>, warn: bool, ask: bool) -> ColorDepth {
     *DEPTH.get_or_init(|| {
         let env = |k: &str| std::env::var(k).ok();
-        let (depth, warning) = resolve(colors, env, tmux_client_features);
+        let (depth, warning) = resolve(colors, env, || ask.then(tmux_client_features).flatten());
         if let Some(w) = warning.filter(|_| warn) {
             eprintln!("{w}");
         }
@@ -250,6 +257,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let sock = format!("tde-depth-{}", std::process::id());
+        // Cleans up on every exit, a failed assert included.
+        struct Cleanup<'a> {
+            sock: &'a str,
+            dir: &'a std::path::Path,
+            client: Option<std::process::Child>,
+        }
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = Command::new("tmux")
+                    .args(["-L", self.sock, "-f", "/dev/null", "kill-server"])
+                    .env("HOME", self.dir)
+                    .env("TMUX_TMPDIR", self.dir)
+                    .env_remove("TMUX")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                if let Some(c) = self.client.as_mut() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                let _ = std::fs::remove_dir_all(self.dir);
+            }
+        }
+        let mut cleanup = Cleanup {
+            sock: &sock,
+            dir: &dir,
+            client: None,
+        };
         let tmux = || {
             let mut c = Command::new("tmux");
             c.args(["-L", &sock, "-f", "/dev/null"])
@@ -277,7 +312,7 @@ mod tests {
 
         run(&["set", "-s", "terminal-features", "xterm*:RGB"]);
         let attach = format!("tmux -L {sock} -f /dev/null attach -t a");
-        let mut client = Command::new("script")
+        let client = Command::new("script")
             .args(["-qec", &attach, "/dev/null"])
             .env("TERM", "xterm-256color")
             .env("HOME", &dir)
@@ -288,6 +323,7 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .expect("script");
+        cleanup.client = Some(client);
         let mut features = None;
         for _ in 0..100 {
             features = ask_tmux(tmux(), Some("a"));
@@ -296,10 +332,6 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        run(&["kill-server"]);
-        let _ = client.kill();
-        let _ = client.wait();
-        let _ = std::fs::remove_dir_all(&dir);
         let features = features.expect("a client attached");
         assert_eq!(
             ColorDepth::from_tmux_features(&features),
