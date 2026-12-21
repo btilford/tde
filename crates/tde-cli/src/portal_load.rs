@@ -452,7 +452,8 @@ impl Feed {
         if let Some(a) = self.agents.value() {
             items.extend(a.items.iter().cloned());
             if let Some(s) = &a.statuses {
-                nav::add_agents(&mut items, &self.host, s, unix_now(), self.timeouts);
+                let s = nav::resumed(&items, &self.host, s);
+                nav::add_agents(&mut items, &self.host, &s, unix_now(), self.timeouts);
             }
         }
         if let Some(h) = self.history.value() {

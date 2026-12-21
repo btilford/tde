@@ -131,11 +131,15 @@ impl Status {
             self.last = self.last.max(at);
         }
         match signal {
+            // A session opens in a program that has just started (a resume
+            // included), so nothing of an earlier run in this pane carries over:
+            // not a block, a turn or a finished result of the old process.
             Signal::SessionStart => {
                 self.started = at;
-                if self.phase == Phase::Ended {
+                if self.phase != Phase::Idle {
                     self.phase = Phase::Idle;
                     self.since = at;
+                    self.viewed = false;
                 }
             }
             Signal::Working | Signal::ShellCommand { .. } | Signal::Unblocked { .. } => {
@@ -663,6 +667,27 @@ mod tests {
         other.session = Some("t".into());
         let st = Statuses::fold(&[ev(10, Signal::Working), other]);
         assert_eq!(st.get("tmux:%1").expect("status").started, 50);
+    }
+
+    /// A session start is a program that has just started (a resume included): a
+    /// block, a turn or an unseen result of the old process in the pane is gone.
+    #[test]
+    fn a_session_start_clears_what_the_old_process_left() {
+        for old in [
+            Signal::Working,
+            Signal::Done,
+            Signal::Blocked {
+                kind: BlockKind::Approval,
+                message: None,
+            },
+            Signal::Failed { message: None },
+            Signal::SessionEnd,
+        ] {
+            let st = Statuses::fold(&[ev(10, old), ev(30, Signal::SessionStart)]);
+            let s = st.get("tmux:%1").expect("status");
+            assert_eq!((s.phase.clone(), s.since, s.started), (Phase::Idle, 30, 30));
+            assert!(!s.viewed);
+        }
     }
 
     #[test]

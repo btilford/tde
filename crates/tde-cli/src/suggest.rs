@@ -178,6 +178,7 @@ pub(crate) fn newest(config: &Config) -> anyhow::Result<Option<Suggestion>> {
     }
     let (statuses, events) = crate::nav::read_log()?;
     let now = crate::unix_now();
+    let statuses = crate::nav::resumed(&items, &host, &statuses);
     crate::nav::add_agents(
         &mut items,
         &host,
