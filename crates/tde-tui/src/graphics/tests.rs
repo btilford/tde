@@ -209,11 +209,6 @@ fn each_fallback_reason() {
         (d.image, d.reason.as_str()),
         (false, "no reply to the kitty graphics query")
     );
-    let d = decide(Auto, &env(true, Some("on")), || Reply::None);
-    assert_eq!(
-        d.reason,
-        "no reply to the kitty graphics query through tmux"
-    );
     let d = decide(Auto, &env(false, None), || {
         Reply::Error("ENOTSUPPORTED".to_owned())
     });
@@ -222,18 +217,33 @@ fn each_fallback_reason() {
         "{}",
         d.reason
     );
-    let d = decide(Auto, &env(true, Some("all")), || Reply::Ok);
+    let d = decide(Auto, &env(false, None), || Reply::Ok);
     assert_eq!(
         (d.image, d.reason.as_str()),
-        (
-            true,
-            "the terminal answered the kitty graphics query through tmux"
-        )
+        (true, "the terminal answered the kitty graphics query")
     );
 }
 
 #[test]
-fn inside_tmux_only_known_kitty_terminals_are_asked() {
+fn inside_tmux_the_terminal_is_never_queried() {
+    // tmux gives the reply to its active pane: an agent beside tde would get it as
+    // typed text. A known client terminal decides instead.
+    use AgentIconMode::Auto;
+    let never = || -> Reply { panic!("the query must not run inside tmux") };
+    for p in ["on", "all"] {
+        let d = decide(Auto, &env(true, Some(p)), never);
+        assert_eq!(
+            (d.image, d.reason.as_str()),
+            (
+                true,
+                "tmux's client terminal xterm-ghostty draws kitty graphics (not queried)"
+            )
+        );
+    }
+}
+
+#[test]
+fn inside_tmux_only_known_kitty_terminals_get_logos() {
     use AgentIconMode::{Auto, Image};
     let never = || -> Reply { panic!("the query must not run") };
     let mut e = env(true, Some("on"));

@@ -623,7 +623,8 @@ impl JsonSchema for Icons {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentIconMode {
-    /// Draw logos when the terminal answers a kitty graphics query, else text.
+    /// Draw logos when the terminal answers a kitty graphics query (inside tmux, when
+    /// passthrough is on and the client terminal is one known to draw them), else text.
     #[default]
     Auto,
     /// Draw logos without asking the terminal (where one is found).
