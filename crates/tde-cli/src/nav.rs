@@ -744,7 +744,8 @@ fn outlived(items: &[Item], pane: &Item, s: &tde_store::Status) -> bool {
 /// name and history up again (they are read by the id).
 ///
 /// Not for a blocked status (a program the agent started may hold the terminal
-/// and its question must stay), and not where the command is not the status's own
+/// and its question must stay) unless it is of an earlier pane with the same id
+/// (its last event is from before the tmux server started), and not where the command is not the status's own
 /// agent: `aerc` run in the pane of a killed agent is still no agent.
 pub(crate) fn resumed<'a>(
     items: &[Item],
@@ -752,11 +753,7 @@ pub(crate) fn resumed<'a>(
     statuses: &'a Statuses,
 ) -> std::borrow::Cow<'a, Statuses> {
     let took_over = |s: &tde_store::Status| -> Option<i64> {
-        if matches!(s.phase, tde_store::Phase::Blocked { .. })
-            || tde_adapters::conversations::AgentKind::from_name(&s.agent).is_none()
-        {
-            return None;
-        }
+        tde_adapters::conversations::AgentKind::from_name(&s.agent)?;
         let key = s.pane.key()?;
         let id = ItemId::on_host(EntityKind::Pane, host, &key.replacen(':', "/", 1));
         let pane = items.iter().find(|i| i.id.is_pane(&id))?;
@@ -768,7 +765,18 @@ pub(crate) fn resumed<'a>(
         else {
             return None;
         };
+        // A blocked agent may have handed the terminal to a program it started, so
+        // it is replaced only when it is of an earlier pane with this id: its last
+        // event is from before the tmux server started.
+        let earlier_pane = session_of(items, pane)
+            .and_then(|x| match &x.detail {
+                Detail::Session { server_started, .. } => *server_started,
+                _ => None,
+            })
+            .is_some_and(|started| s.last < started);
+        let blocked = matches!(s.phase, tde_store::Phase::Blocked { .. });
         (!pane.is_chrome()
+            && (!blocked || earlier_pane)
             && tde_store::signal::agent_name(command) == s.agent
             && *t > s.last + FOREGROUND_SLACK)
             .then_some(*t)
@@ -787,7 +795,8 @@ pub(crate) fn resumed<'a>(
                 viewed: false,
                 session: None,
                 pane: s.pane.clone(),
-                cwd: s.cwd.clone(),
+                // The new run's directory is not known until it reports.
+                cwd: None,
                 from_rex: s.from_rex,
                 started: t,
                 shell: None,
@@ -2587,6 +2596,36 @@ mod tests {
                 .values()
                 .all(|r| r.session.is_none())
         );
+    }
+
+    /// A blocked status from before the tmux server started is of an earlier pane
+    /// with the same id, so the agent now in it has its row; one from after keeps
+    /// its question.
+    #[test]
+    fn a_blocked_status_of_an_earlier_pane_gives_way_to_the_agent_now_in_it() {
+        let h = HostId::new("host-a");
+        let t = Timeouts::default();
+        let blocked = |at| {
+            Statuses::fold(&[ev(
+                at,
+                "%3",
+                Signal::Blocked {
+                    kind: tde_store::BlockKind::Approval,
+                    message: Some("Bash".into()),
+                },
+            )])
+        };
+        for (at, want) in [(10, tde_core::State::Idle), (550, tde_core::State::Blocked)] {
+            let mut items = tmux_pane(Some(500), false, "claude");
+            started_at(&mut items, 600);
+            let s = blocked(at);
+            let s = resumed(&items, &h, &s);
+            add_agents(&mut items, &h, &s, 610, t);
+            assert_eq!(items[3].state, Some(want), "blocked at {at}");
+            if let Detail::Agent { .. } = items[3].detail {
+                assert_eq!(s.get("tmux:%3").and_then(|x| x.cwd.clone()), None);
+            }
+        }
     }
 
     /// The resumed agent's first event (`SessionStart`, source `resume`) carries the

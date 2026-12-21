@@ -384,7 +384,18 @@ fn hermes(event: &str, p: &Value) -> Option<Signal> {
 /// The opencode plugin in `integrations/opencode/` forwards bus events by type.
 fn opencode(event: &str, p: &Value) -> Option<Signal> {
     Some(match event {
-        "session.created" => Signal::SessionStart,
+        // A task tool's child session opens in the program that already runs in this
+        // pane (the plugin forwards every `session.created`): a sign of life only,
+        // so a sibling blocked on a permission keeps its question.
+        "session.created" => {
+            if p.pointer("/properties/info/parentID")
+                .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+            {
+                Signal::Tool
+            } else {
+                Signal::SessionStart
+            }
+        }
         "session.status" => {
             match p
                 .pointer("/properties/status/type")
@@ -485,6 +496,22 @@ mod tests {
         for source in ["clear", "compact"] {
             assert_eq!(at(Some(source)), Some(Signal::Tool), "{source}");
         }
+    }
+
+    /// opencode's child sessions (a task tool's subagent) open inside the running
+    /// program: only a top-level `session.created` is a start.
+    #[test]
+    fn an_opencode_child_session_is_no_start() {
+        let top = json!({"properties": {"info": {"id": "ses_a"}}});
+        let child = json!({"properties": {"info": {"id": "ses_b", "parentID": "ses_a"}}});
+        assert_eq!(
+            sig("opencode", "session.created", &top),
+            Some(Signal::SessionStart)
+        );
+        assert_eq!(
+            sig("opencode", "session.created", &child),
+            Some(Signal::Tool)
+        );
     }
 
     #[test]

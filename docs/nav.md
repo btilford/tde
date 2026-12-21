@@ -145,7 +145,8 @@ row has the bar (`▌`) in the first column and is drawn bold.
   session start clears what the old process left (a block, a turn, an unseen
   result). A new session id is a new session. An agent that runs as `node` (pi,
   opencode) cannot be told from other programs by its name, and has no row until
-  it reports. A blocked old agent keeps its row and question as before.
+  it reports. A blocked old agent keeps its row and question as before, unless its status is
+  of an earlier pane with the same id (from before the tmux server started).
 
   The nav reads tmux and git again every 5 seconds, all within 4 seconds. A tmux
   read that takes longer keeps the last rows on screen and says why, and the next
