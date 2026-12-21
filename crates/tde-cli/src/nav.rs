@@ -738,7 +738,7 @@ fn outlived(items: &[Item], pane: &Item, s: &tde_store::Status) -> bool {
 /// started after the old status last spoke, so the status is of the old process
 /// and [`outlived`] would drop it, leaving no row until the new one reports. The
 /// new process has reported nothing, so the row claims only what tde knows: idle
-/// since the program started, quiet after a while, never stalled on elapsed time
+/// since the program started, quiet after a while, never silent on elapsed time
 /// alone, with no session, question or name of the old run. Its first event
 /// replaces this, and one that carries the old session id picks that session's
 /// name and history up again (they are read by the id).
@@ -2565,9 +2565,9 @@ mod tests {
             let s = Statuses::fold(&[ev(10, "%3", old)]);
             let (n, state, _) = rows(&s, "claude", 601);
             assert_eq!((n, state), (1, Some(tde_core::State::Idle)));
-            // Silent for hours after: quiet, never stalled.
-            let (_, state, _) = rows(&s, "claude", 600 + t.stalled_after + 60);
-            assert_ne!(state, Some(tde_core::State::Stalled));
+            // Silent for hours after: quiet, never silent.
+            let (_, state, _) = rows(&s, "claude", 600 + t.silent_after + 60);
+            assert_ne!(state, Some(tde_core::State::Silent));
             let (_, state, _) = rows(&s, "claude", 600 + 24 * 3600);
             assert_eq!(state, Some(tde_core::State::Quiet));
         }
