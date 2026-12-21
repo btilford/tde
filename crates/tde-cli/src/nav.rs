@@ -324,8 +324,8 @@ impl TalkCache {
     }
 }
 
-/// The agents whose conversations are read: those done and not seen or stalled
-/// (what wants a look, which `]a` lands on), and the agent under the cursor, `cursor`
+/// The agents whose conversations are read: those done and not seen (which `]a` lands
+/// on) or silent (whose card says what they last said), and the agent under the cursor, `cursor`
 /// on `host`, whatever its state, since the preview float shows what it last
 /// said. Any other agent asks for no read. With no cursor (the float is closed)
 /// [`live_data`] reads no store at all.
@@ -341,7 +341,7 @@ pub(crate) fn talk_wants(
         .filter(|(key, s)| {
             matches!(
                 s.attention(now, t),
-                tde_core::Attention::DoneUnseen | tde_core::Attention::Stalled
+                tde_core::Attention::DoneUnseen | tde_core::Attention::Silent
             ) || cursor.is_some_and(|(h, a)| &Statuses::agent_id(h, key, s) == a)
         })
         .map(|(key, s)| (key.to_owned(), s.agent.clone(), s.since, s.started))
@@ -585,7 +585,7 @@ fn data_with_log(
                 }
                 // Recomputed on every snapshot, so on the same wake as the agents.
                 suggestions = crate::suggest::live(config, &items, host, &events, now);
-                // The status machine's verdict, stalled and done-unseen, for
+                // The status machine's verdict, silent and done-unseen, for
                 // every row; the lens engine takes it as it is.
                 attention = s.attention(host, now, t);
                 viewed = s.viewed(host);
@@ -738,7 +738,7 @@ fn outlived(items: &[Item], pane: &Item, s: &tde_store::Status) -> bool {
 /// started after the old status last spoke, so the status is of the old process
 /// and [`outlived`] would drop it, leaving no row until the new one reports. The
 /// new process has reported nothing, so the row claims only what tde knows: idle
-/// since the program started, quiet after a while, never stalled on elapsed time
+/// since the program started, quiet after a while, never silent on elapsed time
 /// alone, with no session, question or name of the old run. Its first event
 /// replaces this, and one that carries the old session id picks that session's
 /// name and history up again (they are read by the id).
@@ -892,9 +892,9 @@ pub(crate) fn fake_blocked_on(data: Fake, agent: &ItemId, later: bool) -> tde_tu
         }))
 }
 
-/// The silences the status machine goes by: the config's `status.stalled_after`.
+/// The silences the status machine goes by: the config's `status.silent_after`.
 pub(crate) fn timeouts(config: &Config) -> Timeouts {
-    Timeouts::with_stalled(config.status.stalled_after)
+    Timeouts::with_silent(config.status.silent_after)
 }
 
 /// The status log of the last two days, folded.
@@ -972,9 +972,9 @@ pub(crate) fn add_agents(
             },
         )
         .changed_at(match state {
-            // A stalled agent's age is its silence; any other, the phase's age (the
+            // A silent agent's age is its silence; any other, the phase's age (the
             // block's own time is what the card's send guard compares).
-            tde_core::State::Stalled => s.last,
+            tde_core::State::Silent => s.last,
             _ => s.since,
         });
         items.push(if gone { item } else { item.with_state(state) });
@@ -2462,13 +2462,13 @@ mod tests {
     /// An agent killed without `SessionEnd`, then a TUI (`aerc`) or anything else
     /// that sits silent (`sudo` at its prompt, `ssh`, a REPL) run in its pane: the
     /// pane is not idle, but what holds it started after the agent last spoke, so
-    /// it is not the agent. No agent, rather than one stalled forever.
+    /// it is not the agent. No agent, rather than one silent forever.
     #[test]
     fn a_program_started_after_the_agents_last_event_ends_it() {
         let h = HostId::new("host-a");
         let s = Statuses::fold(&[ev(10, "%3", Signal::Working)]);
         let t = Timeouts::default();
-        let later = 10 + t.stalled_after + 60;
+        let later = 10 + t.silent_after + 60;
         for program in ["aerc", "slk", "sudo", "ssh", "python3"] {
             let mut items = tmux_pane(Some(5), false, program);
             started_at(&mut items, 600);
@@ -2520,7 +2520,7 @@ mod tests {
 
     /// A live agent started before it reported anything: run as `node` (pi,
     /// opencode), by a wrapper script, or by `sh -c 'claude; zsh'` (whose group
-    /// leader is the `sh`), it keeps its row, working or stalled as before. A start
+    /// leader is the `sh`), it keeps its row, working or silent as before. A start
     /// read a second or two late (clock ticks, `ps` rounding) is not "after".
     #[test]
     fn a_foreground_from_before_the_agents_events_keeps_it() {
@@ -2535,8 +2535,8 @@ mod tests {
             assert_eq!(items[3].state, Some(tde_core::State::Working), "{program}");
             let mut items = tmux_pane(Some(1), false, program);
             started_at(&mut items, at);
-            add_agents(&mut items, &h, &s, 10 + t.stalled_after, t);
-            assert_eq!(items[3].state, Some(tde_core::State::Stalled), "{program}");
+            add_agents(&mut items, &h, &s, 10 + t.silent_after, t);
+            assert_eq!(items[3].state, Some(tde_core::State::Silent), "{program}");
         }
     }
 
@@ -2565,9 +2565,9 @@ mod tests {
             let s = Statuses::fold(&[ev(10, "%3", old)]);
             let (n, state, _) = rows(&s, "claude", 601);
             assert_eq!((n, state), (1, Some(tde_core::State::Idle)));
-            // Silent for hours after: quiet, never stalled.
-            let (_, state, _) = rows(&s, "claude", 600 + t.stalled_after + 60);
-            assert_ne!(state, Some(tde_core::State::Stalled));
+            // Silent for hours after: quiet, never silent.
+            let (_, state, _) = rows(&s, "claude", 600 + t.silent_after + 60);
+            assert_ne!(state, Some(tde_core::State::Silent));
             let (_, state, _) = rows(&s, "claude", 600 + 24 * 3600);
             assert_eq!(state, Some(tde_core::State::Quiet));
         }
@@ -2700,7 +2700,7 @@ mod tests {
         e.agent = tde_store::signal::SHELL_AGENT.into();
         let s = Statuses::fold(&[e]);
         let t = Timeouts::default();
-        for now in [10 + t.stalled_after, 10 + 24 * 3600] {
+        for now in [10 + t.silent_after, 10 + 24 * 3600] {
             let mut items = tmux_pane(Some(1), false, "aerc");
             started_at(&mut items, 10);
             add_agents(&mut items, &h, &s, now, t);
@@ -3031,7 +3031,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stalled_agents_age_is_its_silence_not_its_turn() {
+    fn a_silent_agents_age_is_its_silence_not_its_turn() {
         let h = HostId::new("host-a");
         let pane = Item::new(
             ItemId::on_host(EntityKind::Pane, &h, "tmux/%3"),
@@ -3043,7 +3043,7 @@ mod tests {
         let s = Statuses::fold(&[ev(0, "%3", Signal::Working), ev(600, "%3", Signal::Tool)]);
         let mut items = vec![pane];
         add_agents(&mut items, &h, &s, 600 + 1300, Timeouts::default());
-        assert_eq!(items[1].state, Some(tde_core::State::Stalled));
+        assert_eq!(items[1].state, Some(tde_core::State::Silent));
         assert_eq!(items[1].changed_at, Some(600), "since its last output");
     }
 }

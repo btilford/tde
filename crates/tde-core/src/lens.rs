@@ -17,13 +17,13 @@
 //!
 //! # Attention order
 //!
-//! Within a section, rows sort by [`Attention`] (needs you, error, stalled, done-unseen,
-//! working, idle, cached), then by age: the most recently active first, rows with no
+//! Within a section, rows sort by [`Attention`] (needs you, error, done-unseen,
+//! working, silent, idle, cached), then by age: the most recently active first, rows with no
 //! activity time last, then by name. A row's attention is the most urgent one among the
 //! item itself and everything under it, so a session shows what its agents need.
 //!
 //! `tde-core` cannot depend on `tde-store`, which holds the status machine, so the
-//! attention the model cannot express ([`Attention::Stalled`], and an unseen
+//! attention the model cannot express ([`Attention::Silent`], and an unseen
 //! [`Attention::DoneUnseen`] the store knows better) comes in through
 //! [`Inputs::attention`]. Without an input an item's attention comes from its
 //! [`State`](crate::kind::State).
@@ -56,12 +56,14 @@ pub enum Attention {
     NeedsYou,
     /// The last turn failed.
     Error,
-    /// Silent for too long while it should be working.
-    Stalled,
     /// Finished, and the user has not looked yet.
     DoneUnseen,
     /// A turn is running.
     Working,
+    /// Working, but tde has heard nothing for `status.silent_after`: an unknown, not
+    /// a warning. Ranks just below working.
+    #[serde(alias = "stalled")]
+    Silent,
     /// Alive, waiting for a prompt.
     Idle,
     /// Nothing live: quiet, or only a saved copy.
@@ -73,9 +75,9 @@ impl Attention {
     pub const ALL: [Self; 7] = [
         Self::NeedsYou,
         Self::Error,
-        Self::Stalled,
         Self::DoneUnseen,
         Self::Working,
+        Self::Silent,
         Self::Idle,
         Self::Cached,
     ];
@@ -86,7 +88,7 @@ impl Attention {
             State::Blocked => Self::NeedsYou,
             State::Error => Self::Error,
             State::Done => Self::DoneUnseen,
-            State::Stalled => Self::Stalled,
+            State::Silent => Self::Silent,
             State::Working => Self::Working,
             State::Idle => Self::Idle,
             State::Quiet => Self::Cached,
@@ -94,17 +96,18 @@ impl Attention {
     }
 
     /// Whether it needs you: the one definition behind `? N need you` on every
-    /// surface. Waiting on you, or in error: what only you can move on. A stalled
-    /// agent and a finished one not seen are counted on their own
-    /// ([`Attention::wants_a_look`]), never in this.
+    /// surface. Waiting on you, or in error: what only you can move on. A finished
+    /// agent not seen is counted on its own ([`Attention::wants_a_look`]), never in
+    /// this, and a silent one is counted in neither.
     pub const fn needs_you(self) -> bool {
         matches!(self, Self::NeedsYou | Self::Error)
     }
 
-    /// Whether it is worth a look though it waits on no one: stalled, or done and
-    /// not seen. Counted beside need you, and on the `]a` walk after it.
+    /// Whether it is worth a look though it waits on no one: done and not seen.
+    /// Counted beside need you, and on the `]a` walk after it. A silent agent is
+    /// not: tde has no evidence of a problem, only of no news.
     pub const fn wants_a_look(self) -> bool {
-        matches!(self, Self::Stalled | Self::DoneUnseen)
+        matches!(self, Self::DoneUnseen)
     }
 
     /// The name tde shows, for example `needs you`.
@@ -112,7 +115,7 @@ impl Attention {
         match self {
             Self::NeedsYou => "needs you",
             Self::Error => "error",
-            Self::Stalled => "stalled",
+            Self::Silent => "silent",
             Self::DoneUnseen => "done, unseen",
             Self::Working => "working",
             Self::Idle => "idle",
@@ -610,7 +613,7 @@ fn check_unique<'a>(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inputs {
     /// Attention that replaces what an item's state implies: the status machine's
-    /// stalled and done-unseen verdicts.
+    /// silent and done-unseen verdicts.
     pub attention: BTreeMap<ItemId, Attention>,
     /// The tags on items, for `groups:` entries that match by tag.
     pub tags: BTreeMap<ItemId, BTreeSet<String>>,
@@ -1252,6 +1255,32 @@ fn item_path(item: &Item) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn silent_ranks_just_below_working_and_is_not_attention() {
+        let all = Attention::ALL;
+        let at = |a: Attention| all.iter().position(|x| *x == a).expect("listed");
+        assert_eq!(at(Attention::Silent), at(Attention::Working) + 1);
+        assert_eq!(at(Attention::Idle), at(Attention::Silent) + 1);
+        assert!(Attention::Working < Attention::Silent && Attention::Silent < Attention::Idle);
+        assert!(!Attention::Silent.needs_you());
+        assert!(!Attention::Silent.wants_a_look());
+        assert!(Attention::DoneUnseen.wants_a_look());
+        assert_eq!(Attention::from_state(State::Silent), Attention::Silent);
+        assert_eq!(Attention::Silent.label(), "silent");
+    }
+
+    #[test]
+    fn silent_attention_is_written_silent_and_the_old_stalled_is_still_read() {
+        assert_eq!(
+            serde_json::to_string(&Attention::Silent).expect("ser"),
+            "\"silent\""
+        );
+        for text in ["\"silent\"", "\"stalled\""] {
+            let a: Attention = serde_json::from_str(text).expect(text);
+            assert_eq!(a, Attention::Silent);
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -1262,7 +1291,7 @@ mod tests {
             Attention::NeedsYou,
             Attention::Idle,
             Attention::DoneUnseen,
-            Attention::Stalled,
+            Attention::Silent,
             Attention::Error,
         ];
         shuffled.sort();
@@ -1278,7 +1307,7 @@ mod tests {
         for a in [
             Attention::NeedsYou,
             Attention::Error,
-            Attention::Stalled,
+            Attention::Silent,
             Attention::DoneUnseen,
             Attention::Working,
             Attention::Idle,

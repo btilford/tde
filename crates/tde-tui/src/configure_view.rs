@@ -777,7 +777,7 @@ fn swatch_lines(p: &Preview, look: &Look, iw: usize) -> Vec<Spans> {
     let mut row1 = st(State::Blocked, "blocked");
     row1.extend(st(State::Done, "done"));
     row1.extend(st(State::Working, "working"));
-    row1.extend(st(State::Stalled, "stalled"));
+    row1.extend(st(State::Silent, "silent"));
     let mut row2 = st(State::Idle, "idle");
     row2.extend(st(State::Error, "error"));
     row2.extend(st(State::Quiet, "quiet"));

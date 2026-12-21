@@ -104,7 +104,7 @@ fn rows_in_a_section_sort_newest_activity_first() {
 }
 
 #[test]
-fn stalled_and_done_unseen_come_in_as_inputs() {
+fn silent_and_done_unseen_come_in_as_inputs() {
     let graph = personal();
     let agent =
         |host: &str, pane: &str| ItemId::on_host(EntityKind::Agent, &HostId::new(host), pane);
@@ -113,21 +113,41 @@ fn stalled_and_done_unseen_come_in_as_inputs() {
     // (the store decides that and says it is idle now).
     inputs
         .attention
-        .insert(agent("host-c", "%1"), Attention::Stalled);
+        .insert(agent("host-c", "%1"), Attention::Silent);
     inputs
         .attention
         .insert(agent("host-a", "%3"), Attention::Idle);
     let v = Lenses::default()
         .apply("status-agent", &graph, &inputs)
         .expect("lens");
-    assert_eq!(labels(&v.sections), ["needs you", "stalled", "idle"]);
+    assert_eq!(labels(&v.sections), ["needs you", "silent", "idle"]);
     // The override reaches the session that holds the agent.
     let v = Lenses::default()
         .apply("work-item-session", &graph, &inputs)
         .expect("lens");
     let none = section(&v.sections, "no work item");
-    assert_eq!(names(&none.rows)[0], "api-gateway-tests");
-    assert_eq!(none.rows[0].attention, Attention::Stalled);
+    // The session's own state is working, which outranks a silent agent under it:
+    // silent is working tde cannot see, below working, so the session reads working.
+    let row = none
+        .rows
+        .iter()
+        .find(|r| r.name == "api-gateway-tests")
+        .expect("the session holding the silent agent");
+    assert_eq!(row.attention, Attention::Working);
+    // An override that is more urgent than the session's own state does reach it.
+    let mut inputs = Inputs::default();
+    inputs
+        .attention
+        .insert(agent("host-c", "%1"), Attention::DoneUnseen);
+    let v = Lenses::default()
+        .apply("work-item-session", &graph, &inputs)
+        .expect("lens");
+    let row = section(&v.sections, "no work item")
+        .rows
+        .iter()
+        .find(|r| r.name == "api-gateway-tests")
+        .expect("the session");
+    assert_eq!(row.attention, Attention::DoneUnseen);
 }
 
 #[test]

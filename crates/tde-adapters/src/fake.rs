@@ -35,9 +35,9 @@ pub struct Fake {
     card: bool,
 }
 
-/// The agent the nav and card samples show as stalled: the nav board's `pi review` in
+/// The agent the nav and card samples show as silent: the nav board's `pi review` in
 /// `cli`, working but silent for 25 minutes.
-pub const FAKE_STALLED_AGENT: &str = "agent:host-a:%12";
+pub const FAKE_SILENT_AGENT: &str = "agent:host-a:%12";
 
 /// The agent the sample world has moved on by the time it is read again: `web`'s
 /// claude, asking a new question ([`FAKE_MOVED_ON_MESSAGE`]). `tde portal --fake`'s
@@ -1126,7 +1126,7 @@ fn nav(b: &mut Builder) {
     let cli_s = b.session("host-a", "tmux", "cli", &wt_cli, State::Working);
     for (pane, program, ago, state) in [
         ("%11", "claude", MINUTE, State::Working),
-        ("%12", "pi", 25 * MINUTE, State::Stalled),
+        ("%12", "pi", 25 * MINUTE, State::Silent),
     ] {
         b.agent_in(
             "host-a",

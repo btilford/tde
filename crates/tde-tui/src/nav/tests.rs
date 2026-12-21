@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use tde_adapters::fake::{FAKE_NOW, FAKE_STALLED_AGENT};
+use tde_adapters::fake::{FAKE_NOW, FAKE_SILENT_AGENT};
 use tde_adapters::{Adapter, Fake};
 use tde_core::{EntityKind, Graph, IconSet, ItemId, KeysConfig, ProfileFilter, State, Theme};
 use unicode_width::UnicodeWidthStr;
@@ -110,17 +110,17 @@ fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
     // old-flags, left in a removed worktree, is under no project: last.
     assert_eq!(
         names(0),
-        ["web", "cli", "api-docs-sync", "infra", "old-flags"]
+        ["web", "api-docs-sync", "cli", "infra", "old-flags"]
     );
     // tools-lint, the linked worktree workmux named `<icon> tools-lint`, is under
     // the tools project by its own name.
     assert_eq!(names(1), ["api-refactor", "tools", "tools-lint"]);
-    // Two blocked need you; one stalled (decision 50) and one done and not seen
-    // want a look, counted beside it.
+    // Two blocked need you; one done and not seen wants a look, counted beside it.
+    // The silent one is neither: it is not counted at all.
     assert_eq!(n.model().need_you, 2);
     assert_eq!(n.need_you(), 2);
-    assert_eq!(n.wants_a_look(), (1, 1));
-    let cli_block = &n.model().groups[0].blocks[1];
+    assert_eq!(n.wants_a_look(), 1);
+    let cli_block = &n.model().groups[0].blocks[2];
     assert_eq!(
         cli_block.agents.len(),
         2,
@@ -128,8 +128,8 @@ fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
     );
     assert_eq!(
         cli_block.agents[0].attention,
-        Attention::Stalled,
-        "the stalled one leads"
+        Attention::Silent,
+        "the silent one leads"
     );
 }
 
@@ -146,13 +146,13 @@ fn every_lens_builds_and_a_lens_row_of_agents_keeps_only_that_agent() {
     let names: Vec<&str> = first.blocks.iter().map(|b| b.name.as_str()).collect();
     assert_eq!(names, ["api-refactor", "web"]);
     // cli's two agents are under one status header, so one block with both.
-    let stalled = n
+    let silent = n
         .model()
         .groups
         .iter()
-        .find(|g| g.label == "STALLED")
-        .expect("stalled header");
-    assert_eq!(stalled.blocks[0].agents.len(), 1);
+        .find(|g| g.label == "SILENT")
+        .expect("silent header");
+    assert_eq!(silent.blocks[0].agents.len(), 1);
 }
 
 #[test]
@@ -383,7 +383,7 @@ fn a_done_agent_with_a_conversation_gives_the_float_its_answer_and_no_row_text()
     // The row is its one line: no answer under it (story tde-nav-float-preview).
     let text = screen(&mut n, 38, 60);
     assert!(!text.contains("Docs are synced"), "{text}");
-    assert!(under_docs(&text).contains("infra"), "{text}");
+    assert!(under_docs(&text).contains("cli"), "{text}");
 }
 
 /// A seen done agent under the cursor gives the float its conversation's text, as
@@ -433,12 +433,12 @@ fn an_ambiguous_conversation_says_nothing_rather_than_the_wrong_text() {
 }
 
 #[test]
-fn a_stalled_agent_gives_the_float_what_it_last_said_and_its_row_what_to_do() {
+fn a_silent_agent_gives_the_float_what_it_last_said_and_its_row_what_to_do() {
     let mut n = nav();
     let mut d = data();
-    let stalled = id(FAKE_STALLED_AGENT);
+    let silent = id(FAKE_SILENT_AGENT);
     d.runs.insert(
-        stalled.clone(),
+        silent.clone(),
         crate::talk::Run {
             program: "pi".to_owned(),
             session: Some("pi-1".to_owned()),
@@ -452,7 +452,7 @@ fn a_stalled_agent_gives_the_float_what_it_last_said_and_its_row_what_to_do() {
         ..crate::talk::Talk::default()
     });
     n.set_data(d);
-    on_agent(&mut n, "session:host-a:tmux/cli", &stalled.to_string());
+    on_agent(&mut n, "session:host-a:tmux/cli", &silent.to_string());
     assert_eq!(
         answer(&n),
         Some(crate::peek::Answer::Said(
@@ -461,18 +461,18 @@ fn a_stalled_agent_gives_the_float_what_it_last_said_and_its_row_what_to_do() {
     );
     let text = screen(&mut n, 36, 60);
     assert!(!text.contains("Running"), "{text}");
-    assert!(text.contains("quiet · ⏎ jump"), "{text}");
+    assert!(text.contains("no output · ⏎ jump"), "{text}");
 }
 
-/// A stalled agent whose last answer ends in a question: its card says it asked,
+/// A silent agent whose last answer ends in a question: its card says it asked,
 /// never the question itself, which is the float's.
 #[test]
-fn a_stalled_agent_that_asked_says_so_on_its_card() {
+fn a_silent_agent_that_asked_says_so_on_its_card() {
     let mut n = nav();
     let mut d = data();
-    let stalled = id(FAKE_STALLED_AGENT);
+    let silent = id(FAKE_SILENT_AGENT);
     d.runs.insert(
-        stalled.clone(),
+        silent.clone(),
         crate::talk::Run {
             program: "pi".to_owned(),
             session: Some("pi-1".to_owned()),
@@ -486,7 +486,7 @@ fn a_stalled_agent_that_asked_says_so_on_its_card() {
         ..crate::talk::Talk::default()
     });
     n.set_data(d);
-    on_agent(&mut n, "session:host-a:tmux/cli", &stalled.to_string());
+    on_agent(&mut n, "session:host-a:tmux/cli", &silent.to_string());
     // Wide: it asked, and what answers it: reply, jump, and peek to read it.
     let text = screen(&mut n, 60, 60);
     assert!(!text.contains("slow ones"), "{text}");
@@ -650,14 +650,14 @@ fn no_row_shows_last_lines_and_an_unlinked_agent_gives_the_float_its_screen() {
     assert_eq!(spot.head.answer, crate::peek::Answer::Screen);
     assert_eq!(spot.head.state, Some(State::Done));
     let text = screen(&mut n, 38, 60);
-    assert!(under_docs(&text).contains("infra"), "{text}");
+    assert!(under_docs(&text).contains("cli"), "{text}");
     let mut d = data();
     d.viewed.insert(id(DOCS_AGENT));
     n.set_data(d);
     assert_eq!(
         n.model().need_you,
         2,
-        "two blocked need you (stalled and done want a look)"
+        "two blocked need you (a done one only wants a look)"
     );
 }
 
@@ -884,7 +884,7 @@ fn a_named_agent_is_found_and_called_by_its_name() {
     assert!(!text.contains("tools"), "{text}");
     n.key(Key::Esc);
     n.key(Key::Esc);
-    on_agent(&mut n, STALLED_BLOCK, "agent:host-a:%11");
+    on_agent(&mut n, SILENT_BLOCK, "agent:host-a:%11");
     match n.key(Key::Enter) {
         NavOutcome::Run(NavRequest::Jump(t)) => assert_eq!(t.name, "ui-port in cli"),
         other => panic!("{other:?}"),
@@ -1945,7 +1945,7 @@ fn the_footer_counts_what_the_needs_you_header_counts() {
         .find(|g| g.key == SectionKey::Status(Attention::NeedsYou))
         .expect("needs you");
     // Blocked and error agents need you: the status lens gives each its header, and
-    // the footer counts them; stalled and done-unseen have headers of their own.
+    // the footer counts them; silent and done-unseen have headers of their own.
     let counted: usize = n
         .model()
         .groups
@@ -2028,12 +2028,12 @@ fn the_footer_fits_34_columns() {
 }
 
 #[test]
-fn condensed_takes_the_worst_agents_state_and_age_and_says_stalled() {
+fn condensed_takes_the_worst_agents_state_and_age_and_says_silent() {
     let mut n = nav().with_dense(true);
     let text = screen(&mut n, 34, 30);
     let row = text.lines().find(|l| l.contains("cli")).expect("row");
-    // pi stalled 25m leads, not claude working 1m.
-    assert!(row.contains("stalled") && row.contains("25m"), "{row}");
+    // pi silent 25m leads, not claude working 1m.
+    assert!(row.contains("silent") && row.contains("25m"), "{row}");
 }
 
 #[test]
@@ -2154,7 +2154,7 @@ fn the_phone_reserves_no_hint_rows_and_its_headers_take_the_worst_agents_age() {
         .filter(|l| l.left.iter().any(|s| s.text.contains("⏎ jump")))
         .count();
     // The two blocked cards carry their own; no other row has a hint line (the
-    // cursor is on a block head, so the stalled agent is its row alone).
+    // cursor is on a block head, so the silent agent is its row alone).
     assert_eq!(hints, 2, "{lines:#?}");
     // No two blank rows in a row.
     let blank = |l: &NavLine| l.left.iter().all(|s| s.text.trim().is_empty()) && l.right.is_empty();
@@ -2164,9 +2164,9 @@ fn the_phone_reserves_no_hint_rows_and_its_headers_take_the_worst_agents_age() {
     );
     let text = screen(&mut n, 50, 60);
     let cli_block = text.lines().find(|l| l.contains("cli")).expect("cli");
-    assert!(cli_block.contains("25m"), "stalled pi leads: {cli_block}");
+    assert!(cli_block.contains("25m"), "silent pi leads: {cli_block}");
     // On an agent row, its hints show.
-    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_STALLED_AGENT);
+    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_SILENT_AGENT);
     assert!(screen(&mut n, 50, 60).contains("⏎ jump · r reply"));
 }
 
@@ -2296,7 +2296,7 @@ fn the_phone_footer_offers_r_reply_only_where_r_replies() {
     assert!(foot.contains("r reply"), "a question: {foot}");
 }
 
-const STALLED_BLOCK: &str = "session:host-a:tmux/cli";
+const SILENT_BLOCK: &str = "session:host-a:tmux/cli";
 
 fn press(n: &mut Nav, keys: &str) {
     for c in keys.chars() {
@@ -2310,17 +2310,17 @@ fn at(n: &Nav) -> String {
 }
 
 #[test]
-fn bracket_a_steps_through_blocked_stalled_then_done_unseen_across_hosts() {
+fn bracket_a_steps_through_blocked_then_done_unseen_across_hosts_and_skips_silent() {
     let mut n = nav();
     let mut seen = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..3 {
         press(&mut n, "]a");
         seen.push(at(&n));
     }
     assert_eq!(
         seen,
-        [WEB_AGENT, REFACTOR_AGENT, FAKE_STALLED_AGENT, DOCS_AGENT],
-        "blocked on host-a, blocked on host-b, stalled, then done and not seen"
+        [WEB_AGENT, REFACTOR_AGENT, DOCS_AGENT],
+        "blocked on host-a, blocked on host-b, then done and not seen; never silent"
     );
     // And round again: the walk wraps.
     press(&mut n, "]a");
@@ -2329,7 +2329,13 @@ fn bracket_a_steps_through_blocked_stalled_then_done_unseen_across_hosts() {
     press(&mut n, "[a");
     assert_eq!(at(&n), DOCS_AGENT);
     press(&mut n, "[a");
-    assert_eq!(at(&n), FAKE_STALLED_AGENT);
+    assert_eq!(at(&n), REFACTOR_AGENT);
+    assert!(
+        !n.attention_list()
+            .iter()
+            .any(|(a, _)| a.to_string() == FAKE_SILENT_AGENT),
+        "a silent agent is on no walk"
+    );
 }
 
 #[test]
@@ -2438,7 +2444,7 @@ fn nothing_needing_you_says_so() {
 /// that need you in one block, next to each other in the walk.
 fn two_waiting_in_cli(dense: bool) -> Nav {
     let cli: Vec<ItemId> = nav()
-        .block(&id(STALLED_BLOCK))
+        .block(&id(SILENT_BLOCK))
         .expect("cli")
         .agents
         .iter()
@@ -2497,7 +2503,7 @@ fn condensed_steps_through_two_waiting_agents_of_one_block_as_full_does() {
 fn condensed_answers_the_agent_the_walk_landed_on_not_the_blocks_lead() {
     let mut n = two_waiting_in_cli(true);
     let lead = n
-        .block(&id(STALLED_BLOCK))
+        .block(&id(SILENT_BLOCK))
         .and_then(|b| b.lead())
         .map(|a| a.id.clone())
         .expect("lead");
@@ -2507,18 +2513,20 @@ fn condensed_answers_the_agent_the_walk_landed_on_not_the_blocks_lead() {
     assert_eq!(n.status(), Some("2 of 4 need you · cli"));
     // Off the block, its row stands for its lead again.
     press(&mut n, "]a");
-    assert_ne!(n.cursor(), Some(&LineKey::Block(id(STALLED_BLOCK))));
+    assert_ne!(n.cursor(), Some(&LineKey::Block(id(SILENT_BLOCK))));
 }
 
 #[test]
-fn condensed_lands_on_the_block_and_a_stalled_agent_is_orange_with_its_word() {
+fn condensed_row_of_a_silent_agent_says_it_in_a_word() {
     let mut n = nav();
     n.dense = true;
     n.settle();
-    press(&mut n, "]a]a]a");
-    assert_eq!(n.cursor(), Some(&LineKey::Block(id(STALLED_BLOCK))));
+    // The `]a` walk never stops on a silent agent, so a filter takes the cursor there.
+    press(&mut n, "/cli");
+    let _ = n.key(Key::Enter);
+    assert_eq!(n.cursor(), Some(&LineKey::Block(id(SILENT_BLOCK))));
     let s = screen(&mut n, 34, 30);
-    assert!(s.contains("stalled"), "{s}");
+    assert!(s.contains("silent"), "{s}");
 }
 
 #[test]
@@ -2635,7 +2643,7 @@ fn an_agent_in_error_counts_in_the_footer_the_header_and_the_cycle() {
         .into_iter()
         .map(|mut i| {
             let agent = matches!(i.detail, tde_core::Detail::Agent { .. });
-            // The working agent beside cli's stalled one, on a host that answers.
+            // The working agent beside cli's silent one, on a host that answers.
             if agent && i.id.as_str() == "agent:host-a:%11" {
                 i.state = Some(State::Error);
                 flipped = true;
@@ -2720,39 +2728,39 @@ fn a_plain_pane_gives_the_float_its_own_screen() {
 }
 
 #[test]
-fn a_stalled_agent_has_a_one_line_card_of_what_to_act_on() {
+fn a_silent_agent_has_a_one_line_card_of_what_to_act_on() {
     let mut n = nav();
     assert!(
         !screen(&mut n, 50, 50).contains("no output"),
         "off the cursor, the row alone"
     );
-    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_STALLED_AGENT);
+    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_SILENT_AGENT);
     for w in [34_u16, 50, 80] {
         let text = screen(&mut n, w, 50);
-        assert!(text.contains("quiet · ⏎"), "{w}:\n{text}");
+        assert!(text.contains("no output · ⏎"), "{w}:\n{text}");
     }
-    // Nothing to answer: no choices, and the age is the stalled agent's own.
+    // Nothing to answer: no choices, and the age is the silent agent's own.
     let text = screen(&mut n, 50, 50);
-    let row = text.lines().find(|l| l.contains("stalled")).expect("row");
+    let row = text.lines().find(|l| l.contains("silent")).expect("row");
     assert!(row.contains("25m"), "{row}");
 }
 
-/// Story tde-nav-live-noise, finding 4: a stalled agent is one row. The line under
+/// Story tde-nav-live-noise, finding 4: a silent agent is one row. The line under
 /// it is its action and repeats none of the row (no glyph, program or age), so it
 /// never reads as a second agent in the session.
 #[test]
-fn a_stalled_agent_is_one_row_and_its_card_repeats_none_of_it() {
+fn a_silent_agent_is_one_row_and_its_card_repeats_none_of_it() {
     let mut n = nav();
-    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_STALLED_AGENT);
+    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_SILENT_AGENT);
     let text = screen(&mut n, 50, 50);
     let lines: Vec<&str> = text.lines().collect();
     let at = lines
         .iter()
-        .position(|l| l.contains("pi") && l.contains("stalled"))
-        .expect("the stalled row");
+        .position(|l| l.contains("pi") && l.contains("silent"))
+        .expect("the silent row");
     let card = lines[at + 1];
-    assert!(card.contains("quiet · ⏎ jump"), "{card}");
-    for repeated in ["pi", "25m", "⌛", "⏳", "stalled"] {
+    assert!(card.contains("no output · ⏎ jump"), "{card}");
+    for repeated in ["pi", "25m", "⌛", "⏳", "silent"] {
         assert!(!card.contains(repeated), "`{repeated}` again in `{card}`");
     }
     let rows = lines
@@ -2827,17 +2835,17 @@ fn with_the_float_open_the_footer_says_close_and_go() {
     assert!(!mode_line(&n, 38).text(38).contains("close"));
 }
 
-/// With the float closed the stalled row's hint offers it; the phone's footer too.
+/// With the float closed the silent row's hint offers it; the phone's footer too.
 #[test]
 fn a_closed_float_is_offered_in_the_row_hint_and_the_phone_footer() {
     let mut n = nav();
-    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_STALLED_AGENT);
+    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_SILENT_AGENT);
     let text = screen(&mut n, 42, 50);
-    assert!(text.contains("quiet · ⏎ jump · p peek"), "{text}");
+    assert!(text.contains("no output · ⏎ jump · p peek"), "{text}");
     n.set_peek_open(true);
     let text = screen(&mut n, 42, 50);
     assert!(
-        text.contains("quiet · ⏎ jump") && !text.contains("p peek"),
+        text.contains("no output · ⏎ jump") && !text.contains("p peek"),
         "{text}"
     );
     let n = nav().with_phone(true);
@@ -2858,18 +2866,18 @@ fn an_unbound_float_key_gives_no_hint() {
     assert!(!f.contains(" go"), "{f}");
 }
 
-/// The stalled card's hint on the cursor is drawn as its row is, bold, whichever
+/// The silent card's hint on the cursor is drawn as its row is, bold, whichever
 /// way the cursor came to it: a filter and `j`, or `]a` (story
 /// tde-nav-float-polish: it was bold in one shot and dim in another).
 #[test]
-fn a_stalled_hint_is_bold_on_the_cursor_however_it_got_there() {
+fn a_silent_hint_is_bold_on_the_cursor_however_it_got_there() {
     let bold_hint = |n: &mut Nav| -> Option<bool> {
         let area = Rect::new(0, 0, 42, 40);
         let mut buf = Buffer::empty(area);
         render_nav(n, &look(), area, &mut buf);
         (0..40).find_map(|y| {
             let line: String = (0..42u16).map(|x| buf[(x, y)].symbol()).collect();
-            (line.contains("quiet ·") || line.contains("asked ·")).then(|| {
+            (line.contains("no output ·") || line.contains("asked ·")).then(|| {
                 // The `j` of `jump`, the only `j` on the hint's row.
                 (0..42).any(|x| {
                     buf[(x, y)].symbol() == "j"
@@ -2888,15 +2896,17 @@ fn a_stalled_hint_is_bold_on_the_cursor_however_it_got_there() {
     let _ = n.key(Key::Char('j'));
     assert_eq!(bold_hint(&mut n), Some(true), "filter and j");
     let mut n = nav();
-    let stalled = id(FAKE_STALLED_AGENT).to_string();
-    for _ in 0..12 {
-        if at(&n) == stalled {
+    let silent = id(FAKE_SILENT_AGENT).to_string();
+    let line = LineKey::Agent(id(SILENT_BLOCK), id(FAKE_SILENT_AGENT));
+    for _ in 0..40 {
+        if n.cursor() == Some(&line) {
             break;
         }
-        press(&mut n, "]a");
+        press(&mut n, "j");
     }
-    assert_eq!(at(&n), stalled);
-    assert_eq!(bold_hint(&mut n), Some(true), "]a");
+    assert_eq!(n.cursor(), Some(&line));
+    assert_eq!(at(&n), silent);
+    assert_eq!(bold_hint(&mut n), Some(true), "j");
 }
 
 /// The phone's float wears the phone nav's frame: its title says which row of
@@ -2906,7 +2916,7 @@ fn a_stalled_hint_is_bold_on_the_cursor_however_it_got_there() {
 fn the_phone_float_wears_the_phone_navs_frame() {
     let mut n = nav().with_phone(true);
     n.set_peek_inline(true);
-    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_STALLED_AGENT);
+    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_SILENT_AGENT);
     n.set_peek_open(true);
     let (at, of) = n.cursor_place().expect("a place");
     assert!(at >= 1 && at <= of, "{at}/{of}");
@@ -3468,7 +3478,7 @@ fn closing(out: &NavOutcome) -> Vec<(String, bool)> {
 #[test]
 fn x_closes_the_agents_pane_after_asking_and_capital_x_does_not_ask() {
     let mut n = nav();
-    let cli = n.block(&id(STALLED_BLOCK)).expect("cli").clone();
+    let cli = n.block(&id(SILENT_BLOCK)).expect("cli").clone();
     let agent = cli
         .agents
         .iter()
@@ -3477,7 +3487,7 @@ fn x_closes_the_agents_pane_after_asking_and_capital_x_does_not_ask() {
         .clone();
     let pane = agent.pane.clone().expect("pane");
     assert!(cli.all_panes.len() > 1, "{:?}", cli.all_panes);
-    on_agent(&mut n, STALLED_BLOCK, agent.id.as_str());
+    on_agent(&mut n, SILENT_BLOCK, agent.id.as_str());
     assert_eq!(n.key(Key::Char('x')), NavOutcome::Continue);
     assert_eq!(
         n.confirm(),
@@ -3489,11 +3499,11 @@ fn x_closes_the_agents_pane_after_asking_and_capital_x_does_not_ask() {
     n.key(Key::Char('x'));
     let out = n.key(Key::Char('y'));
     assert_eq!(closing(&out), [(pane.as_str().to_owned(), false)]);
-    on_agent(&mut n, STALLED_BLOCK, agent.id.as_str());
+    on_agent(&mut n, SILENT_BLOCK, agent.id.as_str());
     let out = n.key(Key::Char('X'));
     assert_eq!(closing(&out), [(pane.as_str().to_owned(), false)]);
     // A click while it waits keeps it, and does nothing else.
-    on_agent(&mut n, STALLED_BLOCK, agent.id.as_str());
+    on_agent(&mut n, SILENT_BLOCK, agent.id.as_str());
     n.key(Key::Char('x'));
     assert_eq!(n.click(0, 0, true), NavOutcome::Continue);
     assert_eq!(n.confirm(), None);
@@ -3669,7 +3679,7 @@ fn beside_the_navs_own_pane_x_closes_the_pane_and_the_session_always_asks() {
 #[test]
 fn prune_closes_only_the_gone_panes_of_a_session_that_still_has_live_ones() {
     let mut n = nav();
-    let cli = n.block(&id(STALLED_BLOCK)).expect("cli").clone();
+    let cli = n.block(&id(SILENT_BLOCK)).expect("cli").clone();
     let gone = cli
         .agents
         .iter()
@@ -3693,7 +3703,7 @@ fn prune_closes_only_the_gone_panes_of_a_session_that_still_has_live_ones() {
         "{closed:?}"
     );
     assert!(
-        !closed.iter().any(|(i, _)| i == STALLED_BLOCK),
+        !closed.iter().any(|(i, _)| i == SILENT_BLOCK),
         "the session stays: {closed:?}"
     );
 }
@@ -3704,35 +3714,46 @@ fn prune_closes_only_the_gone_panes_of_a_session_that_still_has_live_ones() {
 fn the_footer_says_what_wants_a_look_beside_the_count_when_there_is_room() {
     let n = nav();
     let wide = mode_line(&n, 80).text(80);
-    assert!(wide.contains("? 2 need you · 1 stalled · 1 done"), "{wide}");
-    // Narrower, the extras go to glyphs beside the long count, in each icon set.
+    assert!(wide.contains("? 2 need you · 1 done"), "{wide}");
+    assert!(
+        !wide.contains("silent"),
+        "a silent agent is not counted: {wide}"
+    );
+    // Narrower, the extra goes to a glyph beside the long count, in each icon set.
     for icons in [IconSet::Unicode, IconSet::Ascii, IconSet::Nerd] {
-        let mid = mode_line_with(&n, icons, 44).text(44);
-        let (stalled, done) = (icons.state(State::Stalled), icons.state(State::Done));
+        let mid = mode_line_with(&n, icons, 40).text(40);
+        let done = icons.state(State::Done);
         assert!(
-            mid.contains(&format!("? 2 need you {stalled}1 {done}1")),
+            mid.contains(&format!("? 2 need you {done}1")),
             "{icons:?}: {mid}"
         );
         assert!(mid.contains("? keys") && mid.contains("]a next"), "{mid}");
     }
-    // The sidebar (42 columns, 38 inside): the long count alone beats glyphs
-    // beside the short one, and every hint is kept.
+    // The sidebar (42 columns, 38 inside) has room for the glyph and every hint.
     let side = mode_line(&n, 38).text(38);
-    assert!(
-        side.contains("? 2 need you") && !side.contains('◑'),
-        "{side}"
-    );
+    assert!(side.contains("? 2 need you ✓1"), "{side}");
     assert!(
         side.contains("? keys") && side.contains("]a next"),
         "{side}"
     );
-    // Only where the long count would cost a hint does the short one take glyphs.
-    let tight = mode_line(&n, 34).text(34);
-    assert!(tight.contains("? 2 ◑1 ✓1"), "{tight}");
+    // A little narrower, the long count alone beats glyphs beside the short one, and
+    // every hint is kept.
+    let snug = mode_line(&n, 36).text(36);
+    assert!(
+        snug.contains("? 2 need you") && !snug.contains('✓'),
+        "{snug}"
+    );
+    assert!(
+        snug.contains("? keys") && snug.contains("]a next"),
+        "{snug}"
+    );
+    // Only where the long count would cost a hint does the short one take the glyph.
+    let tight = mode_line(&n, 32).text(32);
+    assert!(tight.contains("? 2 ✓1"), "{tight}");
     assert!(tight.contains("]a next"), "{tight}");
     // Too narrow for those: the hints stay, the extras go.
     let narrow = mode_line(&n, 26).text(26);
-    assert!(!narrow.contains('◑'), "{narrow}");
+    assert!(!narrow.contains('✓'), "{narrow}");
     assert!(narrow.contains("keys"), "the hint stays: {narrow}");
 }
 
@@ -5101,7 +5122,7 @@ fn an_agent_is_renamed_only_when_idle_and_other_rows_say_why_not() {
         n.status()
     );
     // Working: busy, try later.
-    on_agent(&mut n, STALLED_BLOCK, "agent:host-a:%11");
+    on_agent(&mut n, SILENT_BLOCK, "agent:host-a:%11");
     n.key(Key::Char('R'));
     assert!(n.input().is_none());
     assert!(
@@ -5308,8 +5329,8 @@ fn a_rename_lines_footer_keeps_its_keys_and_a_refusal_stands_out() {
     );
     assert!(!foot.contains("need you"), "the short count: {foot}");
     n.key(Key::Esc);
-    // Busy: refused, in the attention tone.
-    on_agent(&mut n, STALLED_BLOCK, "agent:host-a:%11");
+    // Busy: refused, in the warning tone.
+    on_agent(&mut n, SILENT_BLOCK, "agent:host-a:%11");
     n.key(Key::Char('R'));
     assert!(n.warned());
     let busy = n.status().expect("why").to_owned();
@@ -5318,7 +5339,7 @@ fn a_rename_lines_footer_keeps_its_keys_and_a_refusal_stands_out() {
     let style = style_at(&mut n, "busy:");
     assert_eq!(
         style.fg,
-        look().state(tde_core::State::Stalled).fg,
+        look().warn().fg,
         "a refusal is drawn in the attention tone: {busy}"
     );
     assert_ne!(style.fg, style_at_muted(), "not dim: {busy}");
@@ -5351,7 +5372,7 @@ fn an_agent_name_that_claude_would_misread_keeps_the_line_open() {
         n.key(Key::Esc);
     }
     // Another agent's refusal fits the default 34-column nav.
-    on_agent(&mut n, STALLED_BLOCK, "agent:host-a:%12");
+    on_agent(&mut n, SILENT_BLOCK, "agent:host-a:%12");
     n.key(Key::Char('R'));
     assert!(n.input().is_none());
     let why = n.status().unwrap_or_default().to_owned();
@@ -5392,4 +5413,42 @@ fn a_rex_pane_row_renames_its_block_and_says_block() {
         "{}",
         input_text(&n, 38)
     );
+}
+
+/// On 16 colors silent falls to working's yellow: it must read calmer, so it is
+/// dimmed and never bold, on the cursor's row too.
+#[test]
+fn on_16_colors_silent_is_dim_and_never_bold_even_under_the_cursor() {
+    use ratatui::style::Modifier;
+    let theme = tde_core::Theme::default().for_depth(tde_core::ColorDepth::Ansi16);
+    let look16 = Look::new(theme, IconSet::Unicode);
+    let (silent, working) = (look16.state(State::Silent), look16.state(State::Working));
+    assert_eq!(silent.fg, working.fg, "the same yellow");
+    assert!(silent.add_modifier.contains(Modifier::DIM));
+    assert!(!working.add_modifier.contains(Modifier::DIM));
+    // 256 colors: its own dim yellow, no attribute needed.
+    assert!(
+        !look()
+            .state(State::Silent)
+            .add_modifier
+            .contains(Modifier::DIM)
+    );
+    // Drawn with the cursor on the silent agent's row.
+    let mut n = nav();
+    on_agent(&mut n, SILENT_BLOCK, FAKE_SILENT_AGENT);
+    let area = Rect::new(0, 0, 42, 40);
+    let mut buf = Buffer::empty(area);
+    render_nav(&mut n, &look16, area, &mut buf);
+    let (x, y) = (0..40u16)
+        .flat_map(|y| (0..36u16).map(move |x| (x, y)))
+        .find(|&(x, y)| {
+            (0..6u16)
+                .map(|d| buf[(x + d, y)].symbol())
+                .collect::<String>()
+                == "silent"
+        })
+        .expect("the word silent on screen");
+    let cell = &buf[(x, y)];
+    assert!(cell.modifier.contains(Modifier::DIM), "dim");
+    assert!(!cell.modifier.contains(Modifier::BOLD), "never bold");
 }

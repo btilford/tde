@@ -590,7 +590,11 @@ impl TargetSpec {
             ("sel", None) => Self::Selection,
             ("pane", None) => Self::Focused,
             ("agents", None) => Self::Agents(None),
-            ("agents", Some(s)) => match State::ALL.iter().find(|x| x.name() == s) {
+            // `agents:stalled` still means the silent ones: the state's old name.
+            ("agents", Some(s)) => match State::ALL
+                .iter()
+                .find(|x| x.name() == if s == "stalled" { "silent" } else { s })
+            {
                 Some(st) => Self::Agents(Some(*st)),
                 None => Self::Named(w.to_owned()),
             },
@@ -657,6 +661,19 @@ pub fn markdown() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `@agents:stalled` still means the silent ones: the state's old name.
+    #[test]
+    fn agents_stalled_is_still_read_as_agents_silent() {
+        assert_eq!(
+            TargetSpec::parse("@agents:silent"),
+            Some(TargetSpec::Agents(Some(State::Silent)))
+        );
+        assert_eq!(
+            TargetSpec::parse("@agents:stalled"),
+            TargetSpec::parse("@agents:silent")
+        );
+    }
 
     /// The docs' list of the verbs `tde cmd` refuses while its targets load is the
     /// verb table's [`Verb::waits`], so neither can drift from the other.

@@ -1,4 +1,4 @@
-//! What a done or stalled agent last said, from its conversation rather than its
+//! What a done or silent agent last said, from its conversation rather than its
 //! pane (story tde-nav-last-from-conversation).
 //!
 //! A pane's screen is the agent's answer plus whatever its harness draws around it:
@@ -220,7 +220,7 @@ pub fn clean(text: &str) -> String {
 /// The invented conversations of the sample (`--fake`), linked by their session
 /// ids: the done docs agent's last answer differs from its pane's, so the nav's
 /// pictures show which one it reads, and is long, its outcome at the end; the
-/// stalled pi agent's ends in a question; the billing agent's conversation has said
+/// silent pi agent's ends in a question; the billing agent's conversation has said
 /// nothing yet, so its header says so. Each answer is whole, as its agent wrote
 /// it: `tde nav --fake` cuts it as a store's would be. `now` is the sample's clock.
 pub fn sample(now: i64) -> (BTreeMap<ItemId, Run>, Vec<Talk>) {

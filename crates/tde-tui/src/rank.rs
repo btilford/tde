@@ -1,7 +1,8 @@
 //! Fuzzy search and ranking (decision 26).
 //!
 //! - Empty query: pinned bookmarks, then items that need you (blocked agents, then
-//!   done and not viewed), then frecency.
+//!   done and not viewed), then working, then silent (working tde cannot see), then
+//!   frecency.
 //! - Typed query: the nucleo score decides, and frecency only breaks ties.
 //! - Either way the current session comes last.
 //!
@@ -88,10 +89,13 @@ pub enum Tier {
     Blocked,
     /// An agent whose last turn failed.
     Error,
-    /// A working agent that went silent.
-    Stalled,
     /// An agent that is done, result not viewed.
     DoneUnviewed,
+    /// A working agent, by frecency.
+    Working,
+    /// A working agent tde has heard nothing from: just below working, above the rest.
+    /// Not attention, so it is not in the tiers above.
+    Silent,
     /// Everything else, by frecency.
     Rest,
 }
@@ -106,13 +110,15 @@ impl Tier {
                 Self::Blocked
             } else if entry.shown_state() == Some(tde_core::State::Error) {
                 Self::Error
-            } else if entry.shown_state() == Some(tde_core::State::Stalled) {
-                Self::Stalled
             } else {
                 Self::DoneUnviewed
             }
         } else {
-            Self::Rest
+            match entry.shown_state() {
+                Some(tde_core::State::Working) if !entry.cached() => Self::Working,
+                Some(tde_core::State::Silent) if !entry.cached() => Self::Silent,
+                _ => Self::Rest,
+            }
         }
     }
 }
@@ -322,6 +328,36 @@ mod tests {
                 &rank(rows, Mode::All, query, &signals, &mut Search::new()),
             )
         }
+    }
+
+    /// The empty query follows [`tde_core::Attention::ALL`]: a silent agent ranks right
+    /// after working, above an idle row, a quiet one and a seen done one.
+    #[test]
+    fn silent_ranks_right_after_working_and_above_the_rest() {
+        let mut f = Fixture::new();
+        let rows = vec![
+            with_state("idle", State::Idle),
+            with_state("silent", State::Silent),
+            with_state("quiet", State::Quiet),
+            with_state("working", State::Working),
+            with_state("seen-done", State::Done),
+            with_state("blocked", State::Blocked),
+            with_state("unseen-done", State::Done),
+        ];
+        f.viewed.insert(rows[4].viewed_key().clone());
+        assert_eq!(
+            f.rank(&rows, ""),
+            [
+                "blocked",
+                "unseen-done",
+                "working",
+                "silent",
+                "idle",
+                "quiet",
+                "seen-done"
+            ]
+            .map(str::to_owned),
+        );
     }
 
     fn tiers() -> Vec<Entry> {

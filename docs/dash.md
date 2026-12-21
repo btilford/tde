@@ -42,7 +42,7 @@ tde-dashboard-dispatch, Metrics: tde-dashboard-metrics).
 ## The summary line
 
 ```text
-? 3 need you  ◔ 2 working  ◑ 1 stalled  ✓ 1 done  ✗ 1 error │ quota ████░░░░ 62% ↻4h12m │ hosts ● ● ◔ ✗ │ updated now
+? 3 need you  ◔ 2 working  ◌ 1 silent  ✓ 1 done  ✗ 1 error │ quota ████░░░░ 62% ↻4h12m │ hosts ● ● ◔ ✗ │ updated now
 ```
 
 - **Counts** are reporters per attention level, not cards: every agent at its
@@ -54,7 +54,7 @@ tde-dashboard-dispatch, Metrics: tde-dashboard-metrics).
   waiting on you or in error. The dashboard's summary shows each level on its own,
   so its need you plus error is the status bar's number (its error also counts a
   work item that is in error itself, which has no agent and is not in the status
-  bar's); stalled and done are counted beside it, never in it. The "needs a
+  bar's); silent and done are counted beside it, never in it. The "needs a
   decision" column counts agents waiting on you and anything in error: its NEEDS
   YOU and ERRORS equal the summary's need you and error on the same screen. Only
   programs that report their own state are counted: agents through their hooks, and
@@ -100,7 +100,8 @@ Font glyphs by default):
 A card's **attention** is the most urgent of the work item's own state and its
 agents'. The lens engine rolls attention up through containment, not through
 `tracks`, so the dashboard adds the tracked agents itself: a story whose own state
-is "in progress" with a stalled agent is a stalled card. Cards sort by that, then the
+is "in progress" with a silent agent stays a working card: the silent agent shows on its
+own row, not on the card. Cards sort by that, then the
 most recent change first, then by name.
 
 The kind, status, size and plan come from the work item source: the sample's with

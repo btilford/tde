@@ -25,10 +25,11 @@ row has the bar (`▌`) in the first column and is drawn bold.
 - **Blocked** agents show their answer card under the row, selected or not: the
   question, the choices (a digit answers the cursor's card) and the hints. `]a`
   walks the agents that need you (waiting on you or in error), then those that
-  want a look (stalled, done and not seen), and opens each one's card.
+  want a look (done and not seen), and opens each one's card. A silent agent is
+  not on the walk: tde has heard nothing from it, which is not a problem.
 - **Every other row is its one line**: its state, what it is blocked on and its
-  age. No row shows an agent's output; that is the preview float's job. A stalled
-  agent under the cursor adds what to act on: `quiet · ⏎ jump · p peek` (without
+  age. No row shows an agent's output; that is the preview float's job. A silent
+  agent under the cursor adds what to act on: `no output · ⏎ jump · p peek` (without
   `p peek` while the float is open).
 
 - **An agent's name** is the name its session has in the agent: the one the user
@@ -196,7 +197,7 @@ a preview float) carries tde's marks in its label: it is never a row, and the Re
 adapter refuses to rename it or to give any block a label that reads as tde's.
 
 **An agent is typed into only while it is idle at its prompt**: idle, or done with
-its turn. `R` on an agent that is working, stalled or asking something opens no
+its turn. `R` on an agent that is working, silent or asking something opens no
 line and says why (`ui-port is busy: try later`; the row already says `working`,
 so the message does not). On `⏎` its state
 is checked again in the snapshot, then read once more from the status log, past

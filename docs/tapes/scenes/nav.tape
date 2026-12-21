@@ -30,15 +30,15 @@ Sleep 300ms
 Shot nav-card-answering
 Escape
 Sleep 300ms
-# A stalled agent: off the cursor, its one row; on it, what to act on.
+# A silent agent: off the cursor, its one row; on it, what to act on.
 Type "/"
 Type "cli"
 Enter
 Sleep 300ms
-Shot nav-stalled-off-cursor
+Shot nav-silent-off-cursor
 Type "j"
 Sleep 600ms
-Shot nav-stalled-on-cursor
+Shot nav-silent-on-cursor
 Escape
 Sleep 300ms
 # Cached rows, a host still loading and one that is down.
@@ -137,7 +137,7 @@ Shot nav-phone-card
 
 # The attention cycle in the nav (story tde-attention-cycle): `]a` steps to the next
 # agent that needs you, its block unfolded so the card shows, and the mode line says
-# the place in the walk. Blocked first, then the stalled agent in orange, then done.
+# the place in the walk. Blocked first, then done; a silent agent is not on the walk.
 @scene nav-cycle sizes=42 cmd=nav args=--lens host-project
 Type "]a"
 Sleep 300ms
@@ -146,24 +146,30 @@ Type "]a"
 Sleep 300ms
 Shot nav-cycle-2
 # The third that needs you (host-b's api-refactor), then what wants a look.
-Type "]a]a"
+Type "]a"
 Sleep 300ms
-Shot nav-cycle-stalled
+Shot nav-cycle-3
 Type "]a"
 Sleep 300ms
 Shot nav-cycle-done
 
-# Condensed, the stalled agent's row says it in a word as well as the orange.
+# Condensed, the silent agent's row says it in a word as well as the dim yellow.
 @scene nav-cycle-condensed sizes=42 cmd=nav args=--dense --lens host-project
-Type "]a]a]a]a"
+Type "/"
+Type "cli"
+Enter
 Sleep 300ms
-Shot nav-stalled-condensed
+Shot nav-silent-condensed
 
-# A 16-color terminal: stalled falls back to yellow, the word and glyph stay.
-@scene nav-stalled-16-colors sizes=42 cmd=nav args=--colors 16 --lens host-project
-Type "]a]a]a]a"
+# A 16-color terminal: silent falls back to yellow, the word and glyph stay.
+@scene nav-silent-16-colors sizes=42 cmd=nav args=--colors 16 --lens host-project
+Type "/"
+Type "cli"
+Enter
 Sleep 300ms
-Shot nav-stalled-16-colors
+Type "j"
+Sleep 300ms
+Shot nav-silent-16-colors
 
 # The preview float (story tde-nav-float-preview): p opens it beside the nav. In
 # --fake the nav draws it itself, a framed box; on tmux it is a pane the nav owns,
@@ -197,7 +203,7 @@ Shot nav-float-blocked
 Type "]a]a"
 Sleep 900ms
 Shot nav-float-following
-# The stalled agent's last answer ends in a question: the header shows its first
+# The silent agent's last answer ends in a question: the header shows its first
 # line, then that question whole (story tde-nav-last-answer-tail).
 Type "/"
 Type "cli"
@@ -219,7 +225,7 @@ Type "p"
 Sleep 900ms
 Shot nav-phone-preview
 
-# The stalled agent's question at 50 columns (story tde-nav-answer-tail-polish):
+# The silent agent's question at 50 columns (story tde-nav-answer-tail-polish):
 # its card says it asked, and the preview shows the answer's first line, then the
 # question with its start and its end.
 @scene nav-phone-question sizes=50 cmd=nav args=--full --lens host-project

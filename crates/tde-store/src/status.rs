@@ -1,8 +1,8 @@
 //! The one state machine (decision 25): working, blocked (with kind and message),
-//! idle, done (not seen), error, and quiet or stalled after a timeout.
+//! idle, done (not seen), error, and quiet or silent after a timeout.
 //!
 //! This is the one place that decides what needs the user. [`Status::state`] says
-//! stalled (a working agent that went silent), and [`Status::attention`] and
+//! silent (a working agent that went silent), and [`Status::attention`] and
 //! [`Statuses::attention`] turn a status into the lens engine's [`Attention`], with
 //! done-unseen. Every surface (nav, portal, context) reads those and never repeats
 //! the rule.
@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use tde_core::{Attention, EntityKind, HostId, ItemId, StalledAfter, State};
+use tde_core::{Attention, EntityKind, HostId, ItemId, SilentAfter, State};
 
 use crate::event::{Event, Panes, Source};
 use crate::signal::{BlockKind, Signal};
@@ -77,7 +77,7 @@ pub struct Status {
 }
 
 /// How long an idle agent, or an ended session, may stay silent before it shows as
-/// quiet. A working agent never goes quiet: it goes stalled ([`Timeouts`]).
+/// quiet. A working agent never goes quiet: it goes silent ([`Timeouts`]).
 pub const QUIET_AFTER: i64 = 15 * 60;
 
 /// The silences that change what a status shows, in seconds.
@@ -85,23 +85,23 @@ pub const QUIET_AFTER: i64 = 15 * 60;
 pub struct Timeouts {
     /// An idle agent this silent is quiet.
     pub quiet_after: i64,
-    /// A working agent this silent is stalled (`status.stalled_after`).
-    pub stalled_after: i64,
+    /// A working agent this silent is silent (`status.silent_after`).
+    pub silent_after: i64,
 }
 
 impl Timeouts {
-    /// The defaults with `stalled_after` from the config.
-    pub const fn with_stalled(stalled_after: StalledAfter) -> Self {
+    /// The defaults with `silent_after` from the config.
+    pub const fn with_silent(silent_after: SilentAfter) -> Self {
         Self {
             quiet_after: QUIET_AFTER,
-            stalled_after: stalled_after.secs(),
+            silent_after: silent_after.secs(),
         }
     }
 }
 
 impl Default for Timeouts {
     fn default() -> Self {
-        Self::with_stalled(StalledAfter::DEFAULT)
+        Self::with_silent(SilentAfter::DEFAULT)
     }
 }
 
@@ -126,7 +126,7 @@ impl Status {
     /// One transition.
     pub fn apply(&mut self, signal: &Signal, at: i64) {
         // Looking at a result is the user's act, not the agent's: it is not output,
-        // so it never resets the stalled clock.
+        // so it never resets the silent clock.
         if *signal != Signal::Viewed {
             self.last = self.last.max(at);
         }
@@ -189,8 +189,8 @@ impl Status {
     }
 
     /// The state to show at `now`. A working agent that has said nothing (no output,
-    /// no tool event: every event moves [`Status::last`]) for `stalled_after` seconds
-    /// is stalled. A command the shell hooks reported never is: they say when it
+    /// no tool event: every event moves [`Status::last`]) for `silent_after` seconds
+    /// is silent. A command the shell hooks reported never is: they say when it
     /// starts and ends and nothing between, so a TUI or `ssh` left open is as silent
     /// as a hung one. Idle agents silent for `quiet_after` seconds, and ended
     /// sessions, are quiet. Blocked, done and error stay: they need the user whatever
@@ -203,9 +203,9 @@ impl Status {
             Phase::Error { .. } => State::Error,
             Phase::Ended => State::Quiet,
             Phase::Working
-                if silent >= t.stalled_after && self.agent != crate::signal::SHELL_AGENT =>
+                if silent >= t.silent_after && self.agent != crate::signal::SHELL_AGENT =>
             {
-                State::Stalled
+                State::Silent
             }
             Phase::Working => State::Working,
             Phase::Idle if silent > t.quiet_after => State::Quiet,
@@ -464,21 +464,21 @@ mod tests {
     }
 
     #[test]
-    fn a_working_agent_silent_for_stalled_after_is_stalled() {
+    fn a_working_agent_silent_for_silent_after_is_silent() {
         let t = Timeouts::default();
         let st = Statuses::fold(&[ev(0, Signal::Working)]);
         let s = st.get("tmux:%1").expect("status");
         assert_eq!(s.state(at(19) + 59, t), State::Working);
-        assert_eq!(s.state(at(20), t), State::Stalled, "exactly N minutes");
-        assert_eq!(s.state(at(300), t), State::Stalled, "and it stays so");
-        assert_eq!(s.attention(at(20), t), Attention::Stalled);
+        assert_eq!(s.state(at(20), t), State::Silent, "exactly N minutes");
+        assert_eq!(s.state(at(300), t), State::Silent, "and it stays so");
+        assert_eq!(s.attention(at(20), t), Attention::Silent);
         assert_eq!(s.attention(at(19), t), Attention::Working);
     }
 
     #[test]
-    fn a_tool_heartbeat_resets_the_stalled_clock_without_changing_the_phase() {
+    fn a_tool_heartbeat_resets_the_silent_clock_without_changing_the_phase() {
         let t = Timeouts::default();
-        // A 35-minute turn of tool calls and nothing else: never stalled.
+        // A 35-minute turn of tool calls and nothing else: never silent.
         let beats: Vec<Event> = std::iter::once(ev(0, Signal::Working))
             .chain((1..=7).map(|i| ev(at(i * 5), Signal::Tool)))
             .collect();
@@ -488,7 +488,7 @@ mod tests {
         assert_eq!(s.state(at(54), t), State::Working);
         assert_eq!(
             s.state(at(55), t),
-            State::Stalled,
+            State::Silent,
             "20 minutes after the last tool"
         );
         // The heartbeat is not a turn: a finished agent stays finished.
@@ -526,16 +526,12 @@ mod tests {
         let t = Timeouts::default();
         let st = Statuses::fold(&[ev(0, Signal::Working), ev(at(19), Signal::Viewed)]);
         let s = st.get("tmux:%1").expect("status");
-        assert_eq!(
-            s.state(at(20), t),
-            State::Stalled,
-            "Viewed did not reset it"
-        );
+        assert_eq!(s.state(at(20), t), State::Silent, "Viewed did not reset it");
         assert_eq!(s.last, 0);
     }
 
     #[test]
-    fn any_event_resets_the_stalled_clock() {
+    fn any_event_resets_the_silent_clock() {
         let t = Timeouts::default();
         // A tool event (a todo update) is not a phase change, but it is output.
         let todos = Signal::Task {
@@ -547,16 +543,16 @@ mod tests {
         let st = Statuses::fold(&[ev(0, Signal::Working), ev(at(15), todos)]);
         let s = st.get("tmux:%1").expect("status");
         assert_eq!(s.state(at(30), t), State::Working, "15 minutes of silence");
-        assert_eq!(s.state(at(35), t), State::Stalled);
+        assert_eq!(s.state(at(35), t), State::Silent);
     }
 
     #[test]
     fn the_threshold_is_the_configs() {
         let st = Statuses::fold(&[ev(0, Signal::Working)]);
         let s = st.get("tmux:%1").expect("status");
-        let five = Timeouts::with_stalled("5m".parse().expect("duration"));
+        let five = Timeouts::with_silent("5m".parse().expect("duration"));
         assert_eq!(s.state(at(4), five), State::Working);
-        assert_eq!(s.state(at(5), five), State::Stalled);
+        assert_eq!(s.state(at(5), five), State::Silent);
     }
 
     #[test]
@@ -574,7 +570,7 @@ mod tests {
         }
         let st = Statuses::fold(&[ev(0, Signal::SessionStart)]);
         let s = st.get("tmux:%1").expect("status");
-        assert_eq!(s.state(at(600), t), State::Quiet, "idle, not stalled");
+        assert_eq!(s.state(at(600), t), State::Quiet, "idle, not silent");
     }
 
     #[test]
@@ -594,7 +590,7 @@ mod tests {
         let st = Statuses::fold(&[ev(0, Signal::Working)]);
         let got = st.attention(&host, at(25), Timeouts::default());
         let id = ItemId::new("agent:host-a:tmux:%1");
-        assert_eq!(got.get(&id), Some(&Attention::Stalled));
+        assert_eq!(got.get(&id), Some(&Attention::Silent));
     }
 
     #[test]
@@ -776,7 +772,7 @@ mod tests {
     }
 
     /// The shell hooks say when a command starts and ends, nothing between: a TUI
-    /// (`aerc`) or an `ssh` left open is working, never stalled. An agent's silence
+    /// (`aerc`) or an `ssh` left open is working, never silent. An agent's silence
     /// still stalls, and once the shell's next command takes the pane, its own.
     #[test]
     fn a_shell_command_never_stalls() {
@@ -792,7 +788,7 @@ mod tests {
             )
         };
         let t = Timeouts::default();
-        let late = 10 + t.stalled_after * 3;
+        let late = 10 + t.silent_after * 3;
         let st = Statuses::fold(&[shell(10, "aerc")]);
         assert_eq!(
             st.get("tmux:%1").expect("status").state(late, t),
@@ -812,13 +808,13 @@ mod tests {
         let st = Statuses::fold(&[ev(10, Signal::Working)]);
         assert_eq!(
             st.get("tmux:%1").expect("status").state(late, t),
-            State::Stalled
+            State::Silent
         );
         // An agent typed into the shell, then gone silent: the agent's.
         let st = Statuses::fold(&[shell(5, "claude"), ev(10, Signal::Working)]);
         assert_eq!(
             st.get("tmux:%1").expect("status").state(late, t),
-            State::Stalled
+            State::Silent
         );
     }
 }

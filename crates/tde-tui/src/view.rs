@@ -265,8 +265,21 @@ impl Look {
             .collect()
     }
 
+    /// The warning tone (`status.warn`): a quota getting close, a refusal. Not a
+    /// state: never the silent agent's color.
+    pub(crate) fn warn(&self) -> Style {
+        Self::fg(self.theme.status_warn)
+    }
+
     pub(crate) fn state(&self, s: State) -> Style {
-        Self::fg(self.theme.status(s))
+        let style = Self::fg(self.theme.status(s));
+        // On 16 colors silent falls to working's yellow: dim it, so the state tde
+        // cannot see never reads louder than the one it can.
+        if s == State::Silent && self.theme.status(s) == self.theme.status(State::Working) {
+            style.add_modifier(Modifier::DIM)
+        } else {
+            style
+        }
     }
 
     /// The selected row's fill, with its text in `text.selected`. Dim or palette
@@ -1479,8 +1492,8 @@ fn body(
     for p in portal.parts().iter().filter(|p| p.status.is_loading()) {
         loading.push(if p.stalled {
             (
-                look.icons.state(State::Stalled),
-                look.state(State::Stalled),
+                look.icons.state(State::Silent),
+                look.warn(),
                 format!("{}: not answered yet, still waiting", p.name()),
             )
         } else {
@@ -1498,7 +1511,7 @@ fn body(
     let card = (style == RowStyle::Rich)
         .then(|| portal.card_shown())
         .flatten();
-    let stalled = portal.stalled_shown();
+    let silent = portal.silent_shown();
     let mut drawn: Vec<Vec<Vec<Span<'static>>>> = Vec::with_capacity(rows.len());
     for (i, e) in rows.iter().enumerate() {
         let matches = portal.name_matches(&e.name, &e.haystack());
@@ -1522,11 +1535,11 @@ fn body(
             }
         } else if sel.cursor
             && style == RowStyle::Rich
-            && let Some(s) = &stalled
+            && let Some(s) = &silent
         {
-            // The detail line of a stalled row, where there is no preview (50 columns).
+            // The detail line of a silent row, where there is no preview (50 columns).
             let mut row = vec![bar(sel, look), Span::raw("      ")];
-            row.extend(stalled_line(s, portal.now(), look, iw.saturating_sub(7)));
+            row.extend(silent_line(s, portal.now(), look, iw.saturating_sub(7)));
             lines.push(fit(row, iw));
         }
         if style == RowStyle::Rich {
@@ -1850,10 +1863,10 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
         }
         PreviewKind::Conversation => {}
     }
-    // A stalled agent has nothing to answer: its card is one line of what to do.
-    let stalled = card
+    // A silent agent has nothing to answer: its card is one line of what to do.
+    let silent = card
         .is_none()
-        .then(|| portal.stalled_shown())
+        .then(|| portal.silent_shown())
         .flatten()
         .filter(|_| matches!(kind, PreviewKind::Agent | PreviewKind::Session));
     if let Some(c) = &card {
@@ -1861,14 +1874,14 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
             p.lines.push(Vec::new());
         }
         p.lines.extend(card_lines(c, look, w, false));
-    } else if let Some(s) = &stalled {
+    } else if let Some(s) = &silent {
         if kind == PreviewKind::Session && !compact {
             p.lines.push(Vec::new());
         }
-        p.lines.push(stalled_line(s, portal.now(), look, w));
+        p.lines.push(silent_line(s, portal.now(), look, w));
     }
     // A blank row between the card and the screen, at every size.
-    if !compact || card.is_some() || stalled.is_some() {
+    if !compact || card.is_some() || silent.is_some() {
         p.lines.push(Vec::new());
     }
     // The screen's own choice lines would read as a second card: while a card
@@ -1983,10 +1996,10 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
     p
 }
 
-/// A stalled agent's card, one line (story tde-attention-cycle): what to act on, since
-/// there is nothing to answer. `◑ pi · no output 25m · ⏎ jump`, shortened to fit `w`.
-pub(crate) fn stalled_line(
-    s: &crate::portal::StalledShown,
+/// A silent agent's card, one line (story tde-attention-cycle): what to act on, since
+/// there is nothing to answer. `◌ pi · no output 25m · ⏎ jump`, shortened to fit `w`.
+pub(crate) fn silent_line(
+    s: &crate::portal::SilentShown,
     now: i64,
     look: &Look,
     w: usize,
@@ -2002,8 +2015,8 @@ pub(crate) fn stalled_line(
     };
     vec![
         Span::styled(
-            look.icons.state(State::Stalled).to_owned(),
-            look.state(State::Stalled),
+            look.icons.state(State::Silent).to_owned(),
+            look.state(State::Silent),
         ),
         Span::raw(" "),
         Span::styled(text, look.muted()),
@@ -2892,7 +2905,7 @@ fn empty_while_loading(portal: &Portal, look: &Look) -> Option<Vec<Vec<Span<'sta
         let verb = if stalled.len() == 1 { "has" } else { "have" };
         out.push(vec![
             indent(),
-            Span::styled(look.icons.state(State::Stalled), look.state(State::Stalled)),
+            Span::styled(look.icons.state(State::Silent), look.warn()),
             Span::raw(format!(
                 " {} {verb} not answered yet; still waiting",
                 and_list(&stalled)

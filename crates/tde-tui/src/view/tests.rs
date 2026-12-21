@@ -857,7 +857,8 @@ fn logos_take_the_labels_two_cells_and_columns_never_shift() {
 #[test]
 fn agents_lists_the_live_and_just_ended_and_hides_old_conversations() {
     let mut p = personal().with_mode(Mode::Agents);
-    let s = draw(&mut p, 100, 24);
+    // Tall enough to list every row: ended ones rank after the working ones.
+    let s = draw(&mut p, 100, 40);
     let screen = s.join("\n");
     assert!(
         screen.contains("api auth middleware (ended 12m)"),
@@ -955,15 +956,15 @@ fn a_ticking_portal_ages_ended_conversations_out_of_the_window() {
         .with_clock(move || c.load(Ordering::Relaxed));
     assert!(p.ticking());
     assert!(!p.tick(), "no time passed");
-    let s = draw(&mut p, 100, 24).join("\n");
+    let s = draw(&mut p, 100, 40).join("\n");
     assert!(s.contains("api auth middleware (ended 12m)"), "{s}");
     clock.store(FAKE_NOW + 10 * 60, Ordering::Relaxed);
     assert!(p.tick());
-    let s = draw(&mut p, 100, 24).join("\n");
+    let s = draw(&mut p, 100, 40).join("\n");
     assert!(s.contains("api auth middleware (ended 22m)"), "{s}");
     clock.store(FAKE_NOW + 2 * 3600, Ordering::Relaxed);
     assert!(p.tick());
-    let s = draw(&mut p, 100, 24).join("\n");
+    let s = draw(&mut p, 100, 40).join("\n");
     assert!(!s.contains("api auth middleware"), "aged out: {s}");
 }
 
@@ -998,7 +999,24 @@ fn selected_names(p: &Portal) -> Vec<String> {
 #[test]
 fn a_tick_keeps_the_visual_range_on_its_rows_when_a_row_above_ages_out() {
     let (mut p, clock) = agents_on("api auth middleware");
-    // Anchor below the row that will age out.
+    // Anchor below the row that will age out. Ended rows rank after running ones, so
+    // the ended row needs one still below it: a done agent already seen is in the
+    // frecency tier with it.
+    let seen: std::collections::HashSet<_> = p
+        .visible()
+        .filter(|e| e.name == "api-docs-sync")
+        .map(|e| e.viewed_key().clone())
+        .collect();
+    p.set_viewed(seen);
+    p.handle(Key::Esc);
+    let at = p
+        .visible()
+        .position(|e| e.name == "api auth middleware")
+        .expect("listed");
+    assert!(at + 1 < p.visible().count(), "a row below the ended one");
+    while p.cursor() < at {
+        p.handle(Key::Char('j'));
+    }
     p.handle(Key::Char('j'));
     let anchor = p.visible().nth(p.cursor()).expect("row").name.clone();
     p.handle(Key::Char('v'));
@@ -1451,7 +1469,7 @@ fn a_loading_preview_keeps_its_band_so_the_search_line_does_not_jump() {
     assert_eq!(search, 3 + 8 + 1, "{}", screen.join("\n"));
 }
 
-/// The card sample: blocked agents on three hosts, a stalled `pi` and an unseen done.
+/// The card sample: blocked agents on three hosts, a silent `pi` and an unseen done.
 fn card_portal() -> Portal {
     let g = Graph::build(Fake::card().snapshot().expect("snapshot")).expect("graph");
     let mut p = Portal::new(
@@ -1514,31 +1532,33 @@ fn step(p: &mut Portal, keys: &str) {
     }
 }
 
-fn to_stalled(p: &mut Portal) {
-    for _ in 0..8 {
-        step(p, "]a");
-        if p.stalled_shown().is_some() {
-            return;
-        }
-    }
-    panic!("the cycle never reached the stalled agent");
+/// The cursor on the session holding the silent agent. The `]a` walk never stops
+/// there (silent is not attention), so a search takes it.
+fn to_silent(p: &mut Portal) {
+    step(p, "/cli");
+    p.handle(Key::Esc);
+    step(p, "j");
+    assert!(
+        p.silent_shown().is_some(),
+        "the cursor is on the silent agent"
+    );
 }
 
 #[test]
-fn a_stalled_row_shows_the_age_of_the_stalled_agent_not_the_sessions() {
+fn a_silent_row_shows_the_age_of_the_silent_agent_not_the_sessions() {
     let mut p = card_portal();
-    to_stalled(&mut p);
+    to_silent(&mut p);
     let screen = draw(&mut p, 120, 40);
     let (_, row) = line_with(&screen, "cli +1");
-    assert!(row.contains("stalled") && row.contains("25m"), "{row}");
+    assert!(row.contains("silent") && row.contains("25m"), "{row}");
     assert!(!row.contains(" 1m"), "not the working agent's age: {row}");
 }
 
 #[test]
-fn a_stalled_agent_has_a_one_line_card_at_every_width_and_the_preview_is_its_own() {
+fn a_silent_agent_has_a_one_line_card_at_every_width_and_the_preview_is_its_own() {
     for w in [180_u16, 120, 80, 50] {
         let mut p = card_portal();
-        to_stalled(&mut p);
+        to_silent(&mut p);
         let mut screen = draw(&mut p, w, 40).join("\n");
         for _ in 0..200 {
             if !screen.contains("Loading…") {
@@ -1554,7 +1574,7 @@ fn a_stalled_agent_has_a_one_line_card_at_every_width_and_the_preview_is_its_own
         assert!(!screen.contains("~/src/infra"), "{w}:\n{screen}");
     }
     let mut p = card_portal();
-    to_stalled(&mut p);
+    to_silent(&mut p);
     let mut screen = draw(&mut p, 120, 40).join("\n");
     for _ in 0..200 {
         if screen.contains("running the layout tests") {
@@ -1633,8 +1653,8 @@ fn the_cycle_says_when_it_wraps() {
             break;
         }
     }
-    // Five stops (three that need you, two to look at), then the wrap.
-    assert_eq!(steps, 6, "{:?}", p.flash());
+    // Four stops (three that need you, one to look at), then the wrap.
+    assert_eq!(steps, 5, "{:?}", p.flash());
     assert!(
         p.flash().unwrap_or("").starts_with("wrapped to 1 of"),
         "{:?}",
@@ -1923,7 +1943,7 @@ fn a_source_past_its_deadline_says_it_is_still_waited_for() {
     let (_, tabs) = line_with(&screen, "Sessions 0");
     let g = Look::new(Theme::default(), IconSet::Unicode)
         .icons
-        .state(State::Stalled);
+        .state(State::Silent);
     assert!(tabs.contains(&format!("History {g}")), "{tabs}");
 }
 

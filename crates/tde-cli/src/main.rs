@@ -280,8 +280,8 @@ enum KeysCommand {
 /// and `TERM` is wrong.
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub(crate) enum ColorsArg {
-    /// The 16 ANSI colors: a 256-color slot such as the stalled orange becomes the
-    /// nearest of them (yellow).
+    /// The 16 ANSI colors: a 256-color slot such as the dim yellow of a silent agent
+    /// becomes the nearest of them (yellow).
     #[value(name = "16")]
     Ansi16,
     /// The 256-color palette.
@@ -393,7 +393,7 @@ struct PortalArgs {
     #[arg(long, conflicts_with_all = ["fake", "multi", "json"])]
     float: bool,
     /// Open on the first row of the `]a` walk (what needs you: blocked, error; then
-    /// what wants a look: stalled, done and not seen), in normal mode, so `]a` and
+    /// what wants a look: done and not seen), in normal mode, so `]a` and
     /// `[a` carry on from there. What
     /// `prefix a a` from `tde keys export` runs.
     #[arg(long, conflicts_with_all = ["multi", "json"])]

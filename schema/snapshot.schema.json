@@ -576,8 +576,8 @@
           "type": "string"
         },
         {
-          "const": "stalled",
-          "description": "Working, but silent for too long (`status.stalled_after`): it looks busy and\nhas stopped (decision 50).",
+          "const": "silent",
+          "description": "Working, but tde has heard nothing for `status.silent_after`: working that tde\ncannot see. An unknown, not a warning (a long tool call looks the same).",
           "type": "string"
         },
         {

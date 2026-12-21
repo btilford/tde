@@ -11,20 +11,23 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[serde(default, deny_unknown_fields)]
 pub struct StatusConfig {
     /// How long an agent that is working may say nothing (no output, no tool event)
-    /// before it shows as stalled, in orange, and counts as needing you (decision
-    /// 50). A number and a unit: `90s`, `20m` (the default), `1h`, `1h30m`.
-    pub stalled_after: StalledAfter,
+    /// before it shows as silent, in a dimmed yellow (an unknown, not a warning: it
+    /// counts as neither needing you nor wanting a look). A number and a unit: `90s`,
+    /// `20m` (the default), `1h`, `1h30m`. Also accepted as `stalled_after`, its old
+    /// name.
+    #[serde(alias = "stalled_after")]
+    pub silent_after: SilentAfter,
 }
 
 /// A silence, in whole seconds. Written as text: `20m`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StalledAfter(i64);
+pub struct SilentAfter(i64);
 
-impl StalledAfter {
+impl SilentAfter {
     /// The default, 20 minutes.
     pub const DEFAULT: Self = Self(20 * 60);
 
-    /// A silence of `secs` seconds. Never zero: that would stall every working agent.
+    /// A silence of `secs` seconds. Never zero: that would silence every working agent.
     pub const fn from_secs(secs: i64) -> Option<Self> {
         if secs > 0 { Some(Self(secs)) } else { None }
     }
@@ -35,13 +38,13 @@ impl StalledAfter {
     }
 }
 
-impl Default for StalledAfter {
+impl Default for SilentAfter {
     fn default() -> Self {
         Self::DEFAULT
     }
 }
 
-impl std::fmt::Display for StalledAfter {
+impl std::fmt::Display for SilentAfter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (h, m, s) = (self.0 / 3600, self.0 % 3600 / 60, self.0 % 60);
         if h > 0 {
@@ -57,13 +60,13 @@ impl std::fmt::Display for StalledAfter {
     }
 }
 
-impl FromStr for StalledAfter {
+impl FromStr for SilentAfter {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, String> {
         let bad = || {
             format!(
-                "status.stalled_after: {text:?} is not a duration: write a number and a unit, \
+                "status.silent_after: {text:?} is not a duration: write a number and a unit, \
                  such as 90s, 20m or 1h30m"
             )
         };
@@ -99,19 +102,19 @@ impl FromStr for StalledAfter {
             return Err(bad());
         }
         Self::from_secs(total).ok_or_else(|| {
-            "status.stalled_after: must be longer than zero, or every working agent is stalled"
+            "status.silent_after: must be longer than zero, or every working agent is silent"
                 .to_owned()
         })
     }
 }
 
-impl Serialize for StalledAfter {
+impl Serialize for SilentAfter {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.collect_str(self)
     }
 }
 
-impl<'de> Deserialize<'de> for StalledAfter {
+impl<'de> Deserialize<'de> for SilentAfter {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         String::deserialize(d)?
             .parse()
@@ -119,9 +122,9 @@ impl<'de> Deserialize<'de> for StalledAfter {
     }
 }
 
-impl JsonSchema for StalledAfter {
+impl JsonSchema for SilentAfter {
     fn schema_name() -> Cow<'static, str> {
-        "StalledAfter".into()
+        "SilentAfter".into()
     }
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
@@ -135,25 +138,33 @@ impl JsonSchema for StalledAfter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_old_stalled_after_key_still_loads() {
+        let new: StatusConfig = serde_saphyr::from_str("silent_after: 30m\n").expect("new");
+        let old: StatusConfig = serde_saphyr::from_str("stalled_after: 30m\n").expect("old");
+        assert_eq!(old, new);
+        assert_eq!(old.silent_after.secs(), 30 * 60);
+    }
+
     use super::*;
 
     #[test]
     fn durations_parse_and_print_back() {
         for (text, secs) in [("20m", 1200), ("45s", 45), ("1h", 3600), ("1h30m", 5400)] {
-            let d: StalledAfter = text.parse().expect(text);
+            let d: SilentAfter = text.parse().expect(text);
             assert_eq!(d.secs(), secs);
             assert_eq!(d.to_string(), text);
         }
-        assert_eq!(StalledAfter::default().to_string(), "20m");
+        assert_eq!(SilentAfter::default().to_string(), "20m");
         assert_eq!(
-            "90s".parse::<StalledAfter>().expect("90s").to_string(),
+            "90s".parse::<SilentAfter>().expect("90s").to_string(),
             "1m30s"
         );
     }
 
     #[test]
     fn the_schema_pattern_and_the_parser_agree() {
-        let schema = serde_json::Value::from(StalledAfter::json_schema(
+        let schema = serde_json::Value::from(SilentAfter::json_schema(
             &mut schemars::SchemaGenerator::default(),
         ));
         let re = regex::Regex::new(schema["pattern"].as_str().expect("pattern")).expect("regex");
@@ -163,12 +174,12 @@ mod tests {
         ] {
             assert_eq!(
                 re.is_match(text),
-                text.parse::<StalledAfter>().is_ok(),
+                text.parse::<SilentAfter>().is_ok(),
                 "{text:?}"
             );
         }
         // The one thing the pattern cannot say: zero is refused by the parser.
-        assert!(re.is_match("0m") && "0m".parse::<StalledAfter>().is_err());
+        assert!(re.is_match("0m") && "0m".parse::<SilentAfter>().is_err());
     }
 
     #[test]
@@ -185,8 +196,8 @@ mod tests {
             "5m5m",
             "1h1h",
         ] {
-            let e = text.parse::<StalledAfter>().expect_err(text);
-            assert!(e.starts_with("status.stalled_after:"), "{e}");
+            let e = text.parse::<SilentAfter>().expect_err(text);
+            assert!(e.starts_with("status.silent_after:"), "{e}");
         }
     }
 }

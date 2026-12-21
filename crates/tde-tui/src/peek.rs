@@ -540,8 +540,8 @@ fn first_len(head: &str, r: usize) -> usize {
     end
 }
 
-/// Whether a said answer ends in a question: what the stalled row's card says
-/// instead of `quiet`.
+/// Whether a said answer ends in a question: what the silent row's card says
+/// instead of `no output`.
 pub fn asks(t: &Words) -> bool {
     // Read as the header does: a `?` may be closed by a code or strong mark.
     question(&mark(t.tail.as_deref().unwrap_or(&t.head))).is_some()

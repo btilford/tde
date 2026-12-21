@@ -206,7 +206,7 @@ pub enum Tone {
     Accent,
     /// `status.done`: a green check.
     Good,
-    /// `status.stalled`: a quota getting close (75 to 89%).
+    /// `status.warn`: a quota getting close (75 to 89%).
     Warn,
     /// `status.error`: a red check, a quota at 90% or more.
     Bad,

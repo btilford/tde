@@ -88,7 +88,7 @@ pub struct Config {
     /// The History view's defaults: `history.group`, `history.sort` and
     /// `history.window`.
     pub history: HistoryConfig,
-    /// What the status machine decides from the event log: `status.stalled_after`.
+    /// What the status machine decides from the event log: `status.silent_after`.
     pub status: StatusConfig,
     /// The portal preview: `preview.layout`, `preview.position`, `preview.show`, and
     /// a `command` override for each row kind (`preview.project.command`).

@@ -45,7 +45,7 @@ pub struct NavData {
     pub graph: Graph,
     /// The agents whose result the user has seen (the status machine's `viewed`).
     pub viewed: HashSet<ItemId>,
-    /// Attention the graph cannot express, for example a stalled agent.
+    /// Attention the graph cannot express, for example a silent agent.
     pub attention: BTreeMap<ItemId, Attention>,
     /// What the snapshot could not read, for the status line.
     pub problem: Option<String>,
@@ -53,7 +53,7 @@ pub struct NavData {
     /// ([`crate::talk`]).
     pub runs: BTreeMap<ItemId, crate::talk::Run>,
     /// The saved conversations of the agents that may need one: what a done or
-    /// stalled agent last said.
+    /// silent agent last said.
     pub talks: Vec<crate::talk::Talk>,
     /// Every `(program, session id)` in the status log, in any phase, with or
     /// without a pane: conversations that are those agents' own, never guessed for
@@ -975,13 +975,34 @@ fn place_orphans(parts: &Parts<'_>, lens: &Lens, groups: &mut Vec<Group>) {
     }
 }
 
+/// Where an agent sorts within its session block, which decides the one that leads
+/// the row. A silent agent comes before a working one here, though it ranks below it
+/// by [`Attention`]: it is not attention, but a row that hid it behind a working
+/// sibling would show nothing of the silence.
+const fn lead_order(a: Attention) -> u8 {
+    match a {
+        Attention::NeedsYou => 0,
+        Attention::Error => 1,
+        Attention::DoneUnseen => 2,
+        Attention::Silent => 3,
+        Attention::Working => 4,
+        Attention::Idle => 5,
+        Attention::Cached => 6,
+    }
+}
+
 fn sort_agents(agents: &mut [Agent]) {
     agents.sort_by(|a, b| {
-        (a.attention, std::cmp::Reverse(a.changed_at), &a.id).cmp(&(
-            b.attention,
-            std::cmp::Reverse(b.changed_at),
-            &b.id,
-        ))
+        (
+            lead_order(a.attention),
+            std::cmp::Reverse(a.changed_at),
+            &a.id,
+        )
+            .cmp(&(
+                lead_order(b.attention),
+                std::cmp::Reverse(b.changed_at),
+                &b.id,
+            ))
     });
 }
 
@@ -1254,7 +1275,7 @@ pub enum NavAction {
     Kill,
     /// Close it without asking (still asks for a session holding tde's own panes).
     KillNow,
-    /// The next agent that needs you (`]a`): blocked, error, stalled, done-unseen.
+    /// The next agent that needs you (`]a`): blocked, error, done-unseen.
     AttentionNext,
     /// The one before (`[a`).
     AttentionPrev,
@@ -2959,7 +2980,7 @@ impl Nav {
     }
 
     /// The agents that need you, most urgent first, as (agent, block): blocked, error,
-    /// stalled, then done and not seen; within a level by host, session and id, never
+    /// then done and not seen; within a level by host, session and id, never
     /// by age, so the list does not reorder as time passes. A host that does not
     /// answer shows only its cache, which needs no one. An agent answered from here
     /// is not waiting until it asks something else.
@@ -2998,12 +3019,13 @@ impl Nav {
             .collect()
     }
 
-    /// How many agents are stalled, and how many finished and not seen: counted
-    /// beside need you, never in it.
-    pub fn wants_a_look(&self) -> (usize, usize) {
-        let walk = self.attention_walk();
-        let n = |l: Attention| walk.iter().filter(|(a, ..)| *a == l).count();
-        (n(Attention::Stalled), n(Attention::DoneUnseen))
+    /// How many agents finished and were not seen: counted beside need you, never in
+    /// it. A silent agent is not counted: tde has no evidence of a problem.
+    pub fn wants_a_look(&self) -> usize {
+        self.attention_walk()
+            .iter()
+            .filter(|(a, ..)| *a == Attention::DoneUnseen)
+            .count()
     }
 
     /// An answered agent is skipped by the cycle only while it is still blocked on the
@@ -4055,6 +4077,8 @@ pub enum Tone {
     Muted,
     /// A state's color.
     State(State),
+    /// The warning tone (`status.warn`): a refusal. Not a state.
+    Warn,
     /// The accent.
     Accent,
     /// A header.
@@ -4305,7 +4329,7 @@ pub fn rename_refused(who: &str, state: Option<State>) -> Option<String> {
     }
 }
 
-/// The word an agent row shows: its state's name, `stalled` among them, so color is
+/// The word an agent row shows: its state's name, `silent` among them, so color is
 /// never the only cue; [`GONE`] in a removed worktree, whatever it last reported.
 fn agent_word(a: &Agent) -> String {
     if a.gone {
@@ -4658,7 +4682,7 @@ const fn attention_state(a: Attention) -> State {
     match a {
         Attention::NeedsYou => State::Blocked,
         Attention::Error => State::Error,
-        Attention::Stalled => State::Stalled,
+        Attention::Silent => State::Silent,
         Attention::Working => State::Working,
         Attention::DoneUnseen => State::Done,
         Attention::Idle => State::Idle,
@@ -4798,8 +4822,8 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
     if nav.dense() {
         // One row: glyph, name, agent (+N), age.
         let mut right = Vec::new();
-        // The lead is the agent that most needs you (blocked, stalled, done...): its
-        // state, its age, and `stalled` said in words, not by color alone.
+        // The lead is the agent that most needs you (blocked, silent, done...): its
+        // state, its age, and `silent` said in words, not by color alone.
         let lead = b.lead().filter(|_| !b.cached());
         if b.gone {
             // A leftover: what to do with it, not who ran in it. Never `claude gone`.
@@ -4827,8 +4851,8 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
                 String::new()
             };
             right.push(seg(format!("{}{more}", a.program), Tone::Muted));
-            if a.attention == Attention::Stalled {
-                right.push(seg(" stalled", Tone::State(State::Stalled)));
+            if a.attention == Attention::Silent {
+                right.push(seg(" silent", Tone::State(State::Silent)));
             }
         }
         let mark = host_mark(nav, g, b);
@@ -5257,9 +5281,9 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
             out.push(sub(hint, Tone::Muted));
         }
         return;
-    } else if nav.cursor() == Some(&key) && !b.cached() && st == Some(State::Stalled) {
-        // Nothing to answer: what to act on, in one line (the portal's stalled
-        // card). The row above says the glyph, the program, `stalled` and the age;
+    } else if nav.cursor() == Some(&key) && !b.cached() && st == Some(State::Silent) {
+        // Nothing to answer: what to act on, in one line (the portal's silent
+        // card). The row above says the glyph, the program, `silent` and the age;
         // what it last said is in the preview float. When that ends in a question
         // the card says so, never the question itself: answer text stays out of
         // the rows.
@@ -5276,7 +5300,7 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
         let (long, short, act) = if asked {
             ("asked a question", "asked", format!(" · {reply} reply"))
         } else {
-            ("quiet", "quiet", String::new())
+            ("no output", "no output", String::new())
         };
         let mut tries = Vec::new();
         if !nav.peek_open() {
@@ -5299,7 +5323,7 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
     }
     if nav.phone()
         && nav.cursor() == Some(&key)
-        && !matches!(st, Some(State::Blocked | State::Stalled))
+        && !matches!(st, Some(State::Blocked | State::Silent))
     {
         // The cursor's row only: its hints. Other rows reserve no line for them.
         out.push(sub(

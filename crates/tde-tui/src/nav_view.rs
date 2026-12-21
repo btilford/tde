@@ -144,27 +144,21 @@ fn need_you(nav: &Nav, long: bool) -> Vec<Seg> {
     vec![seg(text, tone)]
 }
 
-/// `· 1 stalled · 3 done` (`words`), else ` ⌛1 ✓3` in the icon set's state glyphs:
-/// the agents worth a look that wait on no one, each in its state's color; nothing
-/// when there are none.
+/// `· 3 done` (`words`), else ` ✓3` in the icon set's state glyphs: the agents worth
+/// a look that wait on no one, in the done color; nothing when there are none. A
+/// silent agent is not one of them.
 fn wants_a_look(nav: &Nav, icons: Glyphs, words: bool) -> Vec<Seg> {
-    let (stalled, done) = nav.wants_a_look();
-    let mut out = Vec::new();
-    for (n, state, word) in [
-        (stalled, tde_core::State::Stalled, "stalled"),
-        (done, tde_core::State::Done, "done"),
-    ] {
-        if n == 0 {
-            continue;
-        }
-        let text = if words {
-            format!(" · {n} {word}")
-        } else {
-            format!(" {}{n}", icons.state(state))
-        };
-        out.push(seg(text, Tone::State(state)));
+    let done = nav.wants_a_look();
+    let state = tde_core::State::Done;
+    if done == 0 {
+        return Vec::new();
     }
-    out
+    let text = if words {
+        format!(" · {done} done")
+    } else {
+        format!(" {}{done}", icons.state(state))
+    };
+    vec![seg(text, Tone::State(state))]
 }
 
 /// `]a next`, while something needs you or wants a look: the key that steps to it.
@@ -189,7 +183,7 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
 }
 
 /// [`mode_line`] with the state glyphs of `icons`, for the compact form of what
-/// wants a look (`? 3 ⌛1 ✓1`).
+/// wants a look (`? 3 ✓1`).
 pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine {
     let icons: Glyphs = icons.into();
     // A close waiting for its answer owns the line: what each key does, in the
@@ -281,7 +275,7 @@ pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine 
     };
     let sep = if nav.phone() { " · " } else { "  " };
     // `long`: `? N need you`, else `? N`; then what wants a look, beside it and
-    // never in it: in words (`· 1 stalled · 3 done`), in glyphs (` ⌛1 ✓3`), or not.
+    // never in it: in words (`· 3 done`), in glyphs (` ✓3`), or not.
     let left = |long: bool, more: More| {
         let mut l = vec![badge.clone(), seg(" ", Tone::Plain)];
         l.extend(need_you(nav, long));
@@ -292,7 +286,7 @@ pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine 
         }
         l
     };
-    let more = !typing && nav.wants_a_look() != (0, 0);
+    let more = !typing && nav.wants_a_look() != 0;
     // Candidates, richest first: the count long then short, with as many hints as
     // fit. While typing, a cancel hint beats the long count.
     let mut tries: Vec<(bool, More, Vec<String>)> = Vec::new();
@@ -569,6 +563,7 @@ fn style(tone: Tone, look: &Look) -> Style {
         Tone::Plain => Style::new(),
         Tone::Muted => look.muted(),
         Tone::State(s) => look.state(s),
+        Tone::Warn => look.warn(),
         Tone::Accent | Tone::Bar => look.accent(),
         Tone::Header => Style::new().add_modifier(Modifier::BOLD),
         Tone::Button => look.muted().add_modifier(Modifier::REVERSED),
@@ -604,7 +599,7 @@ fn bar_span(s: crate::status_bar::Span, look: &Look) -> Span<'static> {
         BarTone::Muted => look.muted(),
         BarTone::Accent => look.accent(),
         BarTone::Good => look.state(State::Done),
-        BarTone::Warn => look.state(State::Stalled),
+        BarTone::Warn => look.warn(),
         BarTone::Bad => look.state(State::Error),
         BarTone::Chip => look.state(State::Blocked).add_modifier(Modifier::REVERSED),
     };
@@ -678,7 +673,13 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
                     if i == 0 {
                         s
                     } else {
-                        let st = s.style.add_modifier(Modifier::BOLD);
+                        // A dimmed span (silent on 16 colors) stays calmer than
+                        // working: never bolded.
+                        let st = if s.style.add_modifier.contains(Modifier::DIM) {
+                            s.style
+                        } else {
+                            s.style.add_modifier(Modifier::BOLD)
+                        };
                         Span::styled(s.content, st)
                     }
                 })
@@ -752,7 +753,7 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
     let status = nav.status().map(str::to_owned);
     // A refusal in the attention tone; anything else the status says, dim.
     let status_tone = if nav.warned() {
-        Tone::State(tde_core::State::Stalled)
+        Tone::Warn
     } else {
         Tone::Muted
     };

@@ -3448,7 +3448,7 @@ impl Portal {
 
     /// Rows that need the user, for the header: waiting on them or in error
     /// ([`tde_core::Attention::needs_you`]). The `]a` cycle also visits what wants a
-    /// look (stalled, done and not seen), after these. A row answered from here
+    /// look (done and not seen), after these. A row answered from here
     /// stops counting at once.
     pub fn need_you(&self) -> usize {
         self.entries
@@ -3473,7 +3473,7 @@ impl Portal {
 mod answer;
 mod cycle;
 pub use answer::{CardShown, CardStatus};
-pub use cycle::StalledShown;
+pub use cycle::SilentShown;
 
 #[cfg(test)]
 mod tests;

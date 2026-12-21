@@ -76,7 +76,7 @@ them instead of its chips (`⠹ 2/4`). With no row to show yet, the list leads w
 what is being read (`⠹ loading history and projects…`) and says that nothing
 matches only once every source is in. The bookmarks pane spins with the bookmarks'
 chip until they are resolved. A source that has not answered in 30 seconds shows
-the stalled glyph in its chip and tab, and the list says it is still waited for; its
+the silent glyph (the hourglass in the nerd set) in its chip and tab, drawn in the warning color, and the list says it is still waited for; its
 answer still lands when it comes. When a source fails, the bookmarks are not resolved
 against the rest: they stay as stored, and their chip says why (`bookmarks ✗`). The
 first-run tips wait until all are in. Keys that act on a session say `the sessions
@@ -202,6 +202,9 @@ opens (`Enter`, a bookmark jump, a new session, `--multi` output); a switch that
 not a visit. Several portals can be open at once: each visit takes a lock, re-reads the
 file and merges, so none overwrites another. The file keeps the 2000 most recently opened
 rows.
+
+With an empty query, working rows and then silent rows rank above frecency rows. This
+includes shell-hook commands such as a TUI or `ssh`, which report as working.
 
 zoxide's score for a project is added to its own history, scaled so the best directory is
 worth 0.2: less than a visit a week old (0.25). zoxide orders the rows you have never opened

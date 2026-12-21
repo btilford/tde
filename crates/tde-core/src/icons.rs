@@ -194,7 +194,7 @@ impl IconSet {
                 S::Blocked => "\u{f256}", // nf-fa-hand_paper_o (decision 47)
                 S::Done => "\u{f00c}",    // nf-fa-check
                 S::Working => "\u{f110}", // nf-fa-spinner
-                S::Stalled => "\u{f252}", // nf-fa-hourglass_half
+                S::Silent => "\u{f252}",  // nf-fa-hourglass_half
                 S::Idle => "\u{f10c}",    // nf-fa-circle_o
                 S::Error => "\u{f00d}",   // nf-fa-times
                 S::Quiet => "\u{f068}",   // nf-fa-minus
@@ -204,7 +204,7 @@ impl IconSet {
                 S::Blocked => "?",
                 S::Done => "✓",
                 S::Working => "◔",
-                S::Stalled => "◑",
+                S::Silent => "◌", // the working spinner gone faint
                 S::Idle => "○",
                 S::Error => "✗",
                 S::Quiet => "·",
@@ -213,7 +213,7 @@ impl IconSet {
                 S::Blocked => "?",
                 S::Done => "+",
                 S::Working => "~",
-                S::Stalled => "z",
+                S::Silent => ":",
                 S::Idle => "o",
                 S::Error => "x",
                 S::Quiet => ".",
@@ -259,7 +259,7 @@ pub struct Overrides {
     /// logo is drawn. Claude's color is its brand's, `"#d97757"`, unless set here.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub programs: BTreeMap<String, IconStyle>,
-    /// By state: `blocked`, `done`, `working`, `stalled`, `idle`, `error`,
+    /// By state: `blocked`, `done`, `working`, `silent`, `idle`, `error`,
     /// `quiet`. Glyph only.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub states: BTreeMap<State, StateGlyph>,
@@ -549,7 +549,7 @@ struct IconsMap {
     /// logo is drawn. Claude's color is its brand's, `"#d97757"`, unless set here.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     programs: BTreeMap<String, IconStyle>,
-    /// Glyphs by state: `blocked`, `done`, `working`, `stalled`, `idle`, `error`,
+    /// Glyphs by state: `blocked`, `done`, `working`, `silent`, `idle`, `error`,
     /// `quiet`. States keep their `status.*` theme colors.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     states: BTreeMap<State, StateGlyph>,
@@ -804,13 +804,31 @@ mod tests {
         assert_ne!(IconSet::Nerd.state(State::Blocked), "?");
     }
 
+    /// The silent state is its own glyph in every set: never blocked's `?`, never an
+    /// emoji hourglass (two cells), and one cell wide.
+    #[test]
+    fn silent_has_its_own_one_cell_glyph_in_every_set() {
+        assert_eq!(IconSet::Nerd.state(State::Silent), "\u{f252}");
+        assert_eq!(IconSet::Unicode.state(State::Silent), "◌");
+        assert_eq!(IconSet::Ascii.state(State::Silent), ":");
+        for set in IconSet::ALL {
+            let g = set.state(State::Silent);
+            assert_ne!(g, set.state(State::Blocked), "{set:?}");
+            assert_ne!(g, "?", "{set:?}");
+            assert!(!g.contains(['⌛', '⏳']), "{set:?}");
+            for other in State::ALL.into_iter().filter(|s| *s != State::Silent) {
+                assert_ne!(g, set.state(other), "{set:?} {other:?}");
+            }
+        }
+    }
+
     #[test]
     fn unicode_states_match_decision_39() {
         let got: Vec<_> = State::ALL
             .iter()
             .map(|s| IconSet::Unicode.state(*s))
             .collect();
-        assert_eq!(got, ["?", "✓", "◔", "◑", "○", "✗", "·"]);
+        assert_eq!(got, ["?", "✓", "◔", "◌", "○", "✗", "·"]);
     }
 
     /// Story tde-agent-session-name: once a row names an agent by its session's

@@ -10,7 +10,7 @@ use super::{Report, SetupError, hook_command, is_tde_hook};
 /// The events tde hooks: the story's set, plus `StopFailure` for a failed turn, plus
 /// `PostToolUse` for the todo and task tools that feed the context sidebar's Checks
 /// (decision 43a), plus `PreToolUse` on every tool as a payload-free heartbeat, so a
-/// long working turn is not taken for a stalled one.
+/// long working turn is not taken for a silent one.
 pub const EVENTS: [&str; 9] = [
     "SessionStart",
     "UserPromptSubmit",

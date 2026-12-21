@@ -28,6 +28,16 @@ pub const MIN_MUTED_CONTRAST: f64 = 4.5;
 /// it from the default.
 pub const DEFAULT_MUTED: Color = Color::Indexed(247);
 
+/// The default `status.silent`: 256-color slot 136, a dimmed yellow. Working is ANSI
+/// yellow; a silent agent is working that tde cannot see, so it is the same hue,
+/// darker. The glyph and the word tell them apart.
+pub const DEFAULT_SILENT: Color = Color::Indexed(136);
+
+/// The default `status.warn`: 256-color slot 208, orange. The tone of a real warning
+/// (a quota getting close, a refused key), which must not read as calm: it is not
+/// the silent state's dim yellow.
+pub const DEFAULT_WARN: Color = Color::Indexed(208);
+
 /// The minimum contrast of `bg.selected` against the terminal background. Below this
 /// the selected row's fill is invisible and selection is shown by nothing but text.
 /// A low bar on purpose: it catches a fill that equals (or nearly equals) the
@@ -514,8 +524,10 @@ pub struct Theme {
     pub status_done: Color,
     /// `status.working`
     pub status_working: Color,
-    /// `status.stalled`: working, but silent past `status.stalled_after` (decision 50).
-    pub status_stalled: Color,
+    /// `status.silent`: working, but silent past `status.silent_after` (decision 50).
+    pub status_silent: Color,
+    /// `status.warn`: a warning tone, not a state: a quota getting close, a refusal.
+    pub status_warn: Color,
     /// `status.idle`
     pub status_idle: Color,
     /// `status.error`
@@ -586,9 +598,11 @@ impl Default for Theme {
             status_blocked: Color::Ansi(1),
             status_done: Color::Ansi(2),
             status_working: Color::Ansi(3),
-            // Orange is outside the 16 ANSI colors: 256-color slot 208, which
-            // `Theme::for_depth` takes to yellow on a 16-color terminal.
-            status_stalled: Color::Indexed(208),
+            // A dimmed yellow is outside the 16 ANSI colors: 256-color slot 136,
+            // which `Theme::for_depth` takes to yellow on a 16-color terminal.
+            status_silent: DEFAULT_SILENT,
+            // Orange, a 256-color slot: yellow on a 16-color terminal.
+            status_warn: DEFAULT_WARN,
             status_idle: Color::Default,
             status_error: Color::Ansi(1),
             status_quiet: Color::Dim,
@@ -629,7 +643,7 @@ pub struct Finding {
     /// The ratio models `dim`, which terminals render differently.
     pub estimate: bool,
     /// The color is tde's own 256-color default, not one you set: a warning that does
-    /// not fail `tde theme --check` (the orange `status.stalled` is about 2.3:1 on
+    /// not fail `tde theme --check` (a dim yellow `status.silent` can fall short on
     /// white). Set the token to a color that reads on your palette to clear it.
     pub advisory: bool,
 }
@@ -658,7 +672,7 @@ impl Theme {
             State::Blocked => self.status_blocked,
             State::Done => self.status_done,
             State::Working => self.status_working,
-            State::Stalled => self.status_stalled,
+            State::Silent => self.status_silent,
             State::Idle => self.status_idle,
             State::Error => self.status_error,
             State::Quiet => self.status_quiet,
@@ -666,12 +680,13 @@ impl Theme {
     }
 
     /// Every token with its color, in display order.
-    pub fn tokens(&self) -> [(&'static str, Color); 21] {
+    pub fn tokens(&self) -> [(&'static str, Color); 22] {
         [
             ("status.blocked", self.status_blocked),
             ("status.done", self.status_done),
             ("status.working", self.status_working),
-            ("status.stalled", self.status_stalled),
+            ("status.silent", self.status_silent),
+            ("status.warn", self.status_warn),
             ("status.idle", self.status_idle),
             ("status.error", self.status_error),
             ("status.quiet", self.status_quiet),
@@ -703,7 +718,8 @@ impl Theme {
         set(&mut t.status_blocked, config.status.blocked);
         set(&mut t.status_done, config.status.done);
         set(&mut t.status_working, config.status.working);
-        set(&mut t.status_stalled, config.status.stalled);
+        set(&mut t.status_silent, config.status.silent);
+        set(&mut t.status_warn, config.status.warn);
         set(&mut t.status_idle, config.status.idle);
         set(&mut t.status_error, config.status.error);
         set(&mut t.status_quiet, config.status.quiet);
@@ -726,8 +742,8 @@ impl Theme {
 
     /// The theme as a terminal of `depth` can draw it. The 256-color slots (`color16`
     /// to `color255`) need a terminal that has them: on a 16-color one each becomes
-    /// the nearest ANSI color, so the default `status.stalled` (`color208`, orange)
-    /// is yellow. Glyph and word still tell stalled from working, which is yellow
+    /// the nearest ANSI color, so the default `status.silent` (`color136`, dim yellow)
+    /// is yellow. Glyph and word still tell silent from working, which is yellow
     /// too.
     ///
     /// `bg.focus` is the exception: a 256-color slot or an RGB color is dropped (no
@@ -749,7 +765,8 @@ impl Theme {
         self.status_blocked = down(self.status_blocked);
         self.status_done = down(self.status_done);
         self.status_working = down(self.status_working);
-        self.status_stalled = down(self.status_stalled);
+        self.status_silent = down(self.status_silent);
+        self.status_warn = down(self.status_warn);
         self.status_idle = down(self.status_idle);
         self.status_error = down(self.status_error);
         self.status_quiet = down(self.status_quiet);
@@ -961,7 +978,7 @@ fn self_default_is(token: &str, color: Color) -> bool {
 }
 
 /// The ANSI color nearest to slot `i` of the 256-color palette, measured against xterm's
-/// stock 16, which is the palette `Theme::check` assumes. Slot 208 (orange) is yellow.
+/// stock 16, which is the palette `Theme::check` assumes. Slot 136 (dim yellow) is yellow.
 pub(crate) fn nearest_ansi(i: u8) -> Color {
     let want = xterm_256(i, &Palette::XTERM);
     let best = (0u8..16)
@@ -1029,13 +1046,14 @@ pub struct ThemeConfig {
 }
 
 impl ThemeConfig {
-    /// Every token the config sets, with its key as written (`status.stalled`).
-    fn set_tokens(&self) -> [(&'static str, Option<Color>); 21] {
+    /// Every token the config sets, with its key as written (`status.silent`).
+    fn set_tokens(&self) -> [(&'static str, Option<Color>); 22] {
         [
             ("status.blocked", self.status.blocked),
             ("status.done", self.status.done),
             ("status.working", self.status.working),
-            ("status.stalled", self.status.stalled),
+            ("status.silent", self.status.silent),
+            ("status.warn", self.status.warn),
             ("status.idle", self.status.idle),
             ("status.error", self.status.error),
             ("status.quiet", self.status.quiet),
@@ -1056,7 +1074,7 @@ impl ThemeConfig {
         ]
     }
 
-    /// The tokens the config sets, by name (`status.stalled`).
+    /// The tokens the config sets, by name (`status.silent`).
     pub fn set_names(&self) -> Vec<&'static str> {
         self.set_tokens()
             .into_iter()
@@ -1104,10 +1122,15 @@ pub struct StatusColors {
     /// Running.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub working: Option<Color>,
-    /// Working, but silent for too long. Default `color208` (orange), yellow on a
-    /// 16-color terminal.
+    /// Working, but silent for `status.silent_after`. Default `color136` (dim
+    /// yellow), yellow on a 16-color terminal. Also accepted as `stalled`, its old
+    /// name.
+    #[serde(alias = "stalled", skip_serializing_if = "Option::is_none")]
+    pub silent: Option<Color>,
+    /// A warning tone, not a state: a quota getting close, a refused key. Default
+    /// `color208` (orange), yellow on a 16-color terminal.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub stalled: Option<Color>,
+    pub warn: Option<Color>,
     /// Waiting for input.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle: Option<Color>,
@@ -1189,13 +1212,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_theme_uses_only_terminal_colors_and_orange() {
+    fn default_theme_uses_only_terminal_colors_and_the_dim_yellow() {
         for (token, color) in Theme::default().tokens() {
             assert!(
                 matches!(
                     color,
                     Color::Default | Color::Dim | Color::Inverse | Color::Ansi(0..16)
-                ) || (token == "status.stalled" && color == Color::Indexed(208))
+                ) || (token == "status.silent" && color == DEFAULT_SILENT)
+                    || (token == "status.warn" && color == DEFAULT_WARN)
                     || (matches!(token, "text.muted" | "syntax.comment") && color == DEFAULT_MUTED),
                 "{token} is {color}"
             );
@@ -1674,16 +1698,16 @@ mod tests {
     fn an_ansi_color_above_15_is_an_error_naming_the_key_never_masked() {
         let mut config = ThemeConfig::default();
         assert_eq!(config.validate(), Ok(()));
-        config.status.stalled = Some(Color::Ansi(17));
+        config.status.silent = Some(Color::Ansi(17));
         let e = config.validate().expect_err("out of range");
-        assert!(e.starts_with("theme.status.stalled:"), "{e}");
+        assert!(e.starts_with("theme.status.silent:"), "{e}");
         assert!(e.contains("17"), "{e}");
         // Ansi(17) & 0x0f would have been red (1).
         assert_ne!(
             Color::Ansi(17).resolve(&Palette::XTERM, Layer::Foreground),
             Palette::XTERM.ansi[1]
         );
-        config.status.stalled = None;
+        config.status.silent = None;
         config.accent = Some(Color::Ansi(16));
         assert!(
             config
@@ -1694,26 +1718,28 @@ mod tests {
     }
 
     #[test]
-    fn stalled_is_orange_with_a_yellow_fallback_on_16_colors() {
+    fn silent_is_a_dim_yellow_with_a_yellow_fallback_on_16_colors() {
         let theme = Theme::default();
-        assert_eq!(theme.status(State::Stalled), Color::Indexed(208));
-        assert_eq!(theme.tokens()[3].0, "status.stalled");
+        assert_eq!(theme.status(State::Silent), Color::Indexed(136));
+        assert_ne!(
+            theme.status(State::Silent),
+            Color::Indexed(208),
+            "not orange"
+        );
+        assert_eq!(theme.tokens()[3].0, "status.silent");
         assert_eq!(
             theme
                 .clone()
                 .for_depth(ColorDepth::Indexed256)
-                .status_stalled,
-            Color::Indexed(208)
+                .status_silent,
+            Color::Indexed(136)
         );
         assert_eq!(
-            theme
-                .clone()
-                .for_depth(ColorDepth::TrueColor)
-                .status_stalled,
-            Color::Indexed(208)
+            theme.clone().for_depth(ColorDepth::TrueColor).status_silent,
+            Color::Indexed(136)
         );
         let sixteen = theme.for_depth(ColorDepth::Ansi16);
-        assert_eq!(sixteen.status_stalled, Color::Ansi(3), "yellow");
+        assert_eq!(sixteen.status_silent, Color::Ansi(3), "yellow");
         assert_eq!(
             sixteen.status_blocked,
             Color::Ansi(1),
@@ -1722,16 +1748,16 @@ mod tests {
     }
 
     #[test]
-    fn config_sets_stalled_by_name() {
+    fn config_sets_silent_by_name_and_still_reads_the_old_stalled() {
         let config: ThemeConfig =
-            serde_saphyr::from_str("status:\n  stalled: color202\n").expect("parses");
+            serde_saphyr::from_str("status:\n  silent: color202\n").expect("parses");
         assert_eq!(
-            Theme::from_config(&config).status_stalled,
+            Theme::from_config(&config).status_silent,
             Color::Indexed(202)
         );
         let config: ThemeConfig =
             serde_saphyr::from_str("status:\n  stalled: red\n").expect("parses");
-        assert_eq!(Theme::from_config(&config).status_stalled, Color::Ansi(1));
+        assert_eq!(Theme::from_config(&config).status_silent, Color::Ansi(1));
     }
 
     #[test]
@@ -1887,49 +1913,86 @@ mod tests {
         // Slot 232 (near black) is unreadable on a dark background, and the lint
         // needs no palette entry for it.
         let theme = Theme {
-            status_stalled: Color::Indexed(233),
+            status_silent: Color::Indexed(233),
             ..Theme::default()
         };
         let findings = theme.check(&Palette::XTERM);
         assert_eq!(findings.len(), 1, "{findings:?}");
-        assert_eq!(findings[0].fg, "status.stalled");
+        assert_eq!(findings[0].fg, "status.silent");
         assert!(findings[0].ratio < MIN_DIM_CONTRAST);
-        // Orange on a light background is a different story: 208 is about 2.3:1 there.
+        // The dim yellow reads on a white background too: tde's default raises nothing.
         let light = Palette {
             background: Rgb(0xff, 0xff, 0xff),
             foreground: Rgb(0x10, 0x10, 0x10),
             ..Palette::XTERM
         };
         let f = Theme::default().check(&light);
-        let orange = f
-            .iter()
-            .find(|f| f.fg == "status.stalled")
-            .expect("flagged");
-        assert!(
-            orange.advisory,
-            "tde's own default is a warning, not a failure"
-        );
-        // The same color set by the user is a failure.
+        assert!(f.iter().all(|f| f.fg != "status.silent"), "{f:?}");
+        // A pale yellow set by the user does not: that is a failure, not an advisory.
         let mine = Theme {
-            status_stalled: Color::Indexed(209),
+            status_silent: Color::Indexed(229),
             ..Theme::default()
         };
-        let f = mine.check_with(&light, &["status.stalled"]);
+        let f = mine.check_with(&light, &["status.silent"]);
         assert!(
-            f.iter().any(|f| f.fg == "status.stalled" && !f.advisory),
+            f.iter().any(|f| f.fg == "status.silent" && !f.advisory),
             "{f:?}"
         );
     }
 
     #[test]
-    fn stalled_orange_reads_apart_from_the_other_status_colors() {
-        // The inverted palette squeezes the ANSI colors together; orange is a fixed
-        // slot and stays clear of every one of them.
+    fn warn_is_orange_apart_from_silent_with_a_yellow_fallback_on_16_colors() {
+        let theme = Theme::default();
+        assert_eq!(theme.status_warn, Color::Indexed(208));
+        assert_ne!(theme.status_warn, theme.status_silent);
+        assert!(theme.tokens().iter().any(|(n, _)| *n == "status.warn"));
+        // Setting one never moves the other.
+        let config: ThemeConfig =
+            serde_saphyr::from_str("status:\n  silent: color202\n").expect("parses");
+        assert_eq!(Theme::from_config(&config).status_warn, Color::Indexed(208));
+        let config: ThemeConfig =
+            serde_saphyr::from_str("status:\n  warn: color202\n").expect("parses");
+        let t = Theme::from_config(&config);
+        assert_eq!(t.status_warn, Color::Indexed(202));
+        assert_eq!(t.status_silent, DEFAULT_SILENT);
+        assert_eq!(
+            theme.for_depth(ColorDepth::Ansi16).status_warn,
+            Color::Ansi(3),
+            "yellow"
+        );
+    }
+
+    #[test]
+    fn the_default_orange_warn_on_a_light_palette_is_a_warning_and_yours_is_a_failure() {
+        let light = Palette {
+            background: Rgb(0xff, 0xff, 0xff),
+            foreground: Rgb(0x10, 0x10, 0x10),
+            ..Palette::XTERM
+        };
+        let f = Theme::default().check(&light);
+        let w = f.iter().find(|f| f.fg == "status.warn").expect("flagged");
+        assert!(w.advisory, "tde's own default is a warning, not a failure");
+        let mine = Theme {
+            status_warn: Color::Indexed(209),
+            ..Theme::default()
+        };
+        let f = mine.check_with(&light, &["status.warn"]);
+        assert!(
+            f.iter().any(|f| f.fg == "status.warn" && !f.advisory),
+            "{f:?}"
+        );
+    }
+
+    #[test]
+    fn silent_reads_apart_from_blocked_error_and_done() {
+        // The inverted palette squeezes the ANSI colors together; the dim yellow is a
+        // fixed slot and stays clear of red and green. It may sit near working: the
+        // same hue by design, told apart by glyph and word.
         for p in [Palette::XTERM, inverted()] {
             let near: Vec<_> = Theme::default()
                 .similar(&p)
                 .into_iter()
-                .filter(|s| s.a == "status.stalled" || s.b == "status.stalled")
+                .filter(|s| s.a == "status.silent" || s.b == "status.silent")
                 .collect();
             assert_eq!(near, vec![], "{p:?}");
         }
