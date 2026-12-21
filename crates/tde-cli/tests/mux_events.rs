@@ -265,17 +265,16 @@ fn a_program_that_takes_a_pane_over_is_read_with_its_own_start() {
     sb.tmux(&["new-session", "-d", "-s", "work", "sh", "-c", &claude]);
     let server = sb.tmux.clone();
     let mut c = sb.start_daemon();
+    // Before the daemon's first read of the server, there is no pane to see.
     let read = |c: &mut Client| {
         let reply = panes(c, &server);
-        let pane = reply
+        reply
             .sessions
             .iter()
             .flat_map(|s| &s.windows)
             .flat_map(|w| &w.panes)
             .next()
-            .cloned()
-            .expect("a pane");
-        (pane.process, pane.foreground_started)
+            .map_or((None, None), |p| (p.process.clone(), p.foreground_started))
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     let first = loop {
