@@ -100,7 +100,8 @@ Font glyphs by default):
 A card's **attention** is the most urgent of the work item's own state and its
 agents'. The lens engine rolls attention up through containment, not through
 `tracks`, so the dashboard adds the tracked agents itself: a story whose own state
-is "in progress" with a silent agent is a silent card. Cards sort by that, then the
+is "in progress" with a silent agent stays a working card: the silent agent shows on its
+own row, not on the card. Cards sort by that, then the
 most recent change first, then by name.
 
 The kind, status, size and plan come from the work item source: the sample's with

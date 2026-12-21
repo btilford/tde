@@ -673,7 +673,13 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
                     if i == 0 {
                         s
                     } else {
-                        let st = s.style.add_modifier(Modifier::BOLD);
+                        // A dimmed span (silent on 16 colors) stays calmer than
+                        // working: never bolded.
+                        let st = if s.style.add_modifier.contains(Modifier::DIM) {
+                            s.style
+                        } else {
+                            s.style.add_modifier(Modifier::BOLD)
+                        };
                         Span::styled(s.content, st)
                     }
                 })

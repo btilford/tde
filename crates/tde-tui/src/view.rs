@@ -272,7 +272,14 @@ impl Look {
     }
 
     pub(crate) fn state(&self, s: State) -> Style {
-        Self::fg(self.theme.status(s))
+        let style = Self::fg(self.theme.status(s));
+        // On 16 colors silent falls to working's yellow: dim it, so the state tde
+        // cannot see never reads louder than the one it can.
+        if s == State::Silent && self.theme.status(s) == self.theme.status(State::Working) {
+            style.add_modifier(Modifier::DIM)
+        } else {
+            style
+        }
     }
 
     /// The selected row's fill, with its text in `text.selected`. Dim or palette
@@ -1486,7 +1493,7 @@ fn body(
         loading.push(if p.stalled {
             (
                 look.icons.state(State::Silent),
-                look.state(State::Silent),
+                look.warn(),
                 format!("{}: not answered yet, still waiting", p.name()),
             )
         } else {
@@ -2898,7 +2905,7 @@ fn empty_while_loading(portal: &Portal, look: &Look) -> Option<Vec<Vec<Span<'sta
         let verb = if stalled.len() == 1 { "has" } else { "have" };
         out.push(vec![
             indent(),
-            Span::styled(look.icons.state(State::Silent), look.state(State::Silent)),
+            Span::styled(look.icons.state(State::Silent), look.warn()),
             Span::raw(format!(
                 " {} {verb} not answered yet; still waiting",
                 and_list(&stalled)

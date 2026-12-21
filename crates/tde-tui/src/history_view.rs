@@ -375,7 +375,7 @@ fn empty(portal: &Portal, look: &Look) -> Vec<Spans> {
             crate::section::Load::Loading { .. } if p.stalled => {
                 line.push(Span::styled(
                     look.icons.state(tde_core::State::Silent),
-                    look.state(tde_core::State::Silent),
+                    look.warn(),
                 ));
                 line.push(Span::styled(
                     format!(" {} has not answered yet; still waiting", history.what()),

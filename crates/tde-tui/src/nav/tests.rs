@@ -657,7 +657,7 @@ fn no_row_shows_last_lines_and_an_unlinked_agent_gives_the_float_its_screen() {
     assert_eq!(
         n.model().need_you,
         2,
-        "two blocked need you (silent and done want a look)"
+        "two blocked need you (a done one only wants a look)"
     );
 }
 
@@ -5413,4 +5413,42 @@ fn a_rex_pane_row_renames_its_block_and_says_block() {
         "{}",
         input_text(&n, 38)
     );
+}
+
+/// On 16 colors silent falls to working's yellow: it must read calmer, so it is
+/// dimmed and never bold, on the cursor's row too.
+#[test]
+fn on_16_colors_silent_is_dim_and_never_bold_even_under_the_cursor() {
+    use ratatui::style::Modifier;
+    let theme = tde_core::Theme::default().for_depth(tde_core::ColorDepth::Ansi16);
+    let look16 = Look::new(theme, IconSet::Unicode);
+    let (silent, working) = (look16.state(State::Silent), look16.state(State::Working));
+    assert_eq!(silent.fg, working.fg, "the same yellow");
+    assert!(silent.add_modifier.contains(Modifier::DIM));
+    assert!(!working.add_modifier.contains(Modifier::DIM));
+    // 256 colors: its own dim yellow, no attribute needed.
+    assert!(
+        !look()
+            .state(State::Silent)
+            .add_modifier
+            .contains(Modifier::DIM)
+    );
+    // Drawn with the cursor on the silent agent's row.
+    let mut n = nav();
+    on_agent(&mut n, SILENT_BLOCK, FAKE_SILENT_AGENT);
+    let area = Rect::new(0, 0, 42, 40);
+    let mut buf = Buffer::empty(area);
+    render_nav(&mut n, &look16, area, &mut buf);
+    let (x, y) = (0..40u16)
+        .flat_map(|y| (0..36u16).map(move |x| (x, y)))
+        .find(|&(x, y)| {
+            (0..6u16)
+                .map(|d| buf[(x + d, y)].symbol())
+                .collect::<String>()
+                == "silent"
+        })
+        .expect("the word silent on screen");
+    let cell = &buf[(x, y)];
+    assert!(cell.modifier.contains(Modifier::DIM), "dim");
+    assert!(!cell.modifier.contains(Modifier::BOLD), "never bold");
 }

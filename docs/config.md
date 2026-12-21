@@ -696,7 +696,7 @@ has heard nothing, which is all it knows (a 25 minute build in one tool call loo
 same), so it is not counted as needing you or wanting a look and is not a stop of the
 attention cycle. Its row shows how long it has been silent, and the row under the cursor
 is one line of what to act on: `◌ pi · no output 25m · ⏎ jump` in the portal. In the nav
-the agent's row already says the program and the age, so the line under it says only `silent ·
+the agent's row already says the program and the age, so the line under it says only `no output ·
 ⏎ jump`. A command reported by the shell hooks (`tde shell init`) never goes
 silent: they say when it starts and ends and nothing between, so a TUI or an `ssh` left
 open is working for as long as it runs.
@@ -711,8 +711,8 @@ line are the same number. An agent done and not seen wants a look but waits on n
 one: the nav's footer counts it beside the number where it has room (`? 2 need you ·
 3 done`, or `? 2 ✓3` when narrow), and the dashboard's summary has a column for it, and
 one for silent agents. The `]a` cycle walks what needs you first, then what wants a
-look, and says where it is within its group (`2 of 3 need you · web`, `1 of 2 to look
-at · cli`). An agent you answered stops counting at once and its row says
+look, and says where it is within its group (`2 of 3 need you · web`, `1 of 1 to look
+at · api-docs-sync`). An agent you answered stops counting at once and its row says
 `checking`, then `sent`.
 
 "Done and not seen" ends when you focus the agent's pane, which needs tde's tmux

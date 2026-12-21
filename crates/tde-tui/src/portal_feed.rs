@@ -177,14 +177,14 @@ impl MuxActions for Unanswered {
 }
 
 /// The glyph and style of a part still out: a spinner, or past its deadline the
-/// stalled glyph.
+/// not-answering glyph, in the warning tone (a slow source is not an agent state).
 fn pending_glyph(
     look: &Look,
     p: &Part,
     since: std::time::Instant,
 ) -> (&'static str, ratatui::style::Style) {
     if p.stalled {
-        (look.icons.state(State::Silent), look.state(State::Silent))
+        (look.icons.state(State::Silent), look.warn())
     } else {
         (
             spinner(look.icons, since.elapsed(), look.motion()),
@@ -343,6 +343,18 @@ mod tests {
             bar(&look, &parts, true).as_deref(),
             Some(format!("{stalled} 1/2").as_str())
         );
+    }
+
+    /// A source past its deadline is a warning, not an agent state: its chip is
+    /// drawn in `status.warn`, never `status.silent`.
+    #[test]
+    fn a_source_past_its_deadline_is_drawn_in_the_warning_color() {
+        let look = Look::new(Theme::default(), IconSet::Unicode).with_motion(false);
+        let part = Part::new(Source::History, Load::loading()).stalled(true);
+        let (glyph, style) = pending_glyph(&look, &part, std::time::Instant::now());
+        assert_eq!(glyph, look.icons.state(State::Silent));
+        assert_eq!(style, look.warn());
+        assert_ne!(style, look.state(State::Silent));
     }
 
     #[test]

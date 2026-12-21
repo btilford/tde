@@ -76,7 +76,7 @@ them instead of its chips (`⠹ 2/4`). With no row to show yet, the list leads w
 what is being read (`⠹ loading history and projects…`) and says that nothing
 matches only once every source is in. The bookmarks pane spins with the bookmarks'
 chip until they are resolved. A source that has not answered in 30 seconds shows
-the hourglass glyph in its chip and tab, and the list says it is still waited for; its
+the silent glyph (the hourglass in the nerd set) in its chip and tab, drawn in the warning color, and the list says it is still waited for; its
 answer still lands when it comes. When a source fails, the bookmarks are not resolved
 against the rest: they stay as stored, and their chip says why (`bookmarks ✗`). The
 first-run tips wait until all are in. Keys that act on a session say `the sessions

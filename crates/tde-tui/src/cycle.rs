@@ -2,7 +2,7 @@
 //! everything that needs you, like vim's quickfix list.
 //!
 //! The list itself is each surface's own (the nav's agents, the portal's session
-//! rows), ordered by urgency ([`Attention`]: blocked, error, silent, done-unseen),
+//! rows), ordered by urgency ([`Attention`]: blocked, error, done-unseen),
 //! then by host, name and id. Never by age, so a row does not move because a clock
 //! ticked. [`Cycle`] is the part they share: it keeps the order it started a walk
 //! with, so items do not jump about while you cycle and an answered one drops out

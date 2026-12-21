@@ -857,7 +857,8 @@ fn logos_take_the_labels_two_cells_and_columns_never_shift() {
 #[test]
 fn agents_lists_the_live_and_just_ended_and_hides_old_conversations() {
     let mut p = personal().with_mode(Mode::Agents);
-    let s = draw(&mut p, 100, 24);
+    // Tall enough to list every row: ended ones rank after the working ones.
+    let s = draw(&mut p, 100, 40);
     let screen = s.join("\n");
     assert!(
         screen.contains("api auth middleware (ended 12m)"),
@@ -955,15 +956,15 @@ fn a_ticking_portal_ages_ended_conversations_out_of_the_window() {
         .with_clock(move || c.load(Ordering::Relaxed));
     assert!(p.ticking());
     assert!(!p.tick(), "no time passed");
-    let s = draw(&mut p, 100, 24).join("\n");
+    let s = draw(&mut p, 100, 40).join("\n");
     assert!(s.contains("api auth middleware (ended 12m)"), "{s}");
     clock.store(FAKE_NOW + 10 * 60, Ordering::Relaxed);
     assert!(p.tick());
-    let s = draw(&mut p, 100, 24).join("\n");
+    let s = draw(&mut p, 100, 40).join("\n");
     assert!(s.contains("api auth middleware (ended 22m)"), "{s}");
     clock.store(FAKE_NOW + 2 * 3600, Ordering::Relaxed);
     assert!(p.tick());
-    let s = draw(&mut p, 100, 24).join("\n");
+    let s = draw(&mut p, 100, 40).join("\n");
     assert!(!s.contains("api auth middleware"), "aged out: {s}");
 }
 
@@ -998,7 +999,24 @@ fn selected_names(p: &Portal) -> Vec<String> {
 #[test]
 fn a_tick_keeps_the_visual_range_on_its_rows_when_a_row_above_ages_out() {
     let (mut p, clock) = agents_on("api auth middleware");
-    // Anchor below the row that will age out.
+    // Anchor below the row that will age out. Ended rows rank after running ones, so
+    // the ended row needs one still below it: a done agent already seen is in the
+    // frecency tier with it.
+    let seen: std::collections::HashSet<_> = p
+        .visible()
+        .filter(|e| e.name == "api-docs-sync")
+        .map(|e| e.viewed_key().clone())
+        .collect();
+    p.set_viewed(seen);
+    p.handle(Key::Esc);
+    let at = p
+        .visible()
+        .position(|e| e.name == "api auth middleware")
+        .expect("listed");
+    assert!(at + 1 < p.visible().count(), "a row below the ended one");
+    while p.cursor() < at {
+        p.handle(Key::Char('j'));
+    }
     p.handle(Key::Char('j'));
     let anchor = p.visible().nth(p.cursor()).expect("row").name.clone();
     p.handle(Key::Char('v'));
