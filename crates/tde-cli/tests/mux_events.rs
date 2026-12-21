@@ -242,6 +242,86 @@ fn a_tmux_change_reaches_a_subscriber_at_once() {
     assert_eq!(record.missed, 0, "{record:?}");
 }
 
+/// What a resumed agent needs from tmux: the pane's command names the agent, and
+/// the start of the program holding its terminal moves forward when a new one
+/// takes the pane over (`claude --resume` after the old one was killed). The nav
+/// turns that into the agent's row (`nav::resumed`, unit-tested).
+#[test]
+fn a_program_that_takes_a_pane_over_is_read_with_its_own_start() {
+    if !tmux_ok() {
+        return;
+    }
+    let dir = scratch("resume");
+    let mut sb = Sandbox {
+        tmux: dir.join("t.sock"),
+        dir: dir.clone(),
+        daemon: None,
+    };
+    // A program called `claude` that waits on the terminal: the shell, linked under
+    // that name (`sleep` would not do: where coreutils is one multi-call binary,
+    // it fails under a name it does not know).
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let sh = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v sh"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(sh.trim(), bin.join("claude")).unwrap();
+    let claude = format!("exec {} -c 'read line'", bin.join("claude").display());
+    sb.tmux(&["new-session", "-d", "-s", "work", "sh", "-c", &claude]);
+    let server = sb.tmux.clone();
+    let mut c = sb.start_daemon();
+    // Before the daemon's first read of the server, there is no pane to see.
+    let read = |c: &mut Client| {
+        let reply = panes(c, &server);
+        reply
+            .sessions
+            .iter()
+            .flat_map(|s| &s.windows)
+            .flat_map(|w| &w.panes)
+            .next()
+            .map_or((None, None), |p| (p.process.clone(), p.foreground_started))
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let first = loop {
+        if let (Some(p), Some(t)) = read(&mut c) {
+            assert_eq!(p, "claude");
+            break t;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no start read for the pane: {:?}",
+            panes(&mut c, &server)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // The agent is killed; a new one takes the pane over a couple of seconds on.
+    std::thread::sleep(Duration::from_millis(2500));
+    // A killed agent leaves its shell, and the user types the agent again: the
+    // command changes, which is what tmux announces.
+    let again = format!("sleep 1; {claude}");
+    sb.tmux(&["respawn-pane", "-k", "-t", "work", &again]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let (Some(p), Some(t)) = read(&mut c)
+            && p == "claude"
+            && t > first
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the new program's start was not read: first {first}, now {:?}",
+            read(&mut c)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// A private Rex server, killed on drop.
 struct RexServer {
     child: Child,

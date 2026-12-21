@@ -553,6 +553,7 @@ fn data_with_log(
         match log {
             Ok((s, events)) => {
                 let (now, t) = (unix_now(), timeouts(config));
+                let s = resumed(&items, host, &s);
                 runs = runs_of(&items, host, &s);
                 // Every session the log knows is its own agent's: never guessed for
                 // an agent with no id ([`tde_tui::talk::links`]).
@@ -729,6 +730,81 @@ fn outlived(items: &[Item], pane: &Item, s: &tde_store::Status) -> bool {
     }
     let tmux = s.pane.key().is_some_and(|k| k.starts_with("tmux:"));
     tmux && matches!(&pane.detail, Detail::Pane { idle: true, .. })
+}
+
+/// `statuses` with each status that a resumed agent has taken over replaced by a
+/// fresh one: `claude --resume` in a pane whose old agent was killed. The pane's
+/// foreground is that agent's own program (the pane's command names it) and
+/// started after the old status last spoke, so the status is of the old process
+/// and [`outlived`] would drop it, leaving no row until the new one reports. The
+/// new process has reported nothing, so the row claims only what tde knows: idle
+/// since the program started, quiet after a while, never stalled on elapsed time
+/// alone, with no session, question or name of the old run. Its first event
+/// replaces this, and one that carries the old session id picks that session's
+/// name and history up again (they are read by the id).
+///
+/// Not for a blocked status (a program the agent started may hold the terminal
+/// and its question must stay) unless it is of an earlier pane with the same id
+/// (its last event is from before the tmux server started), and not where the command is not the status's own
+/// agent: `aerc` run in the pane of a killed agent is still no agent.
+pub(crate) fn resumed<'a>(
+    items: &[Item],
+    host: &HostId,
+    statuses: &'a Statuses,
+) -> std::borrow::Cow<'a, Statuses> {
+    let took_over = |s: &tde_store::Status| -> Option<i64> {
+        tde_adapters::conversations::AgentKind::from_name(&s.agent)?;
+        let key = s.pane.key()?;
+        let id = ItemId::on_host(EntityKind::Pane, host, &key.replacen(':', "/", 1));
+        let pane = items.iter().find(|i| i.id.is_pane(&id))?;
+        let Detail::Pane {
+            command: Some(command),
+            foreground_started: Some(t),
+            ..
+        } = &pane.detail
+        else {
+            return None;
+        };
+        // A blocked agent may have handed the terminal to a program it started, so
+        // it is replaced only when it is of an earlier pane with this id: its last
+        // event is from before the tmux server started.
+        let earlier_pane = session_of(items, pane)
+            .and_then(|x| match &x.detail {
+                Detail::Session { server_started, .. } => *server_started,
+                _ => None,
+            })
+            .is_some_and(|started| s.last < started);
+        let blocked = matches!(s.phase, tde_store::Phase::Blocked { .. });
+        (!pane.is_chrome()
+            && (!blocked || earlier_pane)
+            && tde_store::signal::agent_name(command) == s.agent
+            && *t > s.last + FOREGROUND_SLACK)
+            .then_some(*t)
+    };
+    if !statuses.iter().any(|(_, s)| took_over(s).is_some()) {
+        return std::borrow::Cow::Borrowed(statuses);
+    }
+    let mut owned = statuses.clone();
+    for (_, s) in owned.iter_mut() {
+        if let Some(t) = took_over(s) {
+            *s = tde_store::Status {
+                agent: s.agent.clone(),
+                phase: tde_store::Phase::Idle,
+                last: t,
+                since: t,
+                viewed: false,
+                session: None,
+                pane: s.pane.clone(),
+                // The new run's directory is not known until it reports.
+                cwd: None,
+                from_rex: s.from_rex,
+                started: t,
+                shell: None,
+                program: None,
+            };
+        }
+    }
+    std::borrow::Cow::Owned(owned)
 }
 
 /// How late a process's start may read and still be before an event of the same
@@ -2462,6 +2538,148 @@ mod tests {
             add_agents(&mut items, &h, &s, 10 + t.stalled_after, t);
             assert_eq!(items[3].state, Some(tde_core::State::Stalled), "{program}");
         }
+    }
+
+    /// `claude --resume` in a pane whose old agent was killed: the program that
+    /// holds the terminal is the agent's own and started after its last event. The
+    /// pane gets an agent row at once, idle and claiming nothing of the old run
+    /// (no session, no question), and never stalled on elapsed time alone. A
+    /// program that is not the agent's (`aerc`, `node`) or a blocked old agent
+    /// changes nothing.
+    #[test]
+    fn a_resumed_agent_has_a_row_at_once() {
+        let h = HostId::new("host-a");
+        let t = Timeouts::default();
+        let rows = |s: &Statuses, program: &str, now: i64| {
+            let mut items = tmux_pane(Some(1), false, program);
+            started_at(&mut items, 600);
+            let s = resumed(&items, &h, s);
+            add_agents(&mut items, &h, &s, now, t);
+            (
+                agents_in(&items),
+                items.get(3).and_then(|i| i.state),
+                s.len(),
+            )
+        };
+        for old in [Signal::Working, Signal::Done, Signal::SessionEnd] {
+            let s = Statuses::fold(&[ev(10, "%3", old)]);
+            let (n, state, _) = rows(&s, "claude", 601);
+            assert_eq!((n, state), (1, Some(tde_core::State::Idle)));
+            // Silent for hours after: quiet, never stalled.
+            let (_, state, _) = rows(&s, "claude", 600 + t.stalled_after + 60);
+            assert_ne!(state, Some(tde_core::State::Stalled));
+            let (_, state, _) = rows(&s, "claude", 600 + 24 * 3600);
+            assert_eq!(state, Some(tde_core::State::Quiet));
+        }
+        let s = Statuses::fold(&[ev(10, "%3", Signal::Working)]);
+        for program in ["aerc", "node", "zsh"] {
+            assert_eq!(rows(&s, program, 601).0, 0, "{program}");
+        }
+        let blocked = Statuses::fold(&[ev(
+            10,
+            "%3",
+            Signal::Blocked {
+                kind: tde_store::BlockKind::Approval,
+                message: Some("Bash".into()),
+            },
+        )]);
+        let (n, state, _) = rows(&blocked, "claude", 601);
+        assert_eq!((n, state), (1, Some(tde_core::State::Blocked)));
+        // The old session is not claimed: no run is linked to it.
+        let mut items = tmux_pane(Some(1), false, "claude");
+        started_at(&mut items, 600);
+        let s = Statuses::fold(&[ev(10, "%3", Signal::Working)]);
+        let s = resumed(&items, &h, &s);
+        assert_eq!(s.get("tmux:%3").and_then(|x| x.session.clone()), None);
+        assert!(
+            runs_of(&items, &h, &s)
+                .values()
+                .all(|r| r.session.is_none())
+        );
+    }
+
+    /// A blocked status from before the tmux server started is of an earlier pane
+    /// with the same id, so the agent now in it has its row; one from after keeps
+    /// its question.
+    #[test]
+    fn a_blocked_status_of_an_earlier_pane_gives_way_to_the_agent_now_in_it() {
+        let h = HostId::new("host-a");
+        let t = Timeouts::default();
+        let blocked = |at| {
+            Statuses::fold(&[ev(
+                at,
+                "%3",
+                Signal::Blocked {
+                    kind: tde_store::BlockKind::Approval,
+                    message: Some("Bash".into()),
+                },
+            )])
+        };
+        for (at, want) in [(10, tde_core::State::Idle), (550, tde_core::State::Blocked)] {
+            let mut items = tmux_pane(Some(500), false, "claude");
+            started_at(&mut items, 600);
+            let s = blocked(at);
+            let s = resumed(&items, &h, &s);
+            add_agents(&mut items, &h, &s, 610, t);
+            assert_eq!(items[3].state, Some(want), "blocked at {at}");
+            if let Detail::Agent { .. } = items[3].detail {
+                assert_eq!(s.get("tmux:%3").and_then(|x| x.cwd.clone()), None);
+            }
+        }
+    }
+
+    /// The resumed agent's first event (`SessionStart`, source `resume`) carries the
+    /// old session id: the row goes on with that session's name, and what the old
+    /// process left (a block, a turn) is gone. With a new id it is that session's.
+    #[test]
+    fn a_resumed_agents_first_event_continues_its_old_session() {
+        let h = HostId::new("host-a");
+        let t = Timeouts::default();
+        let old = [ev(
+            10,
+            "%3",
+            Signal::Blocked {
+                kind: tde_store::BlockKind::Approval,
+                message: Some("Bash".into()),
+            },
+        )];
+        let store = |program: &str, session: &str| {
+            (program == "claude" && session == "s")
+                .then(|| SessionName::new("Auth checks", true))
+                .flatten()
+        };
+        let row = |events: &[Event]| {
+            let mut items = tmux_pane(Some(1), false, "claude");
+            started_at(&mut items, 600);
+            let s = Statuses::fold(events);
+            let s = resumed(&items, &h, &s);
+            add_agents(&mut items, &h, &s, 610, t);
+            name_agents(&mut items, &h, &s, &store);
+            assert_eq!(agents_in(&items), 1);
+            match &items[3].detail {
+                Detail::Agent { name, name_set, .. } => (items[3].state, name.clone(), *name_set),
+                d => panic!("not an agent: {d:?}"),
+            }
+        };
+        let mut same: Vec<Event> = old.to_vec();
+        same.push(ev(605, "%3", Signal::SessionStart));
+        assert_eq!(
+            row(&same),
+            (
+                Some(tde_core::State::Idle),
+                Some("Auth checks".to_owned()),
+                true
+            ),
+            "the old session's name, and no old block"
+        );
+        let mut other: Vec<Event> = old.to_vec();
+        let mut start = ev(605, "%3", Signal::SessionStart);
+        start.session = Some("new".into());
+        other.push(start);
+        assert_eq!(row(&other), (Some(tde_core::State::Idle), None, false));
+        // Before it reports, the row has no session to name.
+        let killed = [ev(10, "%3", Signal::Working)];
+        assert_eq!(row(&killed), (Some(tde_core::State::Idle), None, false));
     }
 
     /// A full-screen program the shell hook reported (`aerc` from fish) starts in

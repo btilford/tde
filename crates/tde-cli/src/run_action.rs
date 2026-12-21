@@ -324,7 +324,10 @@ fn local(config: &Config, target: &str, beside: Option<&str>) -> Result<Aim> {
         place_beside(&mut env, &host, pane);
     }
     match nav::statuses() {
-        Ok(s) => nav::add_agents(&mut items, &host, &s, unix_now(), nav::timeouts(config)),
+        Ok(s) => {
+            let s = nav::resumed(&items, &host, &s);
+            nav::add_agents(&mut items, &host, &s, unix_now(), nav::timeouts(config));
+        }
         Err(e) => warnings.push(format!("{e:#}")),
     }
     for w in &warnings {
