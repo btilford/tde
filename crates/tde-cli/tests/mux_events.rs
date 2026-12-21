@@ -282,7 +282,11 @@ fn a_program_that_takes_a_pane_over_is_read_with_its_own_start() {
             assert_eq!(p, "claude");
             break t;
         }
-        assert!(Instant::now() < deadline, "no start read for the pane");
+        assert!(
+            Instant::now() < deadline,
+            "no start read for the pane: {:?}",
+            panes(&mut c, &server)
+        );
         std::thread::sleep(Duration::from_millis(50));
     };
     // The agent is killed; a new one takes the pane over a couple of seconds on.
