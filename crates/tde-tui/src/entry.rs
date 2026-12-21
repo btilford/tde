@@ -141,12 +141,12 @@ impl Entry {
         self.note.or_else(|| self.state.map(State::name))
     }
 
-    /// The age to show: when the row last changed, but for a stalled agent the time it
+    /// The age to show: when the row last changed, but for a silent agent the time it
     /// has been silent (its own, not the session's: a session whose other agent is
-    /// working reads `1m`, and the stalled one `25m`).
+    /// working reads `1m`, and the silent one `25m`).
     pub fn shown_age_at(&self) -> Option<i64> {
         match self.shown_state() {
-            Some(State::Stalled) => self.agent_since.or(self.changed_at),
+            Some(State::Silent) => self.agent_since.or(self.changed_at),
             _ => self.changed_at,
         }
     }
@@ -210,12 +210,13 @@ impl Entry {
     }
 
     /// Whether the row wants the user's attention, for the portal's ranking: what
-    /// needs them (blocked, error) and what wants a look (stalled, done and not
-    /// viewed). Broader than [`tde_core::Attention::needs_you`], the count. Cached
-    /// rows never do: their state is old.
+    /// needs them (blocked, error) and what wants a look (done and not
+    /// viewed). A silent agent is neither: tde has no evidence of a problem. Broader
+    /// than [`tde_core::Attention::needs_you`], the count. Cached rows never do: their
+    /// state is old.
     pub fn wants_attention(&self, viewed: bool) -> bool {
         match self.shown_state() {
-            Some(State::Blocked | State::Stalled | State::Error) => true,
+            Some(State::Blocked | State::Error) => true,
             Some(State::Done) => !viewed,
             _ => false,
         }
@@ -338,13 +339,14 @@ pub struct SnapshotWorktree {
     pub branch: Option<String>,
 }
 
-/// Which agent leads a session row: the one that most needs the user.
+/// Which agent leads a session row: the one that most needs the user, then the one
+/// gone silent (worth a glance, though it is not attention), then the rest.
 const fn lead_rank(state: Option<State>) -> u8 {
     match state {
         Some(State::Blocked) => 0,
         Some(State::Done) => 1,
         Some(State::Error) => 2,
-        Some(State::Stalled) => 3,
+        Some(State::Silent) => 3,
         Some(State::Working) => 4,
         Some(State::Idle) => 5,
         Some(State::Quiet) => 6,

@@ -2708,7 +2708,7 @@ mod tests {
             "{:?}",
             s.outro
         );
-        assert_eq!(s.questions.len(), 22);
+        assert_eq!(s.questions.len(), 23);
     }
 
     #[test]

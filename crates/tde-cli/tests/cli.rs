@@ -7645,7 +7645,7 @@ fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {
     else {
         return;
     };
-    let screen = t.wait_for("%0", "? 3 need you");
+    let screen = t.wait_for("%0", "? 3 ");
     assert!(screen.contains("lens host › project"), "{screen}");
     // Full: the deploy agent's permission card, inline, its command wrapped (under
     // the site project's heading, two columns in): the command starts on one row
@@ -7687,7 +7687,7 @@ fn nav_fake_lens_picker_and_filter_answer_their_keys() {
     let Some(t) = PrivateTmux::start_sized("navl", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    t.wait_for("%0", "? 3 need you");
+    t.wait_for("%0", "? 3 ");
     t.tmux(&["send-keys", "-t", "%0", "L"]);
     let screen = t.wait_for("%0", "esc close");
     assert!(screen.contains("NOR  ? 3"), "{screen}");
@@ -7721,7 +7721,7 @@ fn nav_fake_reply_sends_nothing_until_enter() {
         return;
     };
     // `NOR` is on the first frame too, before the snapshot: wait for the count.
-    t.wait_for("%0", "? 3 need you");
+    t.wait_for("%0", "? 3 ");
     // The first row is web's block, with one agent: r replies to it, once its
     // screen is read and shows no numbered menu.
     t.wait_for("%0", "r reply");
@@ -8380,7 +8380,7 @@ fn nav_fake_paste_stays_in_the_reply_line() {
     else {
         return;
     };
-    t.wait_for("%0", "? 3 need you");
+    t.wait_for("%0", "? 3 ");
     t.tmux(&["set-buffer", "-b", "navp", "looks fine\r1"]);
     // A paste with no line open is dropped whole.
     t.tmux(&["paste-buffer", "-p", "-b", "navp", "-t", "%0"]);
@@ -8653,9 +8653,9 @@ fn tde_keys_lists_the_attention_cycle_in_the_portal_and_the_nav() {
 }
 
 #[test]
-fn the_snapshot_schema_names_the_stalled_state() {
-    // The wire format lists `stalled` among the states, in the file and in what
-    // `tde snapshot --schema` prints.
+fn the_snapshot_schema_names_the_silent_state() {
+    // The wire format lists `silent` (once `stalled`, still read) among the states, in the
+    // file and in what `tde snapshot --schema` prints.
     let o = tde(&["snapshot", "--schema"]);
     assert!(o.status.success(), "{}", stderr(&o));
     let printed: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
@@ -8664,7 +8664,8 @@ fn the_snapshot_schema_names_the_stalled_state() {
         .or_else(|| printed.pointer("/$defs/State/enum"))
         .expect("State in the schema")
         .to_string();
-    assert!(states.contains("\"stalled\""), "{states}");
+    assert!(states.contains("\"silent\""), "{states}");
+    assert!(!states.contains("\"stalled\""), "{states}");
     // And the fake snapshot still reads as JSON with the state names it knows.
     let o = tde(&["snapshot", "--json", "--fake"]);
     assert!(o.status.success(), "{}", stderr(&o));
@@ -8672,28 +8673,32 @@ fn the_snapshot_schema_names_the_stalled_state() {
 }
 
 #[test]
-fn an_ansi_color_above_15_names_its_key_and_the_stalled_color_loads() {
-    let dir = scratch("stalled-theme");
+fn an_ansi_color_above_15_names_its_key_and_the_silent_color_loads() {
+    let dir = scratch("silent-theme");
     let p = dir.join("config.yaml");
+    fs::write(&p, "theme:\n  status:\n    silent: color202\n").expect("write");
+    let o = tde(&["--config", p.to_str().expect("utf-8"), "theme"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("status.silent"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("color202"), "{}", stdout(&o));
+    // The old key still loads, and so does the old `status.stalled_after`.
     fs::write(&p, "theme:\n  status:\n    stalled: color202\n").expect("write");
     let o = tde(&["--config", p.to_str().expect("utf-8"), "theme"]);
     assert!(o.status.success(), "{}", stderr(&o));
-    assert!(stdout(&o).contains("status.stalled"), "{}", stdout(&o));
     assert!(stdout(&o).contains("color202"), "{}", stdout(&o));
+    fs::write(&p, "status:\n  stalled_after: 30m\n").expect("write");
+    let o = tde(&["--config", p.to_str().expect("utf-8"), "theme"]);
+    assert!(o.status.success(), "{}", stderr(&o));
     // A name that is not a color is the loader's error, with its line.
-    fs::write(&p, "theme:\n  status:\n    stalled: color300\n").expect("write");
+    fs::write(&p, "theme:\n  status:\n    silent: color300\n").expect("write");
     let o = tde(&["--config", p.to_str().expect("utf-8"), "theme"]);
     assert!(!o.status.success());
     assert!(stderr(&o).contains("color300"), "{}", stderr(&o));
-    // And a stalled_after that is not a duration.
-    fs::write(&p, "status:\n  stalled_after: soon\n").expect("write");
+    // And a silent_after that is not a duration.
+    fs::write(&p, "status:\n  silent_after: soon\n").expect("write");
     let o = tde(&["--config", p.to_str().expect("utf-8"), "theme"]);
     assert!(!o.status.success());
-    assert!(
-        stderr(&o).contains("status.stalled_after"),
-        "{}",
-        stderr(&o)
-    );
+    assert!(stderr(&o).contains("status.silent_after"), "{}", stderr(&o));
 }
 
 /// `]a` in the real nav, on a private tmux server: blocked agents first, across hosts.
@@ -8712,8 +8717,10 @@ fn nav_fake_bracket_a_steps_through_what_needs_you() {
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
     t.wait_for("%0", "3 of 3 need you · api-refactor");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    let screen = t.wait_for("%0", "1 of 2 to look at · cli");
-    assert!(screen.contains("stalled"), "{screen}");
+    // Then the one that wants a look: the finished agent. The silent `cli` agent is
+    // on no walk.
+    let screen = t.wait_for("%0", "1 of 1 to look at · api-docs-sync");
+    assert!(!screen.contains("of 2 to look at"), "{screen}");
     // `[a` goes back.
     t.tmux(&["send-keys", "-t", "%0", "-l", "[a"]);
     t.wait_for("%0", "3 of 3 need you · api-refactor");
@@ -8750,7 +8757,7 @@ fn light_palette() -> String {
 }
 
 #[test]
-fn the_default_stalled_orange_on_a_light_palette_is_a_warning_and_yours_is_a_failure() {
+fn the_default_silent_color_reads_on_a_light_palette_and_a_pale_one_you_set_fails() {
     let dir = scratch("theme-light");
     let palette = dir.join("colors.json");
     fs::write(&palette, light_palette()).expect("write");
@@ -8768,18 +8775,16 @@ fn the_default_stalled_orange_on_a_light_palette_is_a_warning_and_yours_is_a_fai
     };
     let o = check("");
     assert!(o.status.success(), "{}", stderr(&o));
-    assert!(
-        stderr(&o).contains("warning: status.stalled"),
-        "{}",
-        stderr(&o)
-    );
-    // The same orange written into the config is yours: it fails.
-    let o = check("theme:\n  status:\n    stalled: color208\n");
+    assert!(!stderr(&o).contains("status.silent"), "{}", stderr(&o));
+    // A pale yellow written into the config is yours: it fails, under either name.
+    let o = check("theme:\n  status:\n    silent: color229\n");
+    assert!(!o.status.success());
+    let o = check("theme:\n  status:\n    stalled: color229\n");
     assert!(!o.status.success());
     // A darker one reads on white: no warning, no failure.
-    let o = check("theme:\n  status:\n    stalled: color130\n");
+    let o = check("theme:\n  status:\n    silent: color130\n");
     assert!(o.status.success(), "{}", stderr(&o));
-    assert!(!stderr(&o).contains("status.stalled"), "{}", stderr(&o));
+    assert!(!stderr(&o).contains("status.silent"), "{}", stderr(&o));
 }
 
 #[test]
@@ -10138,7 +10143,7 @@ fn dash_fake_draws_cards_and_answers_its_keys() {
     let screen = t.wait_for("%0", "62%");
     // Nerd glyphs by default: the words and counts, not the marks.
     assert!(
-        screen.contains("3 need you") && screen.contains("1 stalled"),
+        screen.contains("3 need you") && screen.contains("1 silent"),
         "{screen}"
     );
     assert!(

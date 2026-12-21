@@ -9,7 +9,7 @@ import { spawn } from "node:child_process";
 
 const EVENTS = ["session_start", "agent_start", "agent_end", "session_shutdown"];
 
-// Heartbeats, so a long working turn is not taken for a stalled one: a tool call or
+// Heartbeats, so a long working turn is not taken for a silent one: a tool call or
 // its result. The payload is only the session id and cwd, and at most one every 10 s
 // per session.
 const BEATS = ["tool_call", "tool_result"];

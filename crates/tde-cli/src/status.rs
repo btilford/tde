@@ -510,7 +510,7 @@ const fn tone_color(theme: &Theme, tone: Tone) -> Color {
         Tone::Muted => theme.text_muted,
         Tone::Accent => theme.accent,
         Tone::Good => theme.status_done,
-        Tone::Warn => theme.status_stalled,
+        Tone::Warn => theme.status_warn,
         Tone::Bad => theme.status_error,
         Tone::Chip => theme.status_blocked,
     }
@@ -544,6 +544,19 @@ fn styled(spans: &[Span], theme: &Theme) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_warning_tone_is_status_warn_and_not_the_silent_color() {
+        let theme = tde_core::Theme::default();
+        assert_eq!(super::tone_color(&theme, Tone::Warn), theme.status_warn);
+        assert_ne!(theme.status_warn, theme.status_silent);
+        let mut silent_changed = theme.clone();
+        silent_changed.status_silent = tde_core::Color::Ansi(5);
+        assert_eq!(
+            super::tone_color(&silent_changed, Tone::Warn),
+            tde_core::Color::Indexed(208)
+        );
+    }
+
     use std::cell::{Cell, RefCell};
     use std::path::Path;
 

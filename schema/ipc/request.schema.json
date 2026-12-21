@@ -25,7 +25,7 @@
       "type": "object"
     },
     "AgentPhase": {
-      "description": "Where an agent is: what the agent reports, the same phases the hooks write\n(`tde_store::Phase`, without its payload).\n\nIt is not the [`State`] tde shows. The shown state also depends on time: a\nworking agent silent too long is `stalled`, an idle one `quiet`. The daemon\nderives those; a producer never sends them. [`AgentPhase::state`] is the mapping\nbefore time is taken into account.",
+      "description": "Where an agent is: what the agent reports, the same phases the hooks write\n(`tde_store::Phase`, without its payload).\n\nIt is not the [`State`] tde shows. The shown state also depends on time: a\nworking agent silent too long is `silent`, an idle one `quiet`. The daemon\nderives those; a producer never sends them. [`AgentPhase::state`] is the mapping\nbefore time is taken into account.",
       "oneOf": [
         {
           "const": "working",

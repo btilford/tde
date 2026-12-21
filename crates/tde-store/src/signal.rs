@@ -85,7 +85,7 @@ pub enum Signal {
     Viewed,
     /// The agent ran a tool: a heartbeat that says it is alive and working, and
     /// nothing else. It carries no payload on purpose: the tool's input and output
-    /// are never read or stored. It only resets the stalled clock.
+    /// are never read or stored. It only resets the silent clock.
     Tool,
     /// The agent's todo list, whole: each event replaces the last (decision 43a).
     /// Not a state change.
@@ -301,7 +301,7 @@ fn claude(event: &str, p: &Value) -> Option<Signal> {
         // permission prompt therefore shows blocked until the turn ends.
         "UserPromptSubmit" => Signal::Working,
         // Every tool call, installed with matcher `*`: a payload-free heartbeat, so a
-        // long turn of Bash and Edit is not taken for a stalled one. Nothing of the
+        // long turn of Bash and Edit is not taken for a silent one. Nothing of the
         // payload is read.
         "PreToolUse" => Signal::Tool,
         "PermissionRequest" => Signal::Blocked {

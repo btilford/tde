@@ -3548,7 +3548,7 @@ mod tests {
         };
         for (now, said) in [
             (Ok(Some(State::Working)), "is busy: try later"),
-            (Ok(Some(State::Stalled)), "is busy: try later"),
+            (Ok(Some(State::Silent)), "is busy: try later"),
             (Ok(Some(State::Blocked)), "is asking something"),
             (Ok(None), "is gone"),
             (Err("no status log".to_owned()), "no status log"),

@@ -23,7 +23,7 @@ const EVENTS = new Set([
 
 const TDE = process.env.TDE_BIN || "tde";
 
-// A heartbeat, so a long working turn is not taken for a stalled one: a message part
+// A heartbeat, so a long working turn is not taken for a silent one: a message part
 // changed (a tool ran, the model streamed). Only the session id is sent, never the
 // part, and at most one every 10 s per session (one opencode process can run several).
 const BEAT = "message.part.updated";

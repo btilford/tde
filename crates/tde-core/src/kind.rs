@@ -83,9 +83,10 @@ pub enum State {
     Done,
     /// Running.
     Working,
-    /// Working, but silent for too long (`status.stalled_after`): it looks busy and
-    /// has stopped (decision 50).
-    Stalled,
+    /// Working, but tde has heard nothing for `status.silent_after`: working that tde
+    /// cannot see. An unknown, not a warning (a long tool call looks the same).
+    #[serde(alias = "stalled")]
+    Silent,
     /// Alive and waiting for input.
     Idle,
     /// Failed.
@@ -100,7 +101,7 @@ impl State {
         Self::Blocked,
         Self::Done,
         Self::Working,
-        Self::Stalled,
+        Self::Silent,
         Self::Idle,
         Self::Error,
         Self::Quiet,
@@ -112,10 +113,28 @@ impl State {
             Self::Blocked => "blocked",
             Self::Done => "done",
             Self::Working => "working",
-            Self::Stalled => "stalled",
+            Self::Silent => "silent",
             Self::Idle => "idle",
             Self::Error => "error",
             Self::Quiet => "quiet",
+        }
+    }
+}
+
+#[cfg(test)]
+mod silent_tests {
+    use super::*;
+
+    #[test]
+    fn silent_is_written_silent_and_the_old_stalled_is_still_read() {
+        assert_eq!(
+            serde_json::to_string(&State::Silent).expect("ser"),
+            "\"silent\""
+        );
+        assert_eq!(State::Silent.name(), "silent");
+        for text in ["\"silent\"", "\"stalled\""] {
+            let s: State = serde_json::from_str(text).expect(text);
+            assert_eq!(s, State::Silent);
         }
     }
 }

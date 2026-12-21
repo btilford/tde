@@ -11,9 +11,9 @@ use crate::cycle::Dir;
 use crate::entry::{Entry, RowKind};
 use crate::mode::Mode;
 
-/// A stalled agent's one-line card: `◑ pi · no output 25m · ⏎ jump`.
+/// A silent agent's one-line card: `◌ pi · no output 25m · ⏎ jump`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StalledShown {
+pub struct SilentShown {
     /// The agent's program.
     pub program: String,
     /// When it last said anything, seconds since the Unix epoch.
@@ -33,13 +33,12 @@ impl Portal {
         match e.shown_state()? {
             State::Blocked if self.still_blocked(e, agent) => Some(Attention::NeedsYou),
             State::Error => Some(Attention::Error),
-            State::Stalled => Some(Attention::Stalled),
             State::Done if !self.viewed(e) => Some(Attention::DoneUnseen),
             _ => None,
         }
     }
 
-    /// The rows that need you, most urgent first (blocked, error, stalled, done and
+    /// The rows that need you, most urgent first (blocked, error, done and
     /// not seen), then by host, name and id: never by age, so the list does not
     /// reorder as time passes.
     fn attention_rows(&self) -> Vec<&Entry> {
@@ -128,14 +127,14 @@ impl Portal {
             .map(|e| e.name.clone())
     }
 
-    /// The stalled agent on the cursor's row, for its one-line card: what to act on.
-    pub fn stalled_shown(&self) -> Option<StalledShown> {
+    /// The silent agent on the cursor's row, for its one-line card: what to act on.
+    pub fn silent_shown(&self) -> Option<SilentShown> {
         let e = self.cursor_entry()?;
         (!e.cached()
             && !e.gone
             && e.row == RowKind::Session
-            && e.shown_state() == Some(State::Stalled))
-        .then(|| StalledShown {
+            && e.shown_state() == Some(State::Silent))
+        .then(|| SilentShown {
             program: e.program.clone().unwrap_or_else(|| "agent".to_owned()),
             since: e.shown_age_at(),
         })

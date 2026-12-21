@@ -138,11 +138,6 @@
           "type": "string"
         },
         {
-          "const": "stalled",
-          "description": "Silent for too long while it should be working.",
-          "type": "string"
-        },
-        {
           "const": "done_unseen",
           "description": "Finished, and the user has not looked yet.",
           "type": "string"
@@ -150,6 +145,11 @@
         {
           "const": "working",
           "description": "A turn is running.",
+          "type": "string"
+        },
+        {
+          "const": "silent",
+          "description": "Working, but tde has heard nothing for `status.silent_after`: an unknown, not\na warning. Ranks just below working.",
           "type": "string"
         },
         {
@@ -796,7 +796,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/StateGlyph"
           },
-          "description": "Glyphs by state: `blocked`, `done`, `working`, `stalled`, `idle`, `error`,\n`quiet`. States keep their `status.*` theme colors.",
+          "description": "Glyphs by state: `blocked`, `done`, `working`, `silent`, `idle`, `error`,\n`quiet`. States keep their `status.*` theme colors.",
           "type": "object"
         }
       },
@@ -2014,6 +2014,11 @@
         }
       ]
     },
+    "SilentAfter": {
+      "description": "A duration of whole hours, minutes and seconds, largest unit first: 90s, 20m, 1h30m.",
+      "pattern": "^([0-9]+h([0-9]+m)?([0-9]+s)?|[0-9]+m([0-9]+s)?|[0-9]+s)$",
+      "type": "string"
+    },
     "Sort": {
       "description": "How rows are ordered (`s` cycles, `history.sort`).",
       "oneOf": [
@@ -2100,11 +2105,6 @@
       "pattern": "^[0-9]+(ms|s|m|h)$",
       "type": "string"
     },
-    "StalledAfter": {
-      "description": "A duration of whole hours, minutes and seconds, largest unit first: 90s, 20m, 1h30m.",
-      "pattern": "^([0-9]+h([0-9]+m)?([0-9]+s)?|[0-9]+m([0-9]+s)?|[0-9]+s)$",
-      "type": "string"
-    },
     "State": {
       "description": "The state of an entity (decision 39). Each has its own glyph; color is a second\ncue, never the only one.",
       "oneOf": [
@@ -2124,8 +2124,8 @@
           "type": "string"
         },
         {
-          "const": "stalled",
-          "description": "Working, but silent for too long (`status.stalled_after`): it looks busy and\nhas stopped (decision 50).",
+          "const": "silent",
+          "description": "Working, but tde has heard nothing for `status.silent_after`: working that tde\ncannot see. An unknown, not a warning (a long tool call looks the same).",
           "type": "string"
         },
         {
@@ -2218,7 +2218,7 @@
           ],
           "description": "Quiet or cached. Default `dim`."
         },
-        "stalled": {
+        "silent": {
           "anyOf": [
             {
               "$ref": "#/$defs/Color"
@@ -2227,7 +2227,18 @@
               "type": "null"
             }
           ],
-          "description": "Working, but silent for too long. Default `color208` (orange), yellow on a\n16-color terminal."
+          "description": "Working, but silent for `status.silent_after`. Default `color136` (dim\nyellow), yellow on a 16-color terminal. Also accepted as `stalled`, its old\nname."
+        },
+        "warn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A warning tone, not a state: a quota getting close, a refused key. Default\n`color208` (orange), yellow on a 16-color terminal."
         },
         "working": {
           "anyOf": [
@@ -2247,10 +2258,10 @@
       "additionalProperties": false,
       "description": "`status:` in the config file.",
       "properties": {
-        "stalled_after": {
-          "$ref": "#/$defs/StalledAfter",
+        "silent_after": {
+          "$ref": "#/$defs/SilentAfter",
           "default": "20m",
-          "description": "How long an agent that is working may say nothing (no output, no tool event)\nbefore it shows as stalled, in orange, and counts as needing you (decision\n50). A number and a unit: `90s`, `20m` (the default), `1h`, `1h30m`."
+          "description": "How long an agent that is working may say nothing (no output, no tool event)\nbefore it shows as silent, in a dimmed yellow (an unknown, not a warning: it\ncounts as neither needing you nor wanting a look). A number and a unit: `90s`,\n`20m` (the default), `1h`, `1h30m`. Also accepted as `stalled_after`, its old\nname."
         }
       },
       "type": "object"
@@ -2883,9 +2894,9 @@
     "status": {
       "$ref": "#/$defs/StatusConfig",
       "default": {
-        "stalled_after": "20m"
+        "silent_after": "20m"
       },
-      "description": "What the status machine decides from the event log: `status.stalled_after`."
+      "description": "What the status machine decides from the event log: `status.silent_after`."
     },
     "theme": {
       "$ref": "#/$defs/ThemeConfig",

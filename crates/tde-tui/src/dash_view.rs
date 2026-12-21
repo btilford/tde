@@ -4,7 +4,7 @@
 //! ```text
 //!  tde · dashboard  lens work-item · sorted by attention
 //!  [Overview]  Review  Dispatch  Cleanup  Metrics
-//!  ? 3 need you  ◔ 2 working  ◑ 1 stalled  ✓ 1 done  ✗ 1 error │ quota ████░░░░ 62% ↻4h12m │ hosts ● ● ◔ ✗ │ updated now
+//!  ? 3 need you  ◔ 2 working  ◌ 1 silent  ✓ 1 done  ✗ 1 error │ quota ████░░░░ 62% ↻4h12m │ hosts ● ● ◔ ✗ │ updated now
 //!
 //! ╭─ api v2 routes ── ? needs you ─╮╭─ ... ─╮╭─ NEEDS A DECISION ─╮
 //! │▌story · in-progress · size M   ││       ││ NEEDS YOU        3 │
@@ -51,7 +51,7 @@ pub const fn state_of(a: Attention) -> State {
     match a {
         Attention::NeedsYou => State::Blocked,
         Attention::Error => State::Error,
-        Attention::Stalled => State::Stalled,
+        Attention::Silent => State::Silent,
         Attention::DoneUnseen => State::Done,
         Attention::Working => State::Working,
         Attention::Idle => State::Idle,
@@ -90,12 +90,13 @@ fn meter(done: usize, total: usize, n: usize, look: &Look) -> Spans {
     ]
 }
 
-/// The state whose color a quota tone borrows; `None` is muted.
-const fn tone(t: Tone) -> Option<State> {
+/// The style a quota tone draws in: the warning tone is `status.warn`, never a
+/// state's color; muted otherwise.
+fn tone(t: Tone, look: &Look) -> Style {
     match t {
-        Tone::Warn => Some(State::Stalled),
-        Tone::Bad => Some(State::Error),
-        _ => None,
+        Tone::Warn => look.warn(),
+        Tone::Bad => look.state(State::Error),
+        _ => look.muted(),
     }
 }
 
@@ -171,7 +172,7 @@ fn summary_at(dash: &Dash, look: &Look, d: &Detail) -> Spans {
     for (i, (level, long, short)) in [
         (Attention::NeedsYou, "need you", "need you"),
         (Attention::Working, "working", ""),
-        (Attention::Stalled, "stalled", ""),
+        (Attention::Silent, "silent", ""),
         (Attention::DoneUnseen, "done", ""),
         (Attention::Error, "error", ""),
     ]
@@ -209,7 +210,7 @@ fn summary_at(dash: &Dash, look: &Look, d: &Detail) -> Spans {
     {
         out.push(sep(look));
         out.push(Span::styled("quota ", look.muted()));
-        let st = tone(quota_tone(q.percent)).map_or_else(|| look.muted(), |s| look.state(s));
+        let st = tone(quota_tone(q.percent), look);
         if d.quota_bar {
             let cells = 8;
             let filled = usize::from(q.percent.min(100)) * cells / 100;
@@ -1647,4 +1648,30 @@ fn render_phone(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) -> Hits 
         .filter(|(y, ..)| *y + 1 < foot_y)
         .map(|(y, x0, x1, hit)| (y + 1, x0 + 1, x1 + 1, hit))
         .collect()
+}
+
+#[cfg(test)]
+mod warn_tests {
+    use super::*;
+    use tde_core::Theme;
+
+    /// A quota getting close draws in `status.warn`, never the silent state's color.
+    #[test]
+    fn the_quota_warning_is_the_warn_token_not_silent() {
+        let look = Look::new(Theme::default(), IconSet::Unicode);
+        let warn = tone(Tone::Warn, &look);
+        assert_eq!(warn, look.warn());
+        assert_ne!(warn, look.state(State::Silent));
+        assert_eq!(tone(Tone::Bad, &look), look.state(State::Error));
+        assert_eq!(tone(Tone::Muted, &look), look.muted());
+        let theme = Theme {
+            status_silent: tde_core::Color::Ansi(5),
+            ..Theme::default()
+        };
+        let look = Look::new(theme, IconSet::Unicode);
+        assert_eq!(
+            tone(Tone::Warn, &look),
+            Look::new(Theme::default(), IconSet::Unicode).warn()
+        );
+    }
 }

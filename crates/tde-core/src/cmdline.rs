@@ -590,7 +590,11 @@ impl TargetSpec {
             ("sel", None) => Self::Selection,
             ("pane", None) => Self::Focused,
             ("agents", None) => Self::Agents(None),
-            ("agents", Some(s)) => match State::ALL.iter().find(|x| x.name() == s) {
+            // `agents:stalled` still means the silent ones: the state's old name.
+            ("agents", Some(s)) => match State::ALL
+                .iter()
+                .find(|x| x.name() == if s == "stalled" { "silent" } else { s })
+            {
                 Some(st) => Self::Agents(Some(*st)),
                 None => Self::Named(w.to_owned()),
             },

@@ -231,7 +231,7 @@ impl ContextSource for LiveContext {
         }
         let mut found =
             local_with(&self.config, &mut |w| problems.push(w)).map_err(|e| format!("{e:#}"))?;
-        // The agents in the panes from the status log, so a stalled one shows here
+        // The agents in the panes from the status log, so a silent one shows here
         // as it does in the nav and the portal.
         if let Some(host) = self.host() {
             match crate::nav::statuses() {

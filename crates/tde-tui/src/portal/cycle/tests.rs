@@ -38,7 +38,7 @@ fn press(p: &mut Portal, keys: &str) {
 
 /// How many rows of the card sample the `]a` walk visits: what needs you, then
 /// what wants a look.
-const WALK_LEN: usize = 5;
+const WALK_LEN: usize = 4;
 
 /// How many of them need you: the header's count (blocked or error).
 const NEED_YOU: usize = 3;
@@ -60,22 +60,25 @@ fn round(p: &mut Portal) -> Vec<(String, Option<State>)> {
 }
 
 #[test]
-fn a_round_visits_blocked_then_error_then_stalled_then_done_unseen() {
+fn a_round_visits_blocked_then_error_then_done_unseen_and_never_a_silent_agent() {
     let mut p = sample();
     let seen = round(&mut p);
     let states: Vec<_> = seen.iter().map(|(_, s)| s.expect("state")).collect();
     let rank = |s: &State| match s {
         State::Blocked => 0,
         State::Error => 1,
-        State::Stalled => 2,
-        State::Done => 3,
+        State::Done => 2,
         other => panic!("{other:?} does not need you"),
     };
     let ranks: Vec<_> = states.iter().map(rank).collect();
     let mut sorted = ranks.clone();
     sorted.sort_unstable();
     assert_eq!(ranks, sorted, "most urgent first: {seen:?}");
-    assert!(states.contains(&State::Blocked) && states.contains(&State::Stalled));
+    assert!(states.contains(&State::Blocked));
+    assert!(
+        !states.contains(&State::Silent),
+        "silent is not attention: {seen:?}"
+    );
     assert!(states.contains(&State::Done));
     // It crosses hosts, and the first stop is the same on every walk.
     let hosts: std::collections::HashSet<_> = p
@@ -153,10 +156,12 @@ fn the_cursor_is_on_a_blocked_row_so_its_card_is_the_inline_answer() {
     assert_eq!(here(&p).1, Some(State::Blocked));
     let card = p.card_shown().expect("the shared card shows on the row");
     assert!(!card.card.question.is_empty());
-    // A stalled row has no card: it needs a look, not an answer.
-    while here(&p).1 != Some(State::Stalled) {
-        press(&mut p, "]a");
-    }
+    // A silent row has no card: there is nothing to answer. The walk never stops on
+    // it, so the cursor goes there by a search.
+    press(&mut p, "/cli");
+    p.handle(Key::Esc);
+    press(&mut p, "j");
+    assert_eq!(here(&p).1, Some(State::Silent));
     assert!(p.card_shown().is_none());
 }
 
@@ -182,7 +187,7 @@ fn nothing_needing_you_says_so_and_opens_as_usual() {
         .into_iter()
         .map(|mut i| {
             if i.state == Some(State::Blocked)
-                || i.state == Some(State::Stalled)
+                || i.state == Some(State::Silent)
                 || i.state == Some(State::Done)
                 || i.state == Some(State::Error)
             {
@@ -207,7 +212,7 @@ fn the_header_counts_what_needs_you_and_the_cycle_walks_more() {
     let mut p = sample();
     let all = p.need_you();
     // The header: waiting on you or in error. The cycle: those, then what wants
-    // a look (stalled, done and not seen).
+    // a look (done and not seen).
     let waiting = p
         .attention_rows()
         .iter()
@@ -221,14 +226,16 @@ fn the_header_counts_what_needs_you_and_the_cycle_walks_more() {
         WALK_LEN,
         "the sample's rows the cycle walks"
     );
-    // Blocked, stalled and done-unseen, each at least once, and nothing else.
+    // Blocked and done-unseen, each at least once, and nothing else: a silent agent
+    // is on no walk.
     let states: std::collections::HashSet<_> =
         p.attention_rows().iter().filter_map(|e| e.state).collect();
-    assert!(states.contains(&State::Stalled) && states.contains(&State::Blocked));
-    assert!(states.iter().all(|s| matches!(
-        s,
-        State::Blocked | State::Error | State::Stalled | State::Done
-    )));
+    assert!(states.contains(&State::Done) && states.contains(&State::Blocked));
+    assert!(
+        states
+            .iter()
+            .all(|s| matches!(s, State::Blocked | State::Error | State::Done))
+    );
     let mut seen = std::collections::HashSet::new();
     for _ in 0..all {
         press(&mut p, "]a");

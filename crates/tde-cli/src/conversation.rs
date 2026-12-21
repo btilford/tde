@@ -361,7 +361,7 @@ fn source(host: HostId, all: bool, warn: &mut dyn FnMut(String)) -> Option<Conve
 }
 
 /// The saved conversations of `programs` only, as the nav links them to its done
-/// and stalled agents ([`tde_tui::talk`]): no other store is read, and opencode's
+/// and silent agents ([`tde_tui::talk`]): no other store is read, and opencode's
 /// command runs only when an opencode agent needs it. Problems go to `warn`.
 pub(crate) fn talks(
     host: &HostId,
@@ -451,7 +451,7 @@ fn list(all: bool) -> Result<(HostId, Vec<Conversation>)> {
 /// The saved conversations as items, into `items` (the portal and the snapshot).
 /// A conversation whose agent runs now in one of `items`' panes is folded into it
 /// ([`conversations::merge_live`]), with the state `timeouts` give it (the configured
-/// `status.stalled_after`). Problems go to `warn`.
+/// `status.silent_after`). Problems go to `warn`.
 pub(crate) fn add(
     items: &mut Vec<Item>,
     timeouts: tde_store::Timeouts,
@@ -1100,7 +1100,7 @@ mod tests {
     }
 
     #[test]
-    fn a_live_conversations_state_uses_the_configured_stalled_after() {
+    fn a_live_conversations_state_uses_the_configured_silent_after() {
         use tde_store::{Event, Panes, Source, Timeouts, signal::Signal};
         let ev = |at, signal| Event {
             at,
@@ -1117,17 +1117,17 @@ mod tests {
         };
         let statuses = Statuses::fold(&[ev(0, Signal::Working)]);
         let host = HostId::new("host-a");
-        let state = |stalled_after: i64| {
+        let state = |silent_after: i64| {
             let t = Timeouts {
-                stalled_after,
+                silent_after,
                 ..Timeouts::default()
             };
             live_of(&host, &statuses, 5 * 60, t)[0].state
         };
-        // Five silent minutes: stalled for a 2m setting, working for the default 20m.
-        assert_eq!(state(2 * 60), Some(tde_core::State::Stalled));
+        // Five silent minutes: silent for a 2m setting, working for the default 20m.
+        assert_eq!(state(2 * 60), Some(tde_core::State::Silent));
         assert_eq!(
-            state(Timeouts::default().stalled_after),
+            state(Timeouts::default().silent_after),
             Some(tde_core::State::Working)
         );
     }

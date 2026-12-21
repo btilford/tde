@@ -88,8 +88,6 @@ pub enum Tier {
     Blocked,
     /// An agent whose last turn failed.
     Error,
-    /// A working agent that went silent.
-    Stalled,
     /// An agent that is done, result not viewed.
     DoneUnviewed,
     /// Everything else, by frecency.
@@ -106,8 +104,6 @@ impl Tier {
                 Self::Blocked
             } else if entry.shown_state() == Some(tde_core::State::Error) {
                 Self::Error
-            } else if entry.shown_state() == Some(tde_core::State::Stalled) {
-                Self::Stalled
             } else {
                 Self::DoneUnviewed
             }

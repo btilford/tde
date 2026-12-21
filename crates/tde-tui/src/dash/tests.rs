@@ -89,18 +89,24 @@ fn cards_sort_by_the_worst_of_their_own_state_and_their_agents() {
         [
             "api v2 routes",
             "api: iOS build",
-            "cli: UI parity",
             "api: docs sync",
+            "cli: UI parity",
             "invoice rounding",
             "api: gateway tests",
             "api rate limits",
         ]
     );
-    // cli's own state is working; its pi agent is stalled, and the card says so.
+    // cli's own state is working; its pi agent is silent. Silent is working tde
+    // cannot see, so the card is working, below the done one above it.
     let cli = card(&m, "cli: UI parity");
-    assert_eq!(cli.attention, Attention::Stalled);
+    assert_eq!(cli.attention, Attention::Working);
     assert_eq!(cli.agents.len(), 2);
-    assert_eq!(cli.agents[0].program, "pi", "the stalled agent leads");
+    let pi = cli.agents.iter().find(|a| a.program == "pi").expect("pi");
+    assert_eq!(
+        pi.attention,
+        Attention::Silent,
+        "the agent itself is silent"
+    );
     // The refactor agent is blocked: the story needs you through it.
     let api = card(&m, "api v2 routes");
     assert_eq!(api.attention, Attention::NeedsYou);
@@ -111,13 +117,17 @@ fn cards_sort_by_the_worst_of_their_own_state_and_their_agents() {
 #[test]
 fn the_status_machine_reaches_a_card_through_its_agents() {
     let mut data = sample();
-    // The docs agent went silent: the store says stalled, whatever it reported.
+    // The docs agent went silent: the store says silent, whatever it reported. The
+    // agent is silent; its card keeps the story's own state, done and not seen, which
+    // outranks a silent agent.
     data.attention.insert(
         ItemId::on_host(EntityKind::Agent, &HostId::new("host-a"), "%3"),
-        Attention::Stalled,
+        Attention::Silent,
     );
     let m = model_of(&data, None);
-    assert_eq!(card(&m, "api: docs sync").attention, Attention::Stalled);
+    let docs = card(&m, "api: docs sync");
+    assert_eq!(docs.agents[0].attention, Attention::Silent);
+    assert_eq!(docs.attention, Attention::DoneUnseen);
     // An agent on a host still loading is the cache: its card goes by its own state.
     let gateway = card(&m, "api: gateway tests");
     assert_eq!(gateway.agents[0].attention, Attention::Cached);
@@ -133,7 +143,7 @@ fn counts_are_per_level_over_the_reporters_not_the_cards() {
     assert_eq!(card(&m, "api v2 routes").attention, Attention::NeedsYou);
     // The work item in error reports it itself; it has no agent.
     assert_eq!(m.counts.get(Attention::Error), 1);
-    assert_eq!(m.counts.get(Attention::Stalled), 1);
+    assert_eq!(m.counts.get(Attention::Silent), 1);
     assert_eq!(m.counts.get(Attention::DoneUnseen), 1);
     assert_eq!(m.counts.get(Attention::Working), 2);
     // A work item reports only an error; an idle one is a card, not a count.
@@ -378,7 +388,7 @@ fn three_cards_across_at_180_with_the_decision_column() {
         "{text}"
     );
     assert!(
-        first.contains("api: iOS build") && first.contains("cli: UI parity"),
+        first.contains("api: iOS build") && first.contains("api: docs sync"),
         "{text}"
     );
     assert!(first.contains("NEEDS A DECISION"), "{text}");

@@ -638,7 +638,7 @@ pub struct LinkRecord {
 /// (`tde_store::Phase`, without its payload).
 ///
 /// It is not the [`State`] tde shows. The shown state also depends on time: a
-/// working agent silent too long is `stalled`, an idle one `quiet`. The daemon
+/// working agent silent too long is `silent`, an idle one `quiet`. The daemon
 /// derives those; a producer never sends them. [`AgentPhase::state`] is the mapping
 /// before time is taken into account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

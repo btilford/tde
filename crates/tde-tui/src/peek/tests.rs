@@ -893,7 +893,7 @@ fn a_span_cut_by_the_gap_does_not_color_the_tail() {
     assert_eq!(segs[1], [("two three".to_owned(), code())]);
 }
 
-/// The stalled agent's question (the nav-float-question scene): code in its first
+/// The silent agent's question (the nav-float-question scene): code in its first
 /// lines never colors the question at the end.
 #[test]
 fn the_question_after_code_is_plain() {

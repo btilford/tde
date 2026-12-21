@@ -184,7 +184,7 @@ fn pending_glyph(
     since: std::time::Instant,
 ) -> (&'static str, ratatui::style::Style) {
     if p.stalled {
-        (look.icons.state(State::Stalled), look.state(State::Stalled))
+        (look.icons.state(State::Silent), look.state(State::Silent))
     } else {
         (
             spinner(look.icons, since.elapsed(), look.motion()),
@@ -232,7 +232,7 @@ pub fn bar(look: &Look, parts: &[Part], compact: bool) -> Option<String> {
         let glyph = if parts.iter().any(Part::spinning) {
             spinner_now(look.icons, look.motion())
         } else {
-            look.icons.state(State::Stalled)
+            look.icons.state(State::Silent)
         };
         return Some(format!("{glyph} {done}/{}", parts.len()));
     }
@@ -327,7 +327,7 @@ mod tests {
     #[test]
     fn a_source_past_its_deadline_shows_stalled_and_is_still_waited_for() {
         let look = Look::new(Theme::default(), IconSet::Unicode).with_motion(false);
-        let stalled = look.icons.state(State::Stalled);
+        let stalled = look.icons.state(State::Silent);
         let parts = vec![
             Part::new(Source::Sessions, Load::Ready(())),
             Part::new(Source::History, Load::loading()).stalled(true),

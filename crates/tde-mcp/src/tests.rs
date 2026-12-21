@@ -638,11 +638,7 @@ fn bad_arguments_are_tool_errors_and_push_nothing() {
     for (tool, args, why) in [
         ("note", "{}", "missing argument: text"),
         ("note", r#"{"text":5}"#, "not a note"),
-        (
-            "post_status",
-            r#"{"phase":"stalled"}"#,
-            "not a agent_status",
-        ),
+        ("post_status", r#"{"phase":"silent"}"#, "not a agent_status"),
         (
             "attach_check",
             r#"{"name":"b","state":"exploded"}"#,
