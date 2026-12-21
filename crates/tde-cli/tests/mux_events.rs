@@ -249,19 +249,21 @@ fn a_program_that_takes_a_pane_over_is_read_with_its_own_start() {
         dir: dir.clone(),
         daemon: None,
     };
-    // A program called `claude` that does nothing, in the scratch directory.
+    // A program called `claude` that waits on the terminal: the shell, linked under
+    // that name (`sleep` would not do: where coreutils is one multi-call binary,
+    // it fails under a name it does not know).
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    let sleep = String::from_utf8(
+    let sh = String::from_utf8(
         Command::new("sh")
-            .args(["-c", "command -v sleep"])
+            .args(["-c", "command -v sh"])
             .output()
             .unwrap()
             .stdout,
     )
     .unwrap();
-    std::os::unix::fs::symlink(sleep.trim(), bin.join("claude")).unwrap();
-    let claude = format!("exec {} 600", bin.join("claude").display());
+    std::os::unix::fs::symlink(sh.trim(), bin.join("claude")).unwrap();
+    let claude = format!("exec {} -c 'read line'", bin.join("claude").display());
     sb.tmux(&["new-session", "-d", "-s", "work", "sh", "-c", &claude]);
     let server = sb.tmux.clone();
     let mut c = sb.start_daemon();
