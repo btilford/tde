@@ -189,11 +189,8 @@ pub fn run(config_path: &Path, config: Config, args: &KeysArgs) -> Result<ExitCo
             .filter(|_| args.delay.is_set()),
     };
     let mut built = build(&sources, &keymap, &nav);
-    let look = Look::new(
-        terminal_theme(&config, None),
-        terminal_glyphs(&config, None),
-    )
-    .with_motion(config.ui.motion);
+    let look =
+        Look::new(terminal_theme(&config), terminal_glyphs(&config)).with_motion(config.ui.motion);
     // TDE's group is drawn at once; the multiplexer's keys (`tmux list-keys`, `rex
     // keymap`) are read on a worker, the group spinning until they arrive.
     let mut reading = built.deferred.map(|Deferred { source, list, kind }| {

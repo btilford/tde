@@ -1,0 +1,309 @@
+//! How many colors this run draws with, decided once at start.
+//!
+//! 256 colors is the floor. Truecolor is optional and used when it is detected:
+//! `--colors` wins; inside tmux the answer is what tmux says the client terminal
+//! has (`#{client_termfeatures}` naming `RGB`), because `COLORTERM` does not survive
+//! SSH or `sudo`; anywhere else, or when tmux cannot be asked, it is `COLORTERM`.
+//!
+//! A bare `TERM` of `screen` or `tmux` draws at 256 like any other, but earns one
+//! warning on stderr, before the TUI takes the screen: tmux with that `TERM` is
+//! usually a missing `default-terminal`.
+
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use tde_core::ColorDepth;
+
+use crate::ColorsArg;
+
+/// How long tmux gets to answer. It is a local socket: a hang means a dead server.
+const TMUX_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// What this run resolved, set by [`init`].
+static DEPTH: OnceLock<ColorDepth> = OnceLock::new();
+
+/// Resolve the depth for this run, once, and warn about a bare `TERM`. Call it
+/// before a TUI starts. A second call changes nothing.
+pub(crate) fn init(colors: Option<ColorsArg>) -> ColorDepth {
+    settle(colors, true)
+}
+
+/// [`init`] without the warning: for a command that runs on a timer (`tde status`)
+/// or is not a TUI, where one line of stderr per run is noise.
+pub(crate) fn init_quiet(colors: Option<ColorsArg>) -> ColorDepth {
+    settle(colors, false)
+}
+
+fn settle(colors: Option<ColorsArg>, warn: bool) -> ColorDepth {
+    *DEPTH.get_or_init(|| {
+        let env = |k: &str| std::env::var(k).ok();
+        let (depth, warning) = resolve(colors, env, tmux_client_features);
+        if let Some(w) = warning.filter(|_| warn) {
+            eprintln!("{w}");
+        }
+        depth
+    })
+}
+
+/// The depth, and the warning to print, from `colors`, the environment `env` and a
+/// way to ask tmux (`ask_tmux`, called only inside tmux and only without `--colors`).
+pub(crate) fn resolve(
+    colors: Option<ColorsArg>,
+    env: impl Fn(&str) -> Option<String>,
+    ask_tmux: impl FnOnce() -> Option<String>,
+) -> (ColorDepth, Option<String>) {
+    if let Some(c) = colors {
+        return (c.into(), None);
+    }
+    let from_colorterm = || ColorDepth::detect(&env);
+    let depth = if env("TMUX").is_some_and(|t| !t.is_empty()) {
+        match ask_tmux() {
+            Some(features) => ColorDepth::from_tmux_features(&features),
+            None => from_colorterm(),
+        }
+    } else {
+        from_colorterm()
+    };
+    let warning = env("TERM")
+        .filter(|t| ColorDepth::is_bare_multiplexer_term(t))
+        .map(|t| bare_term_warning(&t));
+    (depth, warning)
+}
+
+fn bare_term_warning(term: &str) -> String {
+    format!(
+        "tde: warning: TERM={term} names no 256-color support; drawing at 256 colors anyway. \
+         In tmux, set `set -g default-terminal tmux-256color` in tmux.conf \
+         (outside tmux, use a 256-color TERM such as xterm-256color)"
+    )
+}
+
+/// `#{client_termfeatures}` of the tmux client this process runs in, or `None` when
+/// tmux cannot be asked: not installed, a dead server, no client, or too slow.
+fn tmux_client_features() -> Option<String> {
+    ask_tmux(Command::new("tmux"), None)
+}
+
+/// Ask the tmux that `tmux` (with whatever server flags it carries) reaches, about
+/// the client of `target` (default: the one this process runs in).
+fn ask_tmux(mut tmux: Command, target: Option<&str>) -> Option<String> {
+    tmux.args(["display-message", "-p"]);
+    if let Some(t) = target {
+        tmux.args(["-t", t]);
+    }
+    tmux.arg("#{client_termfeatures}");
+    run_bounded(tmux, TMUX_TIMEOUT)
+}
+
+/// Run `cmd` and return its trimmed stdout, or `None` when it fails to start, exits
+/// non-zero, prints nothing, or outlives `timeout` (it is then killed).
+pub(crate) fn run_bounded(mut cmd: Command, timeout: Duration) -> Option<String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    let out = out.trim();
+    (!out.is_empty()).then(|| out.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    fn never() -> Option<String> {
+        panic!("tmux must not be asked");
+    }
+
+    #[test]
+    fn bare_term_resolves_to_256_and_xterm_too() {
+        for term in ["tmux", "screen", "xterm", "linux", "vt100"] {
+            let (d, _) = resolve(None, env(&[("TERM", term)]), never);
+            assert_eq!(d, ColorDepth::Indexed256, "{term}");
+        }
+    }
+
+    #[test]
+    fn outside_tmux_colorterm_decides() {
+        let (d, w) = resolve(
+            None,
+            env(&[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]),
+            never,
+        );
+        assert_eq!((d, w), (ColorDepth::TrueColor, None));
+    }
+
+    #[test]
+    fn inside_tmux_the_client_features_decide_over_colorterm() {
+        let vars = [("TMUX", "/private/sock,1,0"), ("COLORTERM", "truecolor")];
+        let (d, _) = resolve(None, env(&vars), || Some("256,bpaste".to_owned()));
+        assert_eq!(d, ColorDepth::Indexed256, "tmux says no RGB");
+        let vars = [("TMUX", "/private/sock,1,0")];
+        let (d, _) = resolve(None, env(&vars), || Some("256,RGB".to_owned()));
+        assert_eq!(d, ColorDepth::TrueColor, "RGB despite no COLORTERM (SSH)");
+    }
+
+    #[test]
+    fn inside_tmux_a_failed_query_falls_back_to_colorterm() {
+        let vars = [("TMUX", "/private/sock,1,0"), ("COLORTERM", "24bit")];
+        let (d, _) = resolve(None, env(&vars), || None);
+        assert_eq!(d, ColorDepth::TrueColor);
+        let vars = [("TMUX", "/private/sock,1,0")];
+        let (d, _) = resolve(None, env(&vars), || None);
+        assert_eq!(d, ColorDepth::Indexed256);
+    }
+
+    #[test]
+    fn colors_flag_wins_and_asks_nothing() {
+        let vars = [("TMUX", "/private/sock,1,0"), ("TERM", "screen")];
+        let (d, w) = resolve(Some(ColorsArg::Indexed256), env(&vars), never);
+        assert_eq!((d, w), (ColorDepth::Indexed256, None));
+        let (d, _) = resolve(Some(ColorsArg::TrueColor), env(&vars), never);
+        assert_eq!(d, ColorDepth::TrueColor);
+    }
+
+    #[test]
+    fn a_bare_screen_or_tmux_term_warns_with_the_fix() {
+        for term in ["screen", "tmux"] {
+            let (_, w) = resolve(None, env(&[("TERM", term)]), never);
+            let w = w.expect(term);
+            assert!(w.contains("default-terminal tmux-256color"), "{w}");
+            assert!(w.contains(&format!("TERM={term}")), "{w}");
+        }
+        for term in [
+            "tmux-256color",
+            "screen-256color",
+            "xterm",
+            "xterm-256color",
+        ] {
+            let (_, w) = resolve(None, env(&[("TERM", term)]), never);
+            assert_eq!(w, None, "{term}");
+        }
+    }
+
+    #[test]
+    fn run_bounded_kills_a_slow_command_and_reports_failures_as_none() {
+        let mut sleepy = Command::new("sleep");
+        sleepy.arg("5");
+        let start = Instant::now();
+        assert_eq!(run_bounded(sleepy, Duration::from_millis(100)), None);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            run_bounded(Command::new("/nonexistent/tde-test"), TMUX_TIMEOUT),
+            None
+        );
+        let mut echo = Command::new("echo");
+        echo.arg("256,RGB");
+        assert_eq!(
+            run_bounded(echo, Duration::from_secs(2)).as_deref(),
+            Some("256,RGB")
+        );
+    }
+
+    /// A private `-L` socket in a scratch dir: a client attached through a pty
+    /// whose `terminal-features` name RGB reads as truecolor; the same session
+    /// with no client attached, or no server at all, gives `None` (fall back).
+    #[test]
+    fn a_real_tmux_on_a_private_socket_answers_with_the_client_features() {
+        let have = |p: &str| {
+            Command::new(p)
+                .arg("-V")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok()
+        };
+        if !have("tmux") || Command::new("script").arg("--version").output().is_err() {
+            eprintln!("skipped: tmux or script is missing");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("tde-depth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let sock = format!("tde-depth-{}", std::process::id());
+        let tmux = || {
+            let mut c = Command::new("tmux");
+            c.args(["-L", &sock, "-f", "/dev/null"])
+                .env("HOME", &dir)
+                .env("TMUX_TMPDIR", &dir)
+                .env_remove("TMUX");
+            c
+        };
+        let run = |args: &[&str]| {
+            let st = tmux()
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("tmux");
+            assert!(st.success(), "tmux {args:?}");
+        };
+
+        // No server yet.
+        assert_eq!(ask_tmux(tmux(), None), None);
+
+        run(&["new-session", "-d", "-s", "a", "sleep 60"]);
+        // A server and a session but no client: nothing to read, so fall back.
+        assert_eq!(ask_tmux(tmux(), Some("a")), None);
+
+        run(&["set", "-s", "terminal-features", "xterm*:RGB"]);
+        let attach = format!("tmux -L {sock} -f /dev/null attach -t a");
+        let mut client = Command::new("script")
+            .args(["-qec", &attach, "/dev/null"])
+            .env("TERM", "xterm-256color")
+            .env("HOME", &dir)
+            .env("TMUX_TMPDIR", &dir)
+            .env_remove("TMUX")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("script");
+        let mut features = None;
+        for _ in 0..100 {
+            features = ask_tmux(tmux(), Some("a"));
+            if features.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        run(&["kill-server"]);
+        let _ = client.kill();
+        let _ = client.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        let features = features.expect("a client attached");
+        assert_eq!(
+            ColorDepth::from_tmux_features(&features),
+            ColorDepth::TrueColor
+        );
+    }
+}

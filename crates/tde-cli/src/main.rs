@@ -14,6 +14,7 @@ mod daemon;
 mod daemon_link;
 mod dash;
 mod date;
+mod depth;
 mod feed;
 mod hook;
 mod hook_tde;
@@ -276,43 +277,56 @@ enum KeysCommand {
     },
 }
 
-/// `--colors`: how many colors the terminal draws, when tde's guess from `COLORTERM`
-/// and `TERM` is wrong.
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+/// `--colors`: how many colors the terminal draws, when tde's guess is wrong. 256 is
+/// the minimum; `16` is refused with a message saying so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ColorsArg {
-    /// The 16 ANSI colors: a 256-color slot such as the dim yellow of a silent agent
-    /// becomes the nearest of them (yellow).
-    #[value(name = "16")]
-    Ansi16,
     /// The 256-color palette.
-    #[value(name = "256")]
     Indexed256,
     /// 24-bit color.
-    #[value(name = "truecolor")]
     TrueColor,
+}
+
+impl ColorsArg {
+    /// The `--colors` spelling.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Indexed256 => "256",
+            Self::TrueColor => "truecolor",
+        }
+    }
+}
+
+/// Parse `--colors`. Anything below 256 is refused with the reason, not a bare
+/// "invalid value".
+pub(crate) fn parse_colors(s: &str) -> Result<ColorsArg, String> {
+    match s {
+        "256" => Ok(ColorsArg::Indexed256),
+        "truecolor" => Ok(ColorsArg::TrueColor),
+        "2" | "8" | "16" | "ansi" | "ansi16" => Err(format!(
+            "{s} colors is not supported: 256 is the minimum (use 256 or truecolor)"
+        )),
+        _ => Err(format!("{s:?} is not a color depth (use 256 or truecolor)")),
+    }
 }
 
 impl From<ColorsArg> for tde_core::ColorDepth {
     fn from(c: ColorsArg) -> Self {
         match c {
-            ColorsArg::Ansi16 => Self::Ansi16,
             ColorsArg::Indexed256 => Self::Indexed256,
             ColorsArg::TrueColor => Self::TrueColor,
         }
     }
 }
 
-/// The theme a surface draws with: the config's, as the terminal can show it.
-pub(crate) fn terminal_theme(config: &Config, colors: Option<ColorsArg>) -> Theme {
-    let depth = colors.map_or_else(tde_core::ColorDepth::from_env, Into::into);
-    Theme::from_config(&config.theme).for_depth(depth)
+/// The theme a surface draws with: the config's.
+pub(crate) fn terminal_theme(config: &Config) -> Theme {
+    Theme::from_config(&config.theme)
 }
 
-/// The config's glyphs and their colors as this terminal draws them, as
-/// [`terminal_theme`] does the theme.
-pub(crate) fn terminal_glyphs(config: &Config, colors: Option<ColorsArg>) -> tde_core::Glyphs {
-    let depth = colors.map_or_else(tde_core::ColorDepth::from_env, Into::into);
-    config.icons.glyphs().for_depth(depth)
+/// The config's glyphs and their colors, as [`terminal_theme`] does the theme.
+pub(crate) fn terminal_glyphs(config: &Config) -> tde_core::Glyphs {
+    config.icons.glyphs()
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -364,9 +378,9 @@ struct PortalArgs {
     client: Option<String>,
     #[command(flatten)]
     delay: stagger::FakeDelay,
-    /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
-    /// from COLORTERM and TERM.
-    #[arg(long, value_enum, value_name = "DEPTH")]
+    /// How many colors the terminal draws: 256 (the minimum) or truecolor. Default:
+    /// asked of tmux inside tmux, else guessed from COLORTERM.
+    #[arg(long, value_parser = crate::parse_colors, value_name = "DEPTH")]
     colors: Option<ColorsArg>,
     /// Show only items of this profile.
     #[arg(long, value_enum)]
@@ -799,11 +813,9 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         args.start.map(Into::into),
         args.no_bookmarks,
     );
-    let look = Look::new(
-        terminal_theme(&config, args.colors),
-        terminal_glyphs(&config, args.colors),
-    )
-    .with_logos_later(logos::plan_later(&config, config_path, args.fake));
+    depth::init(args.colors);
+    let look = Look::new(terminal_theme(&config), terminal_glyphs(&config))
+        .with_logos_later(logos::plan_later(&config, config_path, args.fake));
     let filter = args
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
@@ -1531,7 +1543,7 @@ fn which_key(
         eprintln!("tde keys --which-key: needs a terminal (stdin and stdout must be a tty)");
         return Ok(ExitCode::FAILURE);
     }
-    let look = Look::new(terminal_theme(config, None), terminal_glyphs(config, None));
+    let look = Look::new(terminal_theme(config), terminal_glyphs(config));
     let chosen = tde_tui::run_which_key(tde_tui::whichkey::WhichKey::new(title, entries), &look)?;
     let Some(key) = chosen else {
         return Ok(ExitCode::SUCCESS);
@@ -2210,19 +2222,8 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
     };
 
     if args.check {
-        let mut findings = theme.check_with(&palette, &config.theme.set_names());
-        let mut similar = theme.similar(&palette);
-        // bg.focus is checked only where it is drawn: a terminal that draws no fill
-        // for it (a 256-color slot or RGB on 16 colors) has nothing to read on it.
-        let depth = tde_core::ColorDepth::from_env();
-        if theme.has_focus_fill() && !theme.clone().for_depth(depth).has_focus_fill() {
-            findings.retain(|f| f.bg != "bg.focus");
-            similar.retain(|w| w.a != "bg.focus" && w.b != "bg.focus");
-            eprintln!(
-                "tde theme: note: bg.focus not checked: this terminal draws no fill for it \
-                 (16 colors; a 256-color slot or RGB needs 256 colors or truecolor)"
-            );
-        }
+        let findings = theme.check_with(&palette, &config.theme.set_names());
+        let similar = theme.similar(&palette);
         for w in similar {
             eprintln!("tde theme: warning: {w} (palette {palette_name})");
         }

@@ -439,9 +439,7 @@ status:
 #   # `bg.*` tokens.
 #   bg:
 #     # The background of the focused section, inside its frame. Default `default`:
-#     # no fill. A 256-color slot or an RGB color needs a 256-color or truecolor
-#     # terminal (no fill on 16 colors); an ANSI color (0 to 15) is kept. A dark grey
-#     # such as `color236` or `"#1e2030"` suits a dark palette.
+#     # no fill. A dark grey such as `color236` or `"#1e2030"` suits a dark palette.
 #     focus:
 #     # The selected row.
 #     selected:
@@ -474,18 +472,18 @@ status:
 #     # Quiet or cached. Default `dim`.
 #     quiet:
 #     # Working, but silent for `status.silent_after`. Default `color136` (dim
-#     # yellow), yellow on a 16-color terminal. Also accepted as `stalled`, its old
+#     # yellow). Also accepted as `stalled`, its old
 #     # name.
 #     silent:
 #     # A warning tone, not a state: a quota getting close, a refused key. Default
-#     # `color208` (orange), yellow on a 16-color terminal.
+#     # `color208` (orange).
 #     warn:
 #     # Running.
 #     working:
 #   # `syntax.*` tokens: code in previews (a README, its code blocks). `default`
 #   # draws that kind as plain text.
 #   syntax:
-#     # Comments. Default `color247`, the muted grey (`dim` on a 16-color terminal).
+#     # Comments. Default `color247`, the muted grey.
 #     comment:
 #     # Function names. Default magenta (ANSI 5).
 #     function:
@@ -499,8 +497,8 @@ status:
 #     type:
 #   # `text.*` tokens.
 #   text:
-#     # Secondary text. Default `color247`, a grey (`dim` on a 16-color terminal;
-#     # `text.selected` on the selected row's fill).
+#     # Secondary text. Default `color247`, a grey (`text.selected` on the
+#     # selected row's fill).
 #     muted:
 #     # Text on the selected row's fill, muted and status text included (default
 #     # `default`: the terminal's foreground). Pick one that reads on `bg.selected`.

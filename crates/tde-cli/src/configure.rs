@@ -355,8 +355,8 @@ fn configure(path: &Path, opts: Options<'_>) -> Result<ExitCode> {
         let config: Config =
             serde_json::from_value(draft.json.clone()).context("the config as loaded")?;
         let look = Look::new(
-            crate::terminal_theme(&config, None),
-            crate::terminal_glyphs(&config, None),
+            crate::terminal_theme(&config),
+            crate::terminal_glyphs(&config),
         )
         .with_motion(config.ui.motion);
         let done = tde_tui::run_configure(
@@ -558,7 +558,7 @@ fn sample(args: &ConfigureArgs, config_path: &Path) -> Result<ExitCode> {
         ),
         new_file: true,
     };
-    let (theme, glyphs) = sample_look(config_path, None)?;
+    let (theme, glyphs) = sample_look(config_path)?;
     let look = Look::new(theme, glyphs);
     // `--fake-delay` holds the first draft back, as a slow one would be.
     let slow = Slow {
@@ -575,14 +575,13 @@ fn sample(args: &ConfigureArgs, config_path: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `--fake`'s look: the theme and glyphs of the config at `path`, as a terminal of
-/// `colors` (or the one guessed from the environment) draws them. Nothing else of
+/// `--fake`'s look: the theme and glyphs of the config at `path`. Nothing else of
 /// that config is used.
-fn sample_look(path: &Path, colors: Option<crate::ColorsArg>) -> Result<(Theme, tde_core::Glyphs)> {
+fn sample_look(path: &Path) -> Result<(Theme, tde_core::Glyphs)> {
     let config = Config::load_from(path)?;
     Ok((
-        crate::terminal_theme(&config, colors),
-        crate::terminal_glyphs(&config, colors),
+        crate::terminal_theme(&config),
+        crate::terminal_glyphs(&config),
     ))
 }
 
@@ -622,8 +621,7 @@ impl Drafter for Live<'_> {
         };
         let theme = serde_json::from_value::<Config>(d.json.clone())
             .map(|c| Theme::from_config(&c.theme))
-            .unwrap_or_default()
-            .for_depth(tde_core::ColorDepth::from_env());
+            .unwrap_or_default();
         form::Preview {
             path: self.shown.clone(),
             link: self.link.clone(),
@@ -1255,7 +1253,7 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
                         Answer::Color(now),
                     )
                     .help(format!(
-                        "theme.{token}: h l through default and the 16 ANSI colors, or i to \
+                        "theme.{token}: h l through default and the ANSI colors, or i to \
                          type color0 to color255 or #rrggbb"
                     ))
                     .full_screen_only(),
@@ -2131,15 +2129,11 @@ mod tests {
             "icons:\n  set: ascii\ntheme:\n  bg:\n    focus: color236\n",
         )
         .expect("write");
-        let (theme, glyphs) = sample_look(&path, Some(crate::ColorsArg::Indexed256)).expect("look");
+        let (theme, glyphs) = sample_look(&path).expect("look");
         assert_eq!(theme.bg_focus, tde_core::Color::Indexed(236));
         assert_eq!(glyphs, tde_core::IconSet::Ascii);
         // No file: the default look.
-        let none = sample_look(
-            &dir.join("missing.yaml"),
-            Some(crate::ColorsArg::Indexed256),
-        )
-        .expect("look");
+        let none = sample_look(&dir.join("missing.yaml")).expect("look");
         assert_eq!(none.0.bg_focus, tde_core::Color::Default);
         assert_eq!(
             std::fs::read_dir(&dir).expect("dir").count(),

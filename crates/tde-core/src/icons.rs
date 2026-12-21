@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::kind::{EntityKind, State};
-use crate::theme::{Color, ColorDepth, Rgb};
+use crate::theme::{Color, Rgb};
 
 /// Which glyph set to draw with: `icons: nerd | unicode | ascii`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -365,34 +365,6 @@ impl Glyphs {
         }
     }
 
-    /// The glyphs as a terminal of `depth` draws their colors, as
-    /// [`crate::Theme::for_depth`] does the theme's: on a 16-color terminal each
-    /// 256-color slot is the nearest ANSI color.
-    #[must_use]
-    pub fn for_depth(self, depth: ColorDepth) -> Self {
-        if depth > ColorDepth::Ansi16 || self.over.is_empty() {
-            return self;
-        }
-        let down = |s: &IconStyle| IconStyle {
-            glyph: s.glyph.clone(),
-            color: s.color.map(|c| match c {
-                Color::Indexed(i) => crate::theme::nearest_ansi(i),
-                other => other,
-            }),
-        };
-        let over = Overrides {
-            kinds: self.over.kinds.iter().map(|(k, s)| (*k, down(s))).collect(),
-            programs: self
-                .over
-                .programs
-                .iter()
-                .map(|(k, s)| (k.clone(), down(s)))
-                .collect(),
-            states: self.over.states.clone(),
-        };
-        Self::new(self.set, &over)
-    }
-
     /// The set underneath.
     pub const fn set(self) -> IconSet {
         self.set
@@ -737,18 +709,6 @@ mod tests {
         let v = serde_json::to_value(&long).expect("json");
         assert_eq!(v["programs"]["nvim"]["glyph"], "N");
         assert_eq!(parse(&serde_saphyr::to_string(&long).expect("yaml")), long);
-    }
-
-    #[test]
-    fn colors_follow_the_terminals_depth() {
-        let g = parse("kinds:\n  project: {color: color208}\n").glyphs();
-        assert_eq!(g.kind_color(EntityKind::Project), Some(Color::Indexed(208)));
-        let ansi = g.for_depth(ColorDepth::Ansi16);
-        assert!(matches!(
-            ansi.kind_color(EntityKind::Project),
-            Some(Color::Ansi(_))
-        ));
-        assert_eq!(g.for_depth(ColorDepth::TrueColor), g);
     }
 
     #[test]
