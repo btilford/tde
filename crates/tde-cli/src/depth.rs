@@ -338,4 +338,49 @@ mod tests {
             ColorDepth::TrueColor
         );
     }
+
+    /// A surface that builds its theme must apply the depth rule (hex colors to
+    /// slots at 256), so none calls `Theme::from_config` bare. It goes through
+    /// `terminal_theme`, or maps with `.for_depth(` in the same expression. The one
+    /// exception is `tde theme`, the lint and the listing, which read the config's
+    /// own colors against a palette, not what a terminal draws.
+    #[test]
+    fn no_surface_builds_a_theme_without_the_depth_rule() {
+        const EXCEPTIONS: [(&str, &str); 1] =
+            [("main.rs", "let theme = Theme::from_config(&config.theme);")];
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut bare = Vec::new();
+        for entry in std::fs::read_dir(&src).expect("src") {
+            let path = entry.expect("entry").path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .expect("name")
+                .to_string_lossy()
+                .into_owned();
+            let text = std::fs::read_to_string(&path).expect("read");
+            // Production code only: tests may build a bare theme.
+            let code = text.split("#[cfg(test)]").next().unwrap_or("");
+            let lines: Vec<&str> = code.lines().collect();
+            for (n, line) in lines.iter().enumerate() {
+                if !line.contains("Theme::from_config(") {
+                    continue;
+                }
+                let window = lines[n..lines.len().min(n + 3)].join(" ");
+                let mapped = window.contains(".for_depth(");
+                let excepted = EXCEPTIONS
+                    .iter()
+                    .any(|(f, l)| *f == name && line.trim() == *l);
+                if !mapped && !excepted {
+                    bare.push(format!("{name}:{}", n + 1));
+                }
+            }
+        }
+        assert!(
+            bare.is_empty(),
+            "Theme::from_config without .for_depth (use terminal_theme): {bare:?}"
+        );
+    }
 }

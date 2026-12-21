@@ -143,7 +143,7 @@ pub fn run(config_path: &std::path::Path, args: &DateArgs) -> Result<ExitCode> {
     let theme = if args.fake {
         Theme::default()
     } else {
-        Theme::from_config(&config.theme)
+        crate::terminal_theme(&config, crate::depth::init_quiet(None))
     };
     let look = Look::new(theme, icons);
     match run_date_picker(picker, &look)? {

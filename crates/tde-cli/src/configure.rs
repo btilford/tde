@@ -619,8 +619,9 @@ impl Drafter for Live<'_> {
         } else {
             d.finished()
         };
+        let depth = crate::depth::init_quiet(None);
         let theme = serde_json::from_value::<Config>(d.json.clone())
-            .map(|c| Theme::from_config(&c.theme))
+            .map(|c| Theme::from_config(&c.theme).for_depth(depth))
             .unwrap_or_default();
         form::Preview {
             path: self.shown.clone(),

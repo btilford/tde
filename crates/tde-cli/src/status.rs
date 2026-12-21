@@ -80,8 +80,8 @@ pub struct StatusArgs {
     fake: bool,
     /// How many colors the terminal draws: 256 (the minimum) or truecolor. At 256 a
     /// `#rrggbb` theme color is sent as the nearest palette slot; at truecolor as it
-    /// is. Default: guessed from COLORTERM (`--follow` also asks tmux, once; `--line`
-    /// never does, since a status bar runs it on every refresh). Color is used only
+    /// is. Default: guessed from COLORTERM (`--follow` also asks tmux, once; without
+    /// `--follow` it never does, since a status bar runs it on every refresh). Color is used only
     /// when stdout is a terminal and `NO_COLOR` is unset.
     #[arg(long, value_parser = crate::parse_colors, value_name = "DEPTH")]
     colors: Option<crate::ColorsArg>,

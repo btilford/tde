@@ -284,8 +284,8 @@ the same at both. tde decides once, at start:
 - Inside tmux (`$TMUX` set) tde asks tmux for `#{client_termfeatures}`: truecolor if
   it lists `RGB`. That also covers SSH into a tmux session. If tmux cannot answer in
   half a second, or no client is attached, it falls back to `COLORTERM`.
-  `tde status --line` never asks tmux (a status bar runs it on every refresh) and
-  reads `--colors` and `COLORTERM` only; `tde status --follow` asks once.
+  `tde status` without `--follow` never asks tmux (a status bar runs it on every
+  refresh) and reads `--colors` and `COLORTERM` only; with `--follow` it asks once.
 - Anywhere else, `COLORTERM=truecolor` or `24bit` is truecolor; everything else, any
   `TERM` included, is 256 colors.
 - A `TERM` of exactly `screen` or `tmux` draws at 256 colors but warns once on stderr
