@@ -339,17 +339,75 @@ mod tests {
         );
     }
 
+    /// `text` with each `#[cfg(test)]` item (a `mod tests { .. }`, a single fn, a
+    /// `use`) blanked, line breaks kept so line numbers hold. Only the item after the
+    /// attribute goes: production code after a mid-file test item stays.
+    fn without_test_items(text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find("#[cfg(test)]") {
+            out.push_str(&rest[..at]);
+            let after = &rest[at + "#[cfg(test)]".len()..];
+            let end = match after.find(['{', ';']) {
+                Some(i) if after.as_bytes()[i] == b';' => i + 1,
+                Some(i) => {
+                    let mut depth = 0usize;
+                    let mut end = after.len();
+                    for (j, c) in after[i..].char_indices() {
+                        match c {
+                            '{' => depth += 1,
+                            '}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    end = i + j + 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    end
+                }
+                None => after.len(),
+            };
+            let skipped = &rest[at..at + "#[cfg(test)]".len() + end];
+            out.extend(skipped.chars().filter(|c| *c == '\n'));
+            rest = &rest[at + "#[cfg(test)]".len() + end..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    #[test]
+    fn test_items_are_blanked_and_production_code_after_them_stays() {
+        let src = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = \"{}\"; }\n}\nfn prod() { Theme::from_config(x); }\n#[cfg(test)]\nuse x::y;\nfn more() {}\n";
+        let out = without_test_items(src);
+        assert_eq!(
+            out.lines().count(),
+            src.lines().count(),
+            "line numbers hold"
+        );
+        assert!(out.contains("fn prod()"), "{out}");
+        assert!(out.contains("fn more()"), "{out}");
+        assert!(
+            !out.contains("mod tests") && !out.contains("use x::y"),
+            "{out}"
+        );
+    }
+
     /// A surface that builds its theme must apply the depth rule (hex colors to
     /// slots at 256), so none calls `Theme::from_config` bare. It goes through
     /// `terminal_theme`, or maps with `.for_depth(` in the same expression. The one
     /// exception is `tde theme`, the lint and the listing, which read the config's
-    /// own colors against a palette, not what a terminal draws.
+    /// own colors against a palette, not what a terminal draws. An exception that no
+    /// longer matches fails the test: it is stale.
     #[test]
     fn no_surface_builds_a_theme_without_the_depth_rule() {
         const EXCEPTIONS: [(&str, &str); 1] =
             [("main.rs", "let theme = Theme::from_config(&config.theme);")];
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut bare = Vec::new();
+        let mut used = [false; EXCEPTIONS.len()];
         for entry in std::fs::read_dir(&src).expect("src") {
             let path = entry.expect("entry").path();
             if path.extension().is_none_or(|e| e != "rs") {
@@ -362,18 +420,19 @@ mod tests {
                 .into_owned();
             let text = std::fs::read_to_string(&path).expect("read");
             // Production code only: tests may build a bare theme.
-            let code = text.split("#[cfg(test)]").next().unwrap_or("");
+            let code = without_test_items(&text);
             let lines: Vec<&str> = code.lines().collect();
             for (n, line) in lines.iter().enumerate() {
                 if !line.contains("Theme::from_config(") {
                     continue;
                 }
                 let window = lines[n..lines.len().min(n + 3)].join(" ");
-                let mapped = window.contains(".for_depth(");
-                let excepted = EXCEPTIONS
+                let exception = EXCEPTIONS
                     .iter()
-                    .any(|(f, l)| *f == name && line.trim() == *l);
-                if !mapped && !excepted {
+                    .position(|(f, l)| *f == name && line.trim() == *l);
+                if let Some(i) = exception {
+                    used[i] = true;
+                } else if !window.contains(".for_depth(") {
                     bare.push(format!("{name}:{}", n + 1));
                 }
             }
@@ -381,6 +440,10 @@ mod tests {
         assert!(
             bare.is_empty(),
             "Theme::from_config without .for_depth (use terminal_theme): {bare:?}"
+        );
+        assert!(
+            used.iter().all(|u| *u),
+            "a named exception no longer matches: {EXCEPTIONS:?} used {used:?}"
         );
     }
 }
