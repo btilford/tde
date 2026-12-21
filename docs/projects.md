@@ -203,6 +203,9 @@ not a visit. Several portals can be open at once: each visit takes a lock, re-re
 file and merges, so none overwrites another. The file keeps the 2000 most recently opened
 rows.
 
+With an empty query, working rows and then silent rows rank above frecency rows. This
+includes shell-hook commands such as a TUI or `ssh`, which report as working.
+
 zoxide's score for a project is added to its own history, scaled so the best directory is
 worth 0.2: less than a visit a week old (0.25). zoxide orders the rows you have never opened
 here, and any visit outranks it. A file that cannot be parsed is

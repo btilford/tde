@@ -331,7 +331,7 @@ mod tests {
     }
 
     /// The empty query follows [`tde_core::Attention::ALL`]: a silent agent ranks right
-    /// after working, above a seen done row, an idle one and a cached one.
+    /// after working, above an idle row, a quiet one and a seen done one.
     #[test]
     fn silent_ranks_right_after_working_and_above_the_rest() {
         let mut f = Fixture::new();
