@@ -1239,19 +1239,45 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
                 .short("icons")
                 .help("Icon set"),
             );
-            // Unset keeps its line out (Enter changes nothing); the help says auto.
+            // Asked first of the colors: every unset token's default depends on it.
+            // Unset reads `auto`, the default; `auto` keeps the line out.
             let bg_now = draft
                 .get(&["theme", "background"])
                 .and_then(Value::as_str)
-                .unwrap_or("")
+                .unwrap_or("auto")
                 .to_owned();
-            // What an unset token draws: tde's default on the background the draft
-            // names (or this terminal's, for `auto`).
-            let setting = serde_json::from_value::<tde_core::BackgroundSetting>(Value::String(
-                bg_now.clone(),
-            ))
-            .unwrap_or_default();
-            let defaults = Theme::on(crate::depth::background(setting));
+            out.questions.push(
+                choice(
+                    Q::ThemeBackground,
+                    "background",
+                    &["auto", "dark", "light"],
+                    &[],
+                    &bg_now,
+                )
+                .short("background")
+                .help(
+                    "Your terminal's background, for tde's default text colors. auto: \
+                     COLORFGBG, else dark inside tmux (on a light terminal in tmux, pick \
+                     light), else the terminal's own colors",
+                )
+                .full_screen_only(),
+            );
+            // What an unset token draws on each answer to it, so the shown default
+            // follows the answer as it changes.
+            let on = |setting: tde_core::BackgroundSetting| {
+                Theme::on(crate::depth::background(setting)).tokens()
+            };
+            let (auto, dark, light) = (
+                on(tde_core::BackgroundSetting::Auto),
+                on(tde_core::BackgroundSetting::Dark),
+                on(tde_core::BackgroundSetting::Light),
+            );
+            let of = |tokens: &[(&str, tde_core::Color)], token: &str| {
+                tokens
+                    .iter()
+                    .find(|(n, _)| *n == token)
+                    .map_or(tde_core::Color::Default, |(_, c)| *c)
+            };
             for token in theme_tokens() {
                 let segs: Vec<&str> = std::iter::once("theme").chain(token.split('.')).collect();
                 let now = draft.get(&segs).and_then(Value::as_str).map(str::to_owned);
@@ -1273,11 +1299,15 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
                         token,
                         Kind::Color {
                             choices,
-                            default: defaults
-                                .tokens()
-                                .into_iter()
-                                .find(|(n, _)| *n == token)
-                                .map_or(tde_core::Color::Default, |(_, c)| c),
+                            default: of(&auto, token),
+                            follows: Some(form::Follows {
+                                question: Q::ThemeBackground.id(),
+                                defaults: vec![
+                                    ("auto".to_owned(), of(&auto, token)),
+                                    ("dark".to_owned(), of(&dark, token)),
+                                    ("light".to_owned(), of(&light, token)),
+                                ],
+                            }),
                         },
                         Answer::Color(now),
                     )
@@ -1288,24 +1318,10 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
                     .full_screen_only(),
                 );
             }
-            out.questions.push(
-                choice(
-                    Q::ThemeBackground,
-                    "background",
-                    &["auto", "dark", "light"],
-                    &[],
-                    &bg_now,
-                )
-                .short("background")
-                .help(
-                    "Your terminal's background, for tde's default text colors: auto (the \
-                     default) reads COLORFGBG, else dark inside tmux",
-                )
-                .full_screen_only(),
-            );
             out.outro.push(if ctx.full_screen {
-                "Unset tokens keep the 16-ANSI-color default; `default` unsets one again \
-                 (its line goes). Check them with `tde theme --check`."
+                "Unset tokens keep tde's default for the background above, shown beside \
+                 each; `default` unsets one again (its line goes). Check them with `tde \
+                 theme --check`."
                     .to_owned()
             } else {
                 "Colors: run `tde configure theme` full screen to pick them with a swatch, or \
@@ -1632,6 +1648,12 @@ fn apply(draft: &mut Draft, s: &form::Section, answers: &Answers, ctx: &Ctx<'_>)
                 }
             }
             (Q::ActionKeys, Answer::Yes(_)) => {}
+            // `auto` is the default: its line goes, and a file without one stays so.
+            (Q::ThemeBackground, Answer::Pick(v)) if v == "auto" => {
+                if draft.get(&["theme", "background"]).is_some() {
+                    out.said("theme.background", draft.remove(&["theme", "background"]));
+                }
+            }
             // A color back at `default`: the token's line goes.
             (Q::Theme(_), Answer::Color(None)) => {
                 if let Some(segs) = which.key(draft) {
@@ -2560,9 +2582,10 @@ mod tests {
         let mut ctx = ctx(true, false);
         ctx.full_screen = true;
         let questions = form_of(Some(Section::Theme), &draft, &ctx);
-        // status.blocked: type a color, then h back to default (unset).
+        // status.blocked (after icons and background): type a color, then h back
+        // to default (unset).
         let mut c = Configure::new(questions.clone(), false);
-        press(&mut c, "jibright-red\n");
+        press(&mut c, "jjibright-red\n");
         let mut d = draft.clone();
         apply_all(&mut d, &questions, c.answers(), &ctx);
         assert!(d.text.contains("blocked: \"bright-red\""), "{}", d.text);
@@ -2570,7 +2593,7 @@ mod tests {
         let set = Draft::new(d.text.clone(), Path::new("x")).expect("loads");
         let questions = form_of(Some(Section::Theme), &set, &ctx);
         let mut c = Configure::new(questions.clone(), false);
-        press(&mut c, "jh");
+        press(&mut c, "jjh");
         assert_eq!(c.answer("theme.status.blocked"), &Answer::Color(None));
         let mut d = set.clone();
         let (_, refused) = apply_all(&mut d, &questions, c.answers(), &ctx);
@@ -2624,8 +2647,8 @@ mod tests {
         assert_eq!(at("hosts"), "nothing yet");
         assert_eq!(at("layout"), "nav full, ctx on");
         assert_eq!(at("keys"), "prefix a");
-        // `theme.background` unset: Enter keeps it out of the file.
-        assert_eq!(at("theme"), "ANSI 16, icons nerd, background as is");
+        // `theme.background` unset reads `auto`; Enter keeps it out of the file.
+        assert_eq!(at("theme"), "ANSI 16, icons nerd, background auto");
         assert_eq!(at("dispatch"), "nothing yet");
     }
 
@@ -2670,7 +2693,8 @@ mod tests {
             new_file: false,
         };
         let mut c = Configure::new(questions.clone(), false);
-        // icons, then status.blocked: l l is the second ANSI-list entry after unset.
+        // icons, background, then status.blocked: type a color there.
+        c.key(tde_tui::Key::Char('j'));
         c.key(tde_tui::Key::Char('j'));
         c.key(tde_tui::Key::Char('i'));
         for ch in "bright-red".chars() {
@@ -2738,27 +2762,47 @@ mod tests {
     /// a background writes `theme.background`.
     #[test]
     fn theme_defaults_follow_the_drafts_background() {
-        let default_of = |text: &str, id: &str| {
+        let body = |c: &Configure| {
+            let q = c.form().sections[0]
+                .questions
+                .iter()
+                .find(|q| q.id == "theme.text.body")
+                .expect("text.body");
+            c.color_default(q).expect("a color")
+        };
+        let form = |text: &str| {
             let draft = Draft::new(text.to_owned(), Path::new("x")).expect("loads");
-            let s = build(Section::Theme, &draft, &ctx(true, false));
-            match &s.questions.iter().find(|q| q.id == id).expect(id).kind {
-                Kind::Color { default, .. } => *default,
-                k => panic!("{id}: {k:?}"),
-            }
+            form_of(Some(Section::Theme), &draft, &ctx(true, false))
         };
         let light = "theme:\n  background: light\n";
+        let c = Configure::new(form(light), false);
+        assert_eq!(body(&c), tde_core::Color::Indexed(235));
+        let q = c.form().sections[0]
+            .questions
+            .iter()
+            .find(|q| q.id == "theme.text.muted")
+            .expect("text.muted");
+        assert_eq!(c.color_default(q), Some(tde_core::Color::Indexed(240)));
+        // The background is asked right after the icons, before the colors.
+        let ids: Vec<&str> = c.form().sections[0].questions[..3]
+            .iter()
+            .map(|q| q.id.as_str())
+            .collect();
+        assert_eq!(ids, ["icons", "theme.background", "theme.status.blocked"]);
+        // Answering it changes the defaults shown at once: light, then dark.
+        let mut c = Configure::new(form("theme:\n  background: dark\n"), false);
+        assert_eq!(body(&c), tde_core::Color::Indexed(252));
+        press(&mut c, "jl");
         assert_eq!(
-            default_of(light, "theme.text.body"),
-            tde_core::Color::Indexed(235)
+            c.answer("theme.background"),
+            &Answer::Pick("light".to_owned())
         );
+        assert_eq!(body(&c), tde_core::Color::Indexed(235));
+        // Unset reads auto, as the help says.
+        let c = Configure::new(form(""), false);
         assert_eq!(
-            default_of(light, "theme.text.muted"),
-            tde_core::Color::Indexed(240)
-        );
-        let dark = "theme:\n  background: dark\n";
-        assert_eq!(
-            default_of(dark, "theme.text.body"),
-            tde_core::Color::Indexed(252)
+            c.answer("theme.background"),
+            &Answer::Pick("auto".to_owned())
         );
 
         let draft = Draft::new(Config::example(), Path::new("x")).expect("loads");

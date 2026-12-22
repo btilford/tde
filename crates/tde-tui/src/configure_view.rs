@@ -468,7 +468,7 @@ fn row_spans(
                 Kind::Text { .. } => {
                     out.push(Span::styled(answer.brief(), look.accent()));
                 }
-                Kind::Color { default, .. } => {
+                Kind::Color { .. } => {
                     let set = match answer {
                         Answer::Color(Some(s)) => Some(s.clone()),
                         _ => None,
@@ -476,7 +476,8 @@ fn row_spans(
                     let color = set
                         .as_deref()
                         .and_then(|s| s.parse::<Color>().ok())
-                        .unwrap_or(*default);
+                        .or_else(|| c.color_default(q))
+                        .unwrap_or(Color::Default);
                     out.push(swatch(color));
                     out.push(Span::raw(" "));
                     match set {
@@ -1008,6 +1009,7 @@ mod tests {
                         Kind::Color {
                             choices: vec![String::new(), "red".into()],
                             default: Color::Ansi(1),
+                            follows: None,
                         },
                         Answer::Color(None),
                     )],

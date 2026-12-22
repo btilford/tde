@@ -308,8 +308,8 @@ dimmed again by tmux). The default depends on the background, `theme.background`
 `auto` (the default) reads `COLORFGBG` (rxvt, Konsole and iTerm2 set it; the last
 field is the background's ANSI index). Inside tmux an unknown background is taken as
 dark, as tmux itself treats one. That is a guess, and on a light terminal it is wrong:
-the text is near-white on white. `tde theme --check` says so (`background assumed
-dark`). **On a light terminal inside tmux that sets no `COLORFGBG`, set
+the text is near-white on white. `tde theme --check` says so (`background dark,
+assumed`). **On a light terminal inside tmux that sets no `COLORFGBG`, set
 `theme.background: light`.** tmux's `#{client_theme}` is not used: it has been seen to
 report `light` for a dark terminal. Outside tmux nothing remaps the default foreground,
 so an unknown background keeps the terminal's own. Or set `text.body: default` to keep
@@ -414,20 +414,25 @@ see [layouts.md](layouts.md#unfocused-panes).
 `tde theme --check` lints the colors the terminal will actually show. The palette is,
 in order: `--palette`, `theme.palette`, a wallust palette found in
 `$XDG_CACHE_HOME/wallust/` (`colors.json`, else the newest `*.json` there that
-parses), else xterm's. Either JSON shape works: wallust's (`special` and `colors`) or
+parses), else a stand-in: xterm's colors on the background drawn for (black text on
+white for a light one), named as a stand-in in the output. Either JSON shape works: wallust's (`special` and `colors`) or
 the flat one (`background`, `foreground`, `color0` to `color15`). The output names the
 file. It lints the defaults for the background the surfaces draw for, found as they
 find it (`theme.background`, else `COLORFGBG`, else dark inside tmux), and prints which
-and why: `background dark (inside tmux, no COLORFGBG: assumed)`. On that guess it warns
-and names the fix, `theme.background: light`. It also warns when the palette's own
+and why. On the tmux guess that is one warning line that names the fix:
+`background dark, assumed (inside tmux, no COLORFGBG); on a light terminal set
+theme.background: light`. With a real palette it also warns when the palette's own
 background (light when it is lighter than mid grey) is not the one drawn for. With no
 background known (outside tmux, nothing says), it lints the defaults for the palette's
-background. It checks
+background.
+
+**Only a color you set fails the check.** A finding made only of tde's own defaults
+is a warning: tde's text, muted grey and dim on the wrong palette, `text.selected` on
+`bg.selected`, and so on. `default` and `dim` are drawn in `text.body`, so once you
+set `text.body` they count as yours. It checks
 `text.body` (when it is a color, 4.5:1), `text.muted` and `status.quiet` on the terminal
 background: a color
-needs 4.5:1, `dim` 3:1. tde's own `text.body` or `text.muted` below 4.5:1 (a dark
-default on a light palette) is a warning that does not fail the check; a color you
-set yourself still fails. A
+needs 4.5:1, `dim` 3:1. A
 `status.*` or `syntax.*` token set to a 256-color slot (the default silent dim yellow
 and orange warn, the comment grey) needs 3:1 there:
 its RGB is fixed, so it is measured on any palette. The dim yellow reads on a white
@@ -444,6 +449,8 @@ and status text on the selected row, since they are all drawn in `text.selected`
 is the terminal's foreground and background). It also checks that `bg.selected` stands
 out from the terminal background, and warns when `selection` and `accent`, or two
 status colors (`blocked` and `error` excepted), resolve to nearly the same color.
+`status.idle` and `status.quiet` left at tde's defaults are the body text and its dim,
+told apart by the dim attribute on purpose: that pair is a `note`, not a warning.
 
 ## Keys
 

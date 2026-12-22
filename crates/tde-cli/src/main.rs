@@ -2229,14 +2229,21 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
         .clone()
         .or_else(|| config.theme.palette_path(config_path))
         .or_else(Palette::discover);
+    // The background the surfaces draw for, found as they find it.
+    let (drawn, source) = depth::background_why(config.theme.background);
+    // With no palette found, a stand-in: xterm's colors on the background drawn
+    // for (dark when none is known). It is not the terminal's palette: a default's
+    // advice does not say "your palette" on it. A color you set still fails.
+    let stand_in = palette_path.is_none();
     let (palette, palette_name) = match &palette_path {
         Some(p) => (Palette::load(p)?, p.display().to_string()),
-        None => (Palette::XTERM, "xterm (reference)".to_owned()),
+        None => (
+            Palette::stand_in(drawn.unwrap_or(tde_core::Background::Dark)),
+            "xterm (stand-in: no palette found)".to_owned(),
+        ),
     };
-    // The background the surfaces draw for, found as they find it. With none (outside
-    // tmux, nothing says), the surfaces keep the terminal's own foreground: lint the
-    // defaults for the palette's own background then.
-    let (drawn, source) = depth::background_why(config.theme.background);
+    // With no background known (outside tmux, nothing says), the surfaces keep the
+    // terminal's own foreground: lint the defaults for the palette's own background.
     let own = tde_core::Background::of(palette.background);
     let theme = Theme::from_config_on(&config.theme, Some(drawn.unwrap_or(own)));
 
@@ -2246,6 +2253,11 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
             tde_core::Background::Light => "light",
         };
         match drawn {
+            // The guess: one line, a warning that names the fix.
+            Some(_) if source == tde_core::BackgroundSource::TmuxFallback => eprintln!(
+                "tde theme: warning: background dark, assumed (inside tmux, no COLORFGBG); \
+                 on a light terminal set `theme.background: light`"
+            ),
             Some(b) => eprintln!("tde theme: background {} ({})", name(b), source.why()),
             None => eprintln!(
                 "tde theme: background unknown ({}): the palette's, {}",
@@ -2253,16 +2265,11 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
                 name(own)
             ),
         }
-        if source == tde_core::BackgroundSource::TmuxFallback {
-            eprintln!(
-                "tde theme: warning: background assumed dark (inside tmux, COLORFGBG unset); \
-                 on a light terminal set `theme.background: light`"
-            );
-        }
-        // The palette's own background is a second opinion: a palette lighter or
-        // darker than the background drawn for is a mismatch somewhere.
+        // A real palette's own background is a second opinion: lighter or darker
+        // than the background drawn for is a mismatch somewhere.
         if let Some(b) = drawn
             && b != own
+            && !stand_in
         {
             eprintln!(
                 "tde theme: warning: drawing for a {} background, but palette {palette_name} \
@@ -2271,16 +2278,24 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
                 name(own)
             );
         }
-        let findings = theme.check_with(&palette, &config.theme.set_names());
-        let similar = theme.similar(&palette);
-        for w in similar {
-            eprintln!("tde theme: warning: {w} (palette {palette_name})");
+        let set = config.theme.set_names();
+        let findings = theme.check_with(&palette, &set);
+        for w in theme.similar_with(&palette, &set) {
+            let kind = if w.defaults { "note" } else { "warning" };
+            eprintln!("tde theme: {kind}: {w} (palette {palette_name})");
         }
-        // tde's own defaults that read poorly on this palette are warnings: only a
-        // color you set fails the check.
+        // tde's own defaults that read poorly here are warnings: only a color you
+        // set fails the check.
         let (advisory, failed): (Vec<_>, Vec<_>) = findings.iter().partition(|f| f.advisory);
         for f in &advisory {
-            eprintln!("tde theme: warning: {f} (palette {palette_name})");
+            if stand_in {
+                eprintln!(
+                    "tde theme: warning: {} (tde's default, on the stand-in palette)",
+                    f.measured()
+                );
+            } else {
+                eprintln!("tde theme: warning: {f} (palette {palette_name})");
+            }
         }
         if failed.is_empty() {
             emit(&format!("theme ok under {palette_name}\n"))?;

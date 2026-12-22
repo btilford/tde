@@ -82,9 +82,21 @@ pub enum Kind {
         /// The colors `h` and `l` step through; `""` is unset.
         choices: Vec<String>,
         /// What unset draws: tde's default for the token on this terminal's
-        /// background (`theme.background`), shown beside the swatch.
+        /// background, shown beside the swatch.
         default: tde_core::Color,
+        /// Where the default depends on another answer (`theme.background`): the
+        /// default for each of its values, read as that answer changes.
+        follows: Option<Follows>,
     },
+}
+
+/// A [`Kind::Color`]'s default that depends on another question's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Follows {
+    /// The question it depends on.
+    pub question: String,
+    /// The default for each of its values; another value keeps the plain default.
+    pub defaults: Vec<(String, tde_core::Color)>,
 }
 
 /// One answer. Every question has one from the start: its default, the current
@@ -390,6 +402,24 @@ impl Configure {
     /// The question's answer (its default until one is given).
     pub fn answer(&self, id: &str) -> &Answer {
         self.answers.get(id).unwrap_or(&Answer::Keep)
+    }
+
+    /// What an unset [`Kind::Color`] question draws now: its default for the
+    /// current answer to the question it follows, else its plain default.
+    pub fn color_default(&self, q: &Question) -> Option<tde_core::Color> {
+        let Kind::Color {
+            default, follows, ..
+        } = &q.kind
+        else {
+            return None;
+        };
+        let picked = follows
+            .as_ref()
+            .and_then(|f| match self.answer(&f.question) {
+                Answer::Pick(v) => f.defaults.iter().find(|(k, _)| k == v).map(|(_, c)| *c),
+                _ => None,
+            });
+        Some(picked.unwrap_or(*default))
     }
 
     /// How it ended, or [`Outcome::Asking`] while it has not.
@@ -1003,6 +1033,7 @@ mod tests {
                             Kind::Color {
                                 choices: vec![String::new(), "red".into(), "blue".into()],
                                 default: tde_core::Color::Ansi(5),
+                                follows: None,
                             },
                             Answer::Color(None),
                         ),

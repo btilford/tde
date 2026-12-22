@@ -546,6 +546,21 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// What `tde theme --check` lints against when it finds no palette: xterm's
+    /// colors on `bg`, black text on white for a light one. A stand-in, not the
+    /// terminal's own palette.
+    #[must_use]
+    pub fn stand_in(bg: Background) -> Self {
+        match bg {
+            Background::Dark => Self::XTERM,
+            Background::Light => Self {
+                foreground: Self::XTERM.ansi[0],
+                background: Self::XTERM.ansi[15],
+                ..Self::XTERM
+            },
+        }
+    }
+
     /// xterm's stock palette: the reference `tde theme --check` uses when it is given
     /// no palette, so a theme is linted against something real rather than nothing.
     pub const XTERM: Self = Self {
@@ -840,16 +855,25 @@ pub struct Finding {
     pub advisory: bool,
 }
 
-impl fmt::Display for Finding {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
+impl Finding {
+    /// What was measured, without the advice [`Display`](fmt::Display) adds to a
+    /// default: for a stand-in palette, where "your palette" would be wrong.
+    #[must_use]
+    pub fn measured(&self) -> String {
+        let mut s = format!(
             "{} on {} is {:.2}:1, needs at least {:.1}:1",
             self.fg, self.bg, self.ratio, self.min
-        )?;
+        );
         if self.estimate {
-            f.write_str(" (dim, estimated)")?;
+            s.push_str(" (dim, estimated)");
         }
+        s
+    }
+}
+
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.measured())?;
         if self.advisory {
             f.write_str(" (tde's default; set it to a color that reads on your palette)")?;
         }
@@ -976,6 +1000,16 @@ impl Theme {
         };
         let palette = &drawn;
         let selected = self.bg_selected.resolve(palette, Layer::Background);
+        // A finding is advisory (a warning, never a failure) when every color in it
+        // is tde's own default: only a color you set fails the check. `default` and
+        // `dim` are drawn in `text.body`, so they are yours when `text.body` is.
+        let tde_default =
+            |name: &str, color: Color| !set.contains(&name) && self_default_is(name, color);
+        let body_default = tde_default("text.body", self.text);
+        let drawn_default = |name: &str, color: Color| {
+            tde_default(name, color)
+                && (body_default || !matches!(color, Color::Default | Color::Dim))
+        };
         let mut out = Vec::new();
         // Body text, when it is a color of its own: tde's default is fixed RGB, so a
         // dark default on a light palette is a warning that names the fix.
@@ -989,7 +1023,7 @@ impl Theme {
                     .contrast(palette.background),
                 min: MIN_MUTED_CONTRAST,
                 estimate: false,
-                advisory: !set.contains(&"text.body") && self_default_is("text.body", self.text),
+                advisory: body_default,
             });
         }
         for (name, color) in [
@@ -1008,11 +1042,9 @@ impl Theme {
                     MIN_MUTED_CONTRAST
                 },
                 estimate: color.is_dim(),
-                // tde's own grey is fixed RGB: on a light palette it is a warning
-                // until you set a darker one.
-                advisory: !set.contains(&name)
-                    && matches!(color, Color::Indexed(_))
-                    && self_default_is(name, color),
+                // tde's own grey is fixed RGB, and its `dim` is the body text
+                // halved: on the wrong palette a warning until you set one.
+                advisory: drawn_default(name, color),
             });
         }
         for (name, color) in self.tokens() {
@@ -1027,7 +1059,7 @@ impl Theme {
                         .contrast(palette.background),
                     min: MIN_DIM_CONTRAST,
                     estimate: false,
-                    advisory: !set.contains(&name) && self_default_is(name, color),
+                    advisory: tde_default(name, color),
                 });
             }
         }
@@ -1046,7 +1078,8 @@ impl Theme {
                 .contrast(selected),
             min: MIN_MUTED_CONTRAST,
             estimate: false,
-            advisory: false,
+            advisory: drawn_default("text.selected", self.text_selected)
+                && tde_default("bg.selected", self.bg_selected),
         });
         out.push(Finding {
             fg: "bg.selected",
@@ -1054,7 +1087,7 @@ impl Theme {
             ratio: selected.contrast(palette.background),
             min: MIN_SELECTED_FILL_CONTRAST,
             estimate: false,
-            advisory: false,
+            advisory: tde_default("bg.selected", self.bg_selected),
         });
         // Inside the focused section the text sits on `bg.focus`, when it fills.
         if self.has_focus_fill() {
@@ -1128,6 +1161,24 @@ impl Theme {
     /// and `error` share a color on purpose (decision 50: they differ by glyph) and
     /// are not compared.
     pub fn similar(&self, palette: &Palette) -> Vec<Similar> {
+        self.similar_with(palette, &[])
+    }
+
+    /// [`Theme::similar`], knowing which tokens the config `set`: a pair of tde's
+    /// own defaults drawn in the body text (`status.idle` and `status.quiet`, the
+    /// text and its dim, told apart by the attribute on purpose) is marked
+    /// [`Similar::defaults`], a note rather than a warning. Default ANSI colors a
+    /// palette squeezes together stay a warning: that is the palette's to fix.
+    #[must_use]
+    pub fn similar_with(&self, palette: &Palette, set: &[&str]) -> Vec<Similar> {
+        // `default` and `dim` as a foreground are drawn in `text.body`.
+        let drawn = Palette {
+            foreground: self.text.resolve(palette, Layer::Foreground),
+            ..palette.clone()
+        };
+        let palette = &drawn;
+        let own = |n: &str, c: Color| !set.contains(&n) && self_default_is(n, c);
+        let body = own("text.body", self.text);
         let fg = |c: Color| c.resolve(palette, Layer::Foreground);
         let mut pairs: Vec<(&'static str, Color, &'static str, Color)> =
             vec![("selection", self.selection, "accent", self.accent)];
@@ -1147,7 +1198,17 @@ impl Theme {
             .into_iter()
             .filter_map(|(a, ca, b, cb)| {
                 let distance = fg(ca).distance(fg(cb));
-                (distance < SIMILAR_DISTANCE).then_some(Similar { a, b, distance })
+                (distance < SIMILAR_DISTANCE).then_some(Similar {
+                    a,
+                    b,
+                    distance,
+                    defaults: body
+                        && own(a, ca)
+                        && own(b, cb)
+                        && [ca, cb]
+                            .iter()
+                            .all(|c| matches!(c, Color::Default | Color::Dim)),
+                })
             })
             .collect();
         if self.has_focus_fill() {
@@ -1158,6 +1219,7 @@ impl Theme {
                     a: "bg.focus",
                     b: "bg.selected",
                     distance,
+                    defaults: false,
                 });
             }
         }
@@ -1187,6 +1249,9 @@ pub struct Similar {
     pub b: &'static str,
     /// Their distance in RGB.
     pub distance: f64,
+    /// Both are tde's defaults drawn in the body text (`default`, `dim`), told
+    /// apart by the dim attribute: a note, not a warning.
+    pub defaults: bool,
 }
 
 impl fmt::Display for Similar {
@@ -1907,6 +1972,61 @@ mod tests {
             .expect("reported");
         assert_eq!(m.min, MIN_MUTED_CONTRAST);
         assert!(!m.estimate);
+    }
+
+    /// Only a color you set fails: a finding made of tde's defaults alone is
+    /// advisory, `text.selected` on `bg.selected` and the dim `status.quiet`
+    /// included, until you set one of its colors (`text.body` counts for `default`
+    /// and `dim`).
+    #[test]
+    fn a_finding_of_defaults_only_is_advisory() {
+        // tde's dark defaults on white: poor, but tde's.
+        let white = Palette::stand_in(Background::Light);
+        let dark = Theme::on(Some(Background::Dark));
+        let findings = dark.check_with(&white, &[]);
+        assert!(!findings.is_empty());
+        assert!(findings.iter().all(|f| f.advisory), "{findings:?}");
+        // `text.body` set: what is drawn in it is yours.
+        let findings = dark.check_with(&white, &["text.body"]);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.fg == "status.quiet" && !f.advisory),
+            "{findings:?}"
+        );
+        // A selected-row color set: that pair is yours.
+        let findings = dark.check_with(&white, &["text.selected"]);
+        let selected = findings.iter().find(|f| f.fg == "text.selected");
+        assert!(selected.is_none_or(|f| !f.advisory), "{findings:?}");
+    }
+
+    /// `status.idle` and `status.quiet` are the body text and its dim on purpose:
+    /// close in color, a note. Default ANSI colors a palette squeezes together stay
+    /// a warning.
+    #[test]
+    fn body_text_and_its_dim_are_a_note_not_a_warning() {
+        let flat = Palette {
+            ansi: [Rgb(0x80, 0x80, 0x80); 16],
+            foreground: Rgb(0x80, 0x80, 0x80),
+            background: Rgb(0x80, 0x80, 0x80),
+        };
+        let all = Theme::on(None).similar_with(&flat, &[]);
+        let pair = |a: &str, b: &str| all.iter().find(|w| (w.a, w.b) == (a, b));
+        assert!(
+            pair("status.idle", "status.quiet").is_some_and(|w| w.defaults),
+            "{all:?}"
+        );
+        assert!(
+            pair("status.blocked", "status.done").is_some_and(|w| !w.defaults),
+            "{all:?}"
+        );
+        // Set one of them: a warning again.
+        let set = Theme::on(None).similar_with(&flat, &["status.quiet"]);
+        assert!(
+            set.iter()
+                .any(|w| (w.a, w.b) == ("status.idle", "status.quiet") && !w.defaults),
+            "{set:?}"
+        );
     }
 
     #[test]
