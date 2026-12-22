@@ -396,3 +396,48 @@ fn the_most_urgent_of_the_agents_leads_on_every_surface() {
         }
     }
 }
+
+/// cli's host made remote and down or loading, its blocked agent older than its idle
+/// one: every agent there is a cache, so the latest change leads on both surfaces.
+#[test]
+fn the_leads_agree_on_a_multi_agent_session_on_a_down_or_loading_host() {
+    for host_state in [State::Error, State::Working] {
+        let mut items = Fake::sample().snapshot().expect("snapshot");
+        let mut cli_agents = Vec::new();
+        for i in &items {
+            if matches!(i.detail, Detail::Agent { .. })
+                && items.iter().any(|p| {
+                    p.links.iter().any(|l| l.to == i.id) && p.parents.contains(&ItemId::new(CLI))
+                })
+            {
+                cli_agents.push(i.id.clone());
+            }
+        }
+        assert_eq!(cli_agents.len(), 2);
+        for i in &mut items {
+            if i.host.as_str() == "host-a"
+                && let Detail::Host { local, .. } = &mut i.detail
+            {
+                *local = false;
+                i.state = Some(host_state);
+            }
+            if i.id == cli_agents[0] {
+                i.state = Some(State::Blocked);
+                i.changed_at = Some(1_000);
+            }
+            if i.id == cli_agents[1] {
+                i.state = Some(State::Idle);
+                i.changed_at = Some(2_000);
+            }
+        }
+        let data = data_of(items, HashSet::new());
+        let all = leads(&data);
+        let cli = all.iter().find(|(id, ..)| id.as_str() == CLI).expect("cli");
+        assert_eq!(cli.1, cli.2, "{host_state:?}: nav vs portal lead");
+        assert_eq!(
+            cli.2.as_ref(),
+            Some(&cli_agents[1]),
+            "the newer, not the blocked"
+        );
+    }
+}

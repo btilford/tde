@@ -1237,6 +1237,15 @@ fn a_cached_rows_preview_reads_nothing_live() {
     line_with(&screen, "host-d is down: nothing live to show.");
 }
 
+/// A host still loading is a cache too, and its preview says so, not `down`.
+#[test]
+fn a_loading_hosts_preview_says_still_loading() {
+    let mut p = previewing(tde_core::PreviewConfig::default());
+    type_str(&mut p, "gateway");
+    let screen = draw(&mut p, 120, 32);
+    line_with(&screen, "host-c is still loading: nothing live to show.");
+}
+
 #[test]
 fn a_click_on_a_row_under_a_top_preview_lands_on_that_row() {
     let mut p = previewing(tde_core::PreviewConfig::default());

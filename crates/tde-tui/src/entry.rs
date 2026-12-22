@@ -193,11 +193,18 @@ impl Entry {
         if self.row != RowKind::Session || self.agents.is_empty() {
             return;
         }
+        // On a host that is down or loading every agent is a cache, as in the nav:
+        // none leads by what it last said, so the latest change does.
+        let cached = self.cached();
         let lead = self
             .agents
             .iter()
             .min_by_key(|a| {
-                let attention = Self::attention_of(&a.id, a.state, viewed);
+                let attention = if cached {
+                    Some(Attention::Cached)
+                } else {
+                    Self::attention_of(&a.id, a.state, viewed)
+                };
                 (
                     attention.map_or(u8::MAX, lead_order),
                     std::cmp::Reverse(a.changed_at),

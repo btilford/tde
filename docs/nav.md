@@ -40,7 +40,8 @@ row has the bar (`▌`) in the first column and is drawn bold.
   multiplexer has no windows. The condensed nav keeps the agent after the count
   (`1 pane · claude`). Agents are not counted apart, so there is no `+N`. A silent agent
   says `silent` on its own row, not on its session's. A row whose host is down or still
-  loading shows the quiet glyph and `cached`, never what it last said, on every surface.
+  loading shows the quiet glyph and `cached`, never what it last said, on every surface (a
+  folded nav host header over caches counts its sessions instead: `HOST-D · 1 session`).
 - **Every other row is its one line**: its state, what it is blocked on and its
   age. No row shows an agent's output; that is the preview float's job. A silent
   agent under the cursor adds what to act on: `no output · ⏎ jump · p peek` (without
