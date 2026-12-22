@@ -28,6 +28,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use tde_core::rollup::Rollup;
 use tde_core::ticket::printable;
 use tde_core::{Attention, IconSet, State};
 use unicode_width::UnicodeWidthStr as _;
@@ -46,18 +47,7 @@ type Spans = Vec<Span<'static>>;
 /// Lines in a card, borders included.
 pub const CARD_HEIGHT: usize = 7;
 
-/// The state whose glyph and color stand for an attention level.
-pub const fn state_of(a: Attention) -> State {
-    match a {
-        Attention::NeedsYou => State::Blocked,
-        Attention::Error => State::Error,
-        Attention::Silent => State::Silent,
-        Attention::DoneUnseen => State::Done,
-        Attention::Working => State::Working,
-        Attention::Idle => State::Idle,
-        Attention::Cached => State::Quiet,
-    }
-}
+pub use tde_core::rollup::state_of;
 
 /// The word a card's title line says for its attention.
 const fn word(a: Attention) -> &'static str {
@@ -70,6 +60,31 @@ const fn word(a: Attention) -> &'static str {
 fn glyph(a: Attention, look: &Look) -> Span<'static> {
     let s = state_of(a);
     Span::styled(look.icons.state(s), look.state(s))
+}
+
+/// The mark a collapsed card wears: the glyph of what it rolls up (or the quiet one
+/// of a cache). `None` for a count, which has no glyph ([`DashCard::rollup`]).
+fn roll_glyph(c: &DashCard, look: &Look) -> Option<Span<'static>> {
+    match c.rollup() {
+        Rollup::Needs(a) => Some(glyph(a, look)),
+        Rollup::Cached => Some(glyph(Attention::Cached, look)),
+        Rollup::Count(..) => None,
+    }
+}
+
+/// [`roll_glyph`], or a blank its width where a row keeps its columns.
+fn roll_mark(c: &DashCard, look: &Look) -> Span<'static> {
+    roll_glyph(c, look).unwrap_or_else(|| Span::raw(" "))
+}
+
+/// What a card says of its state: the word of what it rolls up (`blocked`, `done`,
+/// `cached`), else a count of its windows, muted. `None` when it has neither.
+fn roll_word(c: &DashCard, look: &Look) -> Option<Span<'static>> {
+    match c.rollup() {
+        Rollup::Needs(a) => Some(Span::styled(word(a), look.state(state_of(a)))),
+        Rollup::Cached => Some(Span::styled("cached", look.muted())),
+        r @ Rollup::Count(..) => r.count_text().map(|t| Span::styled(t, look.muted())),
+    }
 }
 
 fn bold() -> Style {
@@ -459,11 +474,11 @@ fn time_line(c: &DashCard, now: i64, look: &Look) -> Spans {
 /// frame ([`crate::focus`]).
 pub fn card(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Vec<Spans> {
     let fr = FocusStyle::of(&look.theme, focused);
-    let st = state_of(c.attention);
-    let right = vec![
-        glyph(c.attention, look),
-        Span::styled(format!(" {}", word(c.attention)), look.state(st)),
-    ];
+    // A glyph and its word, or a bare count; a card with neither leaves the border
+    // whole.
+    let mut right: Vec<Span<'static>> = roll_glyph(c, look).into_iter().collect();
+    let lead = if right.is_empty() { "" } else { " " };
+    right.extend(roll_word(c, look).map(|w| Span::styled(format!("{lead}{}", w.content), w.style)));
     let title = vec![Span::styled(printable(&c.name), bold())];
     let mut out = vec![fr.top(title, right, w)];
     // The frame, the mark and a column of air on the right.
@@ -1057,7 +1072,7 @@ fn list_row(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Spa
         } else {
             Span::raw(" ")
         },
-        glyph(c.attention, look),
+        roll_mark(c, look),
         Span::raw(" "),
         Span::styled(
             printable(&c.name),
@@ -1068,8 +1083,16 @@ fn list_row(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Spa
         .progress
         .map(|(d, t)| format!("{d}/{t}"))
         .unwrap_or_default();
+    // Who is on it, and what it holds when nothing in it rolls up.
+    let held = match c.rollup() {
+        r @ Rollup::Count(..) => r.count_text().map(|t| format!("{t} · ")),
+        Rollup::Needs(_) | Rollup::Cached => None,
+    };
     let mut right = vec![
-        Span::styled(who(c), look.muted()),
+        Span::styled(
+            format!("{}{}", held.unwrap_or_default(), who(c)),
+            look.muted(),
+        ),
         Span::styled(format!("  {progress:>5}"), look.muted()),
     ];
     let when = c.changed_at.map_or_else(|| "—".to_owned(), |t| age(now, t));
@@ -1117,28 +1140,24 @@ fn grid_cell(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Sp
         } else {
             Span::raw(" ")
         },
-        glyph(c.attention, look),
+        roll_mark(c, look),
         Span::raw(" "),
         Span::styled(
             printable(&c.name),
             if focused { bold() } else { Style::new() },
         ),
     ];
-    let agents = match c.agents.as_slice() {
-        [] => String::new(),
-        [a] => format!("{} {}", look.icons.agent(), printable(&a.program)),
-        [a, rest @ ..] => format!(
-            "{} {} +{}",
-            look.icons.agent(),
-            printable(&a.program),
-            rest.len()
-        ),
-    };
+    // The lead agent, never a count of agents: a collapsed card counts its windows.
+    let agents = c.agents.first().map_or_else(String::new, |a| {
+        format!("{} {}", look.icons.agent(), printable(&a.program))
+    });
     let when = c.changed_at.map_or_else(|| "—".to_owned(), |t| age(now, t));
-    let right = vec![
-        Span::styled(agents, look.muted()),
-        Span::raw(format!(" {when:>3} ")),
-    ];
+    let mut right = Vec::new();
+    if let Some(w) = roll_word(c, look) {
+        right.push(Span::styled(format!("{} ", w.content), w.style));
+    }
+    right.push(Span::styled(agents, look.muted()));
+    right.push(Span::raw(format!(" {when:>3} ")));
     spread(left, right, w)
 }
 
@@ -1152,7 +1171,6 @@ fn phone_row(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Ve
             Span::raw(" ")
         }
     };
-    let st = state_of(c.attention);
     let when = c
         .changed_at
         .map_or_else(String::new, |t| format!(" {}", age(now, t)));
@@ -1162,10 +1180,14 @@ fn phone_row(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Ve
             printable(&c.name),
             if focused { bold() } else { Style::new() },
         )],
-        vec![
-            glyph(c.attention, look),
-            Span::styled(format!(" {}{when}", word(c.attention)), look.state(st)),
-        ],
+        {
+            let mut right = vec![roll_mark(c, look)];
+            if let Some(w) = roll_word(c, look) {
+                right.push(Span::styled(format!(" {}", w.content), w.style));
+            }
+            right.push(Span::raw(when));
+            right
+        },
         w.saturating_sub(1),
     ));
     let mut second = vec![mark(), Span::raw(" ")];

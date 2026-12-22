@@ -21,6 +21,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use tde_core::lens::{Row, Section};
+use tde_core::rollup::{Beneath, Rollup, beneath_session, most_urgent, rollup};
 use tde_core::{
     Anchor, Attention, CheckState, Detail, EntityKind, Graph, HostId, Item, ItemId, Lenses,
     LinkKind, State, Target, WorkItem, WorkItemSource,
@@ -132,6 +133,13 @@ pub struct DashCard {
     pub agents: Vec<DashAgent>,
     /// The sessions it tracks (or holds), for `⏎` when it has no agent.
     pub sessions: Vec<(ItemId, String)>,
+    /// The most urgent thing under it that needs you ([`tde_core::rollup`]): its
+    /// agents', or its own error. Not [`DashCard::attention`], which also holds a
+    /// work item's working or done state, for the sort.
+    pub needs: Option<Attention>,
+    /// What the card counts when nothing in it rolls up ([`DashCard::rollup`]):
+    /// the windows of its sessions, or their panes where a multiplexer has none.
+    pub beneath: (Beneath, usize),
     /// The first plan task that is not done. `None` when there is none: the card
     /// never makes a step up.
     pub next: Option<String>,
@@ -142,6 +150,13 @@ pub struct DashCard {
 }
 
 impl DashCard {
+    /// What the card shows of its sessions ([`tde_core::rollup`]): the most urgent
+    /// of what needs you, else a count of their windows. Its sort order
+    /// ([`DashCard::attention`]) is unchanged: working still sorts above idle.
+    pub fn rollup(&self) -> Rollup {
+        rollup(self.needs, self.beneath.0, self.beneath.1)
+    }
+
     /// Where `⏎` goes: the most urgent agent's pane, else the first session.
     pub fn target(&self) -> Option<Target> {
         if let Some(a) = self.agents.first() {
@@ -405,6 +420,12 @@ impl DashModel {
                 .or_else(|| i.state.map(Attention::from_state))
         };
         let down = below(graph);
+        let cached_hosts: BTreeSet<&HostId> = graph
+            .items()
+            .filter(|i| i.kind() == EntityKind::Host)
+            .filter(|i| matches!(HostStatus::of(i), HostStatus::Down | HostStatus::Loading))
+            .map(|i| &i.host)
+            .collect();
         let pane_of: BTreeMap<&ItemId, &ItemId> = graph
             .items()
             .flat_map(|p| {
@@ -451,11 +472,42 @@ impl DashModel {
                         &b.id,
                     ))
                 });
-                let sessions = parts
+                let sessions: Vec<(ItemId, String)> = parts
                     .iter()
                     .filter(|i| i.kind() == EntityKind::Session)
                     .map(|s| (s.id.clone(), s.name.clone()))
                     .collect();
+                // The same count as the nav's and the portal's: windows with a pane of
+                // the user's in them, else the panes.
+                let beneath = beneath_session(
+                    parts
+                        .iter()
+                        .filter(|i| i.kind() == EntityKind::Pane && !i.is_chrome())
+                        .map(|p| {
+                            p.parents
+                                .iter()
+                                .find(|w| {
+                                    graph.get(w).is_some_and(|w| w.kind() == EntityKind::Window)
+                                })
+                                .cloned()
+                        }),
+                );
+                // A work item in error needs you as much as an agent does; its working
+                // or done state is not something under it.
+                let own = (item.state == Some(State::Error)).then_some(Attention::Error);
+                let mut needs = most_urgent(agents.iter().map(|a| a.attention).chain(own));
+                // A card whose sessions all sit on hosts that are down or still loading
+                // is a cache too, agents or not.
+                if needs.is_none()
+                    && !sessions.is_empty()
+                    && sessions.iter().all(|(id, _)| {
+                        graph
+                            .get(id)
+                            .is_some_and(|s| cached_hosts.contains(&s.host))
+                    })
+                {
+                    needs = Some(Attention::Cached);
+                }
                 let attention = agents
                     .iter()
                     .map(|a| a.attention)
@@ -481,6 +533,8 @@ impl DashModel {
                     meta,
                     agents,
                     sessions,
+                    needs,
+                    beneath,
                     next,
                     progress,
                     changed_at,

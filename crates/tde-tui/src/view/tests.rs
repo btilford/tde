@@ -236,8 +236,10 @@ fn every_row_shows_its_host_label_local_or_remote() {
     }
 }
 
+/// Premise changed (was `more_agents_show_as_plus_n`): a collapsed row counts the
+/// level beneath it, never its agents, so no `+N` shows whatever `more_agents` says.
 #[test]
-fn more_agents_show_as_plus_n() {
+fn more_agents_do_not_show_as_plus_n() {
     let g = Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("graph");
     let mut entries = Entries::build(&g.view(ProfileFilter::only(Profile::Personal)));
     for r in &mut entries.rows {
@@ -248,10 +250,12 @@ fn more_agents_show_as_plus_n() {
     let mut p = Portal::new(entries, FAKE_NOW);
     p.preview = true;
     let s = draw(&mut p, 120, 24);
-    line_with(&s, "api-refactor cl +2");
+    let (_, row) = line_with(&s, "api-refactor cl");
+    assert!(!row.contains("+2"), "{row}");
     p.preview = false;
     let s = draw(&mut p, 80, 24);
-    line_with(&s, "cl +2 · host-b · blocked");
+    let (_, row) = line_with(&s, "cl · host-b · blocked");
+    assert!(!row.contains("+2"), "{row}");
 }
 
 #[test]
@@ -866,9 +870,11 @@ fn agents_lists_the_live_and_just_ended_and_hides_old_conversations() {
     );
     assert!(!screen.contains("billing refactor plan"), "{screen}");
     assert!(!screen.contains("fix api rate limits"), "{screen}");
-    // The header counts what is running and what ended.
+    // The header counts what is running and what ended. Premise changed
+    // (tde-rollup-needs-input-only): a host still loading is a cache, as in the nav,
+    // so its working agent is not running.
     assert!(
-        s[0].contains("2 running, 1 done, 1 ended 12m ago"),
+        s[0].contains("1 running, 1 done, 1 ended 12m ago"),
         "{}",
         s[0]
     );
@@ -1231,6 +1237,15 @@ fn a_cached_rows_preview_reads_nothing_live() {
     line_with(&screen, "host-d is down: nothing live to show.");
 }
 
+/// A host still loading is a cache too, and its preview says so, not `down`.
+#[test]
+fn a_loading_hosts_preview_says_still_loading() {
+    let mut p = previewing(tde_core::PreviewConfig::default());
+    type_str(&mut p, "gateway");
+    let screen = draw(&mut p, 120, 32);
+    line_with(&screen, "host-c is still loading: nothing live to show.");
+}
+
 #[test]
 fn a_click_on_a_row_under_a_top_preview_lands_on_that_row() {
     let mut p = previewing(tde_core::PreviewConfig::default());
@@ -1489,8 +1504,9 @@ fn error_portal() -> Portal {
         .expect("snapshot")
         .into_iter()
         .map(|mut i| {
-            let agent = matches!(i.detail, tde_core::Detail::Agent { .. });
-            if !flipped && agent && matches!(i.state, Some(State::Working | State::Idle)) {
+            // The cli session's working agent. Not host-c's, which is still loading: its
+            // rows are a cache, and a cache never needs you (tde-rollup-needs-input-only).
+            if !flipped && i.id.as_str() == "agent:host-a:%11" {
                 i.state = Some(State::Error);
                 flipped = true;
             }
@@ -1544,14 +1560,18 @@ fn to_silent(p: &mut Portal) {
     );
 }
 
+/// Premise changed (was `a_silent_row_shows_the_age_of_the_silent_agent_not_the_
+/// sessions`, tde-rollup-needs-input-only): a silent agent does not roll up into its
+/// session's row. The row counts what is beneath it and carries the session's age.
 #[test]
-fn a_silent_row_shows_the_age_of_the_silent_agent_not_the_sessions() {
+fn a_silent_agent_does_not_roll_up_into_its_session_row() {
     let mut p = card_portal();
     to_silent(&mut p);
     let screen = draw(&mut p, 120, 40);
-    let (_, row) = line_with(&screen, "cli +1");
-    assert!(row.contains("silent") && row.contains("25m"), "{row}");
-    assert!(!row.contains(" 1m"), "not the working agent's age: {row}");
+    let (_, row) = line_with(&screen, "2 panes");
+    assert!(row.contains("cli"), "{row}");
+    assert!(!row.contains("silent") && !row.contains("+1"), "{row}");
+    assert!(!row.contains("25m"), "not the silent agent's age: {row}");
 }
 
 #[test]
@@ -2030,5 +2050,39 @@ fn default_and_dim_set_no_foreground_so_the_ground_shows_through() {
     assert_eq!(
         Look::new(Theme::default(), IconSet::Unicode).ground(),
         Style::new().fg(TuiColor::Reset)
+    );
+}
+
+/// The portal's state column is nine wide with a space before the host: a count that
+/// does not fit is cut to eight, and the host and age columns stay where they are.
+#[test]
+fn a_long_count_is_cut_to_the_state_column() {
+    let g = Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("graph");
+    let mut entries = Entries::build(&g.view(ProfileFilter::only(Profile::Personal)));
+    for r in &mut entries.rows {
+        if r.row == crate::entry::RowKind::Session {
+            r.beneath = Some((tde_core::rollup::Beneath::Windows, 12));
+        }
+    }
+    let mut p = Portal::new(entries, FAKE_NOW);
+    p.preview = true;
+    let s = draw(&mut p, 120, 24);
+    let rows: Vec<&String> = s.iter().filter(|l| l.contains("12 wind")).collect();
+    assert!(!rows.is_empty(), "{}", s.join("\n"));
+    for l in &rows {
+        assert!(l.contains("12 wind… host-"), "{l}");
+        assert!(!l.contains("12 windows"), "{l}");
+    }
+    // The host column starts at the same place on a row that says `blocked`.
+    let col = |l: &str, w: &str| l.find(w).map(|i| l[..i].chars().count());
+    let blocked = s
+        .iter()
+        .find(|l| l.contains("blocked"))
+        .expect("a blocked row");
+    assert_eq!(
+        col(rows[0], "host-"),
+        col(blocked, "host-"),
+        "{}",
+        s.join("\n")
     );
 }

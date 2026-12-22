@@ -1196,6 +1196,8 @@ impl Portal {
     }
 
     fn refresh(&mut self) {
+        // The agent that leads a session row depends on which results were seen.
+        self.entries.relead(&self.viewed);
         let keep = self.cursor_entry().map(|e| e.id.clone());
         if self.mode == Mode::History {
             self.order = self.history.arrange(&self.entries, &self.query);
@@ -3430,6 +3432,12 @@ impl Portal {
     /// Whether the row was viewed: the agent it carries, or the row itself.
     pub fn viewed(&self, entry: &Entry) -> bool {
         self.viewed.contains(entry.viewed_key())
+    }
+
+    /// The row as it is drawn: a session row wears what it rolls up
+    /// ([`Entry::collapsed`]), judged against the agents whose result was seen.
+    pub fn collapsed(&self, entry: &Entry) -> Entry {
+        entry.collapsed(&self.viewed)
     }
 
     /// The char positions in `entry`'s name that the query matched.

@@ -103,6 +103,13 @@ impl Attention {
         matches!(self, Self::NeedsYou | Self::Error)
     }
 
+    /// Whether a collapsed row rolls it up ([`crate::rollup`]): what needs the user
+    /// (blocked, which includes an input wait the agent's hooks reported; error) or
+    /// is worth a look (done, not seen). Working, silent, idle and cached never do.
+    pub const fn rolls_up(self) -> bool {
+        matches!(self, Self::NeedsYou | Self::Error | Self::DoneUnseen)
+    }
+
     /// Whether it is worth a look though it waits on no one: done and not seen.
     /// Counted beside need you, and on the `]a` walk after it. A silent agent is
     /// not: tde has no evidence of a problem, only of no news.

@@ -1,5 +1,5 @@
 use tde_adapters::{Adapter, Fake};
-use tde_core::{Graph, KeyPreset, Profile, ProfileFilter, State};
+use tde_core::{Attention, Graph, ItemId, KeyPreset, Profile, ProfileFilter, State};
 
 use super::*;
 use crate::keys::Keymap;
@@ -1745,4 +1745,97 @@ fn a_bind_on_a_default_portal_key_is_refused_unless_it_overrides() {
     )
     .expect("valid");
     assert!(crate::custom::bindings(&c).is_ok());
+}
+
+/// Portal over the card sample with cli's two agents set to `a` (claude, %11) and `b`
+/// (pi, %12), the done result of `seen` already viewed.
+fn cli_portal(a: State, b: State, seen: &[&str]) -> Portal {
+    let items: Vec<_> = Fake::card()
+        .snapshot()
+        .expect("snapshot")
+        .into_iter()
+        .map(|mut i| {
+            match i.id.as_str() {
+                "agent:host-a:%11" => i.state = Some(a),
+                "agent:host-a:%12" => i.state = Some(b),
+                _ => {}
+            }
+            i
+        })
+        .collect();
+    let g = Graph::build(items).expect("graph");
+    Portal::new(
+        Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
+        tde_adapters::fake::FAKE_NOW,
+    )
+    .with_viewed(seen.iter().map(|s| ItemId::new(*s)).collect())
+}
+
+fn cli_attention(p: &Portal) -> Option<Attention> {
+    let row = p
+        .entries()
+        .rows
+        .iter()
+        .find(|e| e.row == RowKind::Session && e.name == "cli")
+        .expect("cli");
+    p.attention_of(row)
+}
+
+/// Lead order (story tde-rollup-needs-input-only): blocked, error, done-unseen. A
+/// session with an error agent and a done agent leads with the error, so `]a` says
+/// error whether or not the done result was seen. (Master led with the done agent,
+/// and a done result already seen hid the error from the cycle.)
+#[test]
+fn a_session_with_an_error_and_a_done_agent_cycles_as_error() {
+    let p = cli_portal(State::Done, State::Error, &[]);
+    assert_eq!(cli_attention(&p), Some(Attention::Error));
+    assert!(p.can_cycle());
+    // The done result seen: the error is not hidden by it.
+    let p = cli_portal(State::Done, State::Error, &["agent:host-a:%11"]);
+    assert_eq!(cli_attention(&p), Some(Attention::Error));
+    let p = cli_portal(State::Error, State::Done, &["agent:host-a:%12"]);
+    assert_eq!(cli_attention(&p), Some(Attention::Error));
+}
+
+#[test]
+fn a_done_agent_cycles_until_it_is_seen() {
+    let p = cli_portal(State::Done, State::Working, &[]);
+    assert_eq!(cli_attention(&p), Some(Attention::DoneUnseen));
+    let p = cli_portal(State::Done, State::Working, &["agent:host-a:%11"]);
+    assert_eq!(cli_attention(&p), None);
+}
+
+/// Two done agents in cli, the one that would lead by state already seen: the row
+/// leads with the agent not seen, so what the row says, `]a` and `⏎` agree
+/// (review round 2: the row said `done` while `]a` skipped it).
+#[test]
+fn a_seen_done_agent_does_not_lead_over_one_not_seen() {
+    let p = cli_portal(State::Done, State::Done, &["agent:host-a:%11"]);
+    let row = p
+        .entries()
+        .rows
+        .iter()
+        .find(|e| e.row == RowKind::Session && e.name == "cli")
+        .expect("cli");
+    assert_eq!(
+        row.agent.as_ref().map(ItemId::as_str),
+        Some("agent:host-a:%12")
+    );
+    assert_eq!(
+        row.rollup(&HashSet::from([ItemId::new("agent:host-a:%11")])),
+        tde_core::rollup::Rollup::Needs(Attention::DoneUnseen)
+    );
+    assert_eq!(
+        cli_attention(&p),
+        Some(Attention::DoneUnseen),
+        "]a stops here"
+    );
+    assert!(p.can_cycle());
+    assert!(
+        row.pane
+            .as_ref()
+            .is_some_and(|pane| pane.as_str().contains("%12")),
+        "⏎ jumps to the unseen agent's pane: {:?}",
+        row.pane
+    );
 }

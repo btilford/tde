@@ -7,9 +7,10 @@
 //! shows once. Build from a profile view ([`Graph::view`]); this module never widens
 //! one.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use tde_core::{Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, Said, State};
+use tde_core::rollup::{Beneath, Rollup, beneath_session, lead_order, most_urgent, rollup};
+use tde_core::{Attention, Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, Said, State};
 
 use crate::mode::Mode;
 
@@ -37,6 +38,29 @@ impl HostStatus {
             _ => Self::Up,
         }
     }
+}
+
+/// An agent of a session row, with what the row shows when the agent leads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryAgent {
+    /// The agent item.
+    pub id: ItemId,
+    /// Its program.
+    pub program: String,
+    /// The pane it runs in.
+    pub pane: Option<ItemId>,
+    /// The name its session has in the agent.
+    pub name: Option<String>,
+    /// Its state.
+    pub state: Option<State>,
+    /// Its last status message.
+    pub message: Option<String>,
+    /// When it last changed.
+    pub changed_at: Option<i64>,
+    /// Its pane's title.
+    pub title: Option<String>,
+    /// Whether its pane's directory is gone.
+    pub gone: bool,
 }
 
 /// What a row stands for.
@@ -69,8 +93,20 @@ pub struct Entry {
     /// The agent program for session and agent rows, the saving program for a
     /// conversation.
     pub program: Option<String>,
-    /// More agents in the same session, shown as `+N`.
+    /// More agents in the same session. Not shown: a collapsed row counts the level
+    /// beneath it, never agents ([`tde_core::rollup`]).
     pub more_agents: usize,
+    /// The agents of a session row, for what it rolls up and for the one that leads
+    /// it ([`Entry::pick_lead`]).
+    pub agents: Vec<EntryAgent>,
+    /// The item's own state, before an agent's replaced it.
+    pub own_state: Option<State>,
+    /// What a session row counts when nothing in it rolls up: its windows (its
+    /// panes where there are none).
+    pub beneath: Option<(Beneath, usize)>,
+    /// A collapsed row's count in words, set on the copy a surface draws
+    /// ([`Entry::collapsed`]).
+    pub count: Option<String>,
     /// The live state, before the host's reachability is applied.
     pub state: Option<State>,
     /// The agent's last status message, for example what it is blocked on.
@@ -118,9 +154,10 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// Whether the row comes from the cache of a host that is down.
+    /// Whether the row comes from the cache of a host that is down or still loading:
+    /// stale data never claims that something needs you (as in the nav).
     pub fn cached(&self) -> bool {
-        self.host_status == HostStatus::Down
+        matches!(self.host_status, HostStatus::Down | HostStatus::Loading)
     }
 
     /// The state to show: a cached row is quiet whatever it last reported.
@@ -130,6 +167,97 @@ impl Entry {
         } else {
             self.state
         }
+    }
+
+    /// The attention of an agent in `state`: a done result in `viewed` needs nothing
+    /// (it is idle), as in the nav.
+    fn attention_of(
+        id: &ItemId,
+        state: Option<State>,
+        viewed: &HashSet<ItemId>,
+    ) -> Option<Attention> {
+        let a = state.map(Attention::from_state)?;
+        Some(if a == Attention::DoneUnseen && viewed.contains(id) {
+            Attention::Idle
+        } else {
+            a
+        })
+    }
+
+    /// Lead the row with the agent that most needs the user, the nav's order
+    /// ([`lead_order`] of its attention with `viewed` applied, then the latest
+    /// change, then its id): so the row's glyph, its jump target, `]a` and its answer
+    /// card are all of the agent the nav puts first. A done result seen does not
+    /// lead over one not seen.
+    pub fn pick_lead(&mut self, viewed: &HashSet<ItemId>) {
+        if self.row != RowKind::Session || self.agents.is_empty() {
+            return;
+        }
+        // On a host that is down or loading every agent is a cache, as in the nav:
+        // none leads by what it last said, so the latest change does.
+        let cached = self.cached();
+        let lead = self
+            .agents
+            .iter()
+            .min_by_key(|a| {
+                let attention = if cached {
+                    Some(Attention::Cached)
+                } else {
+                    Self::attention_of(&a.id, a.state, viewed)
+                };
+                (
+                    attention.map_or(u8::MAX, lead_order),
+                    std::cmp::Reverse(a.changed_at),
+                    a.id.clone(),
+                )
+            })
+            .cloned();
+        let Some(lead) = lead else { return };
+        self.kind = EntityKind::Agent;
+        self.agent = Some(lead.id);
+        self.pane = lead.pane;
+        self.program = Some(lead.program);
+        self.agent_name = lead.name;
+        self.state = lead.state.or(self.own_state);
+        self.message = lead.message;
+        self.agent_since = lead.changed_at;
+        self.title = lead.title;
+        self.gone = lead.gone;
+        self.more_agents = self.agents.len() - 1;
+    }
+
+    /// What a collapsed session row shows ([`tde_core::rollup`]): the most urgent
+    /// attention of its agents, where a done result in `viewed` needs nothing, as in
+    /// the nav. The session's own state counts only when it has no agent: an agent's
+    /// state is the more specific, and the nav's block does the same.
+    pub fn rollup(&self, viewed: &HashSet<ItemId>) -> Rollup {
+        let attention = |id: &ItemId, state: Option<State>| Self::attention_of(id, state, viewed);
+        let (unit, n) = self.beneath.unwrap_or((Beneath::Windows, 0));
+        if self.cached() {
+            return rollup(Some(Attention::Cached), unit, n);
+        }
+        let urgent = if self.agents.is_empty() {
+            attention(self.viewed_key(), self.state)
+        } else {
+            most_urgent(self.agents.iter().filter_map(|a| attention(&a.id, a.state)))
+        };
+        rollup(urgent, unit, n)
+    }
+
+    /// The row as a surface draws it: a session row wears what it rolls up (its
+    /// most urgent need, else a count of its windows), never a working or silent
+    /// lead's state, and never an agent count. Other rows, and a cache, as they are.
+    #[must_use]
+    pub fn collapsed(&self, viewed: &HashSet<ItemId>) -> Self {
+        let mut e = self.clone();
+        if self.row != RowKind::Session || self.cached() {
+            return e;
+        }
+        let r = self.rollup(viewed);
+        e.state = r.state();
+        e.count = r.count_text();
+        e.more_agents = 0;
+        e
     }
 
     /// The state word: `cached`, or the state's name. An ended conversation has
@@ -339,22 +467,15 @@ pub struct SnapshotWorktree {
     pub branch: Option<String>,
 }
 
-/// Which agent leads a session row: the one that most needs the user, then the one
-/// gone silent (worth a glance, though it is not attention), then the rest.
-const fn lead_rank(state: Option<State>) -> u8 {
-    match state {
-        Some(State::Blocked) => 0,
-        Some(State::Done) => 1,
-        Some(State::Error) => 2,
-        Some(State::Silent) => 3,
-        Some(State::Working) => 4,
-        Some(State::Idle) => 5,
-        Some(State::Quiet) => 6,
-        None => 7,
-    }
-}
-
 impl Entries {
+    /// Lead each session row with the agent that most needs the user, `viewed`
+    /// applied ([`Entry::pick_lead`]).
+    pub fn relead(&mut self, viewed: &HashSet<ItemId>) {
+        for e in &mut self.rows {
+            e.pick_lead(viewed);
+        }
+    }
+
     /// The rows of `graph`.
     pub fn build(graph: &Graph) -> Self {
         let hosts: BTreeMap<HostId, HostStatus> = graph
@@ -380,6 +501,7 @@ impl Entries {
         let mut pane_of: HashMap<&ItemId, ItemId> = HashMap::new();
         let mut pane_item_of: HashMap<&ItemId, &Item> = HashMap::new();
         let mut pane_lists: HashMap<ItemId, Vec<PaneInfo>> = HashMap::new();
+        let mut beneath_of: HashMap<ItemId, (Beneath, usize)> = HashMap::new();
         for session in graph.items().filter(|i| i.kind() == EntityKind::Session) {
             let mut panes: Vec<&Item> = Vec::new();
             let mut windows: HashMap<&ItemId, (u32, String)> = HashMap::new();
@@ -428,6 +550,10 @@ impl Entries {
                 })
                 .collect();
             list.sort_by_key(|p| p.window.as_ref().map_or(0, |w| w.0));
+            beneath_of.insert(
+                session.id.clone(),
+                beneath_session(list.iter().map(|p| p.window.as_ref().map(|w| w.0))),
+            );
             if !list.is_empty() {
                 pane_lists.insert(session.id.clone(), list);
             }
@@ -465,6 +591,10 @@ impl Entries {
                 name: item.name.clone(),
                 program: None,
                 more_agents: 0,
+                agents: Vec::new(),
+                own_state: item.state,
+                beneath: None,
+                count: None,
                 state: item.state,
                 message: None,
                 host: item.host.clone(),
@@ -485,25 +615,30 @@ impl Entries {
             };
             match &item.detail {
                 Detail::Session { .. } => {
-                    let mut agents = agents_of.get(&item.id).cloned().unwrap_or_default();
-                    agents.sort_by_key(|a| (lead_rank(a.state), std::cmp::Reverse(a.changed_at)));
+                    let agents = agents_of.get(&item.id).cloned().unwrap_or_default();
                     let mut e = base(RowKind::Session, EntityKind::Session);
                     e.session = Some(item.id.clone());
+                    e.beneath = beneath_of.get(&item.id).copied();
+                    e.agents = agents
+                        .iter()
+                        .map(|a| {
+                            let pane = pane_item_of.get(&a.id);
+                            EntryAgent {
+                                id: a.id.clone(),
+                                program: a.name.clone(),
+                                pane: pane_of.get(&a.id).cloned(),
+                                name: agent_name(a),
+                                state: a.state,
+                                message: agent_message(a),
+                                changed_at: a.changed_at,
+                                title: pane.and_then(|p| pane_title(p)),
+                                gone: pane.is_some_and(|p| p.cwd_gone()),
+                            }
+                        })
+                        .collect();
                     e.path = cwd_of.get(&item.id).cloned();
-                    if let Some(lead) = agents.first() {
-                        e.kind = EntityKind::Agent;
-                        e.agent = Some(lead.id.clone());
-                        e.pane = pane_of.get(&lead.id).cloned();
-                        e.program = Some(lead.name.clone());
-                        e.agent_name = agent_name(lead);
-                        e.state = lead.state.or(item.state);
-                        e.message = agent_message(lead);
-                        e.agent_since = lead.changed_at;
-                        if let Some(p) = pane_item_of.get(&lead.id) {
-                            e.title = pane_title(p);
-                            e.gone = p.cwd_gone();
-                        }
-                        e.more_agents = agents.len() - 1;
+                    if !agents.is_empty() {
+                        e.pick_lead(&HashSet::new());
                         e.changed_at = agents
                             .iter()
                             .filter_map(|a| a.changed_at)
@@ -642,6 +777,10 @@ impl Entries {
                         name: bm.name.clone(),
                         program: None,
                         more_agents: 0,
+                        agents: Vec::new(),
+                        own_state: None,
+                        beneath: None,
+                        count: None,
                         state: None,
                         message: None,
                         host: bm.host.clone(),

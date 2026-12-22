@@ -278,9 +278,12 @@ fn condensed_is_one_row_per_session_with_no_cards_last_lines_or_blank_rows() {
     let text = screen(&mut n, 34, 24);
     assert!(!text.contains("Allow"), "no card:\n{text}");
     assert!(text.contains("lens host › project  condensed"), "{text}");
+    // Premise changed (tde-rollup-needs-input-only): the row no longer names a lead
+    // agent and `+N` more. cli runs two agents, neither needing you: it counts what
+    // is beneath it.
     assert!(
-        text.contains("pi +1"),
-        "the lead agent and the rest:\n{text}"
+        text.contains("2 panes") && !text.contains("pi +1") && !text.contains("+1"),
+        "a count of the level beneath, never agents:\n{text}"
     );
     assert!(text.contains("z full"), "{text}");
 }
@@ -1136,16 +1139,18 @@ fn a_worktree_session_is_drawn_indented_under_its_project() {
     let col = |l: &str, word: &str| l.find(word).expect("word");
     // tools-lint (3h) is newer than tools (1d), and still comes after it: both
     // under tools' heading, not tools-lint under the tools row.
-    let (head, tools, lint) = (at("▣ tools"), at("○ tools "), at("tools-lint"));
+    // A session that needs nothing wears no state glyph (tde-rollup-needs-input-only).
+    let (head, tools, lint) = (at("▣ tools"), at("  tools  "), at("tools-lint"));
     assert_eq!((tools, lint), (head + 1, head + 2), "{text}");
     assert!(lines[lint].contains("⑂ tools-lint"), "{}", lines[lint]);
     assert!(!lines[tools].contains('⑂'), "{}", lines[tools]);
-    // Siblings: the same state glyph column, two columns in from the heading's
-    // glyph (the lines share their prefix).
-    assert_eq!(col(lines[lint], "○"), col(lines[tools], "○"), "{text}");
+    // Siblings: neither wears a state glyph (nothing in them needs you), so the
+    // worktree mark of one sits where the name of the other starts, two columns past
+    // the blank glyph column, which is two columns in from the heading's glyph.
+    assert_eq!(col(lines[lint], "⑂"), col(lines[tools], "tools"), "{text}");
     assert_eq!(
-        col(lines[tools], "○"),
-        col(lines[head], "▣") + 2,
+        col(lines[tools], "tools"),
+        col(lines[head], "▣") + 4,
         "two columns in:\n{text}"
     );
     // No session is named `api` on host-a, and it has one worktree: no heading,
@@ -1415,10 +1420,13 @@ fn a_root_group_folds_and_unfolds_with_the_key() {
     n.key(Key::Char(' '));
     let text = screen(&mut n, 34, 60);
     assert!(text.contains("▸ HOST-A"), "{text}");
+    // Premise changed (tde-rollup-needs-input-only): a folded header rolls up what
+    // needs you (web is blocked) instead of counting what it hides.
     assert!(
-        text.contains("▸ HOST-A · 5 sessions"),
-        "a folded header says what it hides: {text}"
+        text.contains("▸ HOST-A · ") && text.contains("blocked"),
+        "a folded header says what needs you: {text}"
     );
+    assert!(!text.contains("5 sessions"), "{text}");
     assert!(!text.contains("web"), "folded away: {text}");
     assert!(text.contains("▾ HOST-B"), "{text}");
     assert_eq!(n.folds.get(&host_a), Some(&false), "kept in the folds");
@@ -1541,8 +1549,11 @@ fn a_root_header_under_the_cursor_shows_its_label_selected() {
     }
 }
 
+/// Premise changed (story tde-rollup-needs-input-only): a folded header no longer
+/// counts agents in its open header's terms. It rolls up what needs you, here the
+/// blocked agents of the NEEDS YOU header.
 #[test]
-fn a_folded_root_counts_in_its_open_headers_terms() {
+fn a_folded_header_rolls_up_what_needs_you() {
     let mut n = nav();
     n.set_lens("status").expect("lens");
     let needs = n
@@ -1561,13 +1572,12 @@ fn a_folded_root_counts_in_its_open_headers_terms() {
     );
     n.folds.insert(n.group_id(&needs).expect("id"), false);
     let text = screen(&mut n, 40, 80);
-    assert!(
-        text.contains(&format!("NEEDS YOU · {count} agents")),
-        "{text}"
-    );
+    assert!(text.contains("NEEDS YOU · "), "{text}");
+    assert!(text.contains("blocked"), "{text}");
+    assert!(!text.contains("agents"), "agents are not counted: {text}");
     assert_eq!(
-        folded_count(&n.model().groups[0]),
-        format!("{count} agents")
+        group_rollup(&n.model().groups[0]),
+        Rollup::Needs(Attention::NeedsYou)
     );
 }
 
@@ -1583,34 +1593,46 @@ fn counted(blocks: Vec<Block>) -> Group {
     }
 }
 
-/// The open count and the folded words agree: agents plus the sessions with no
-/// agent. A project's heading line is not a block (story tde-nav-density), so it
-/// is in neither: the project lens's groups count what they did with headings.
+/// Premise changed (story tde-rollup-needs-input-only): a folded header rolls up
+/// the most urgent of what needs you under it; with nothing to roll up it counts
+/// its sessions, never agents. A project's heading line is not a block (story
+/// tde-nav-density), so it is in neither.
 #[test]
-fn a_folded_roots_words_add_up_to_its_open_count() {
+fn a_folded_header_rolls_up_or_counts_its_sessions() {
     let n = nav();
     let mut all = Vec::new();
     visit(&n.model().groups, &mut |b| all.push(b.clone()));
-    let with_agent = all
-        .iter()
-        .find(|b| b.agents.len() == 1)
-        .expect("a session with an agent")
-        .clone();
-    let idle: Vec<Block> = all
-        .iter()
-        .filter(|b| b.agents.is_empty())
-        .take(2)
-        .cloned()
-        .collect();
-    // Mixed.
-    let g = counted(vec![with_agent, idle[0].clone(), idle[1].clone()]);
-    assert_eq!(g.count(), 3);
-    assert_eq!(folded_count(&g), "1 agent, 2 sessions");
-    // No agent at all.
-    let g = counted(vec![idle[0].clone(), idle[1].clone()]);
-    assert_eq!(g.count(), 2);
-    assert_eq!(folded_count(&g), "2 sessions");
-    // A project with a heading (host-b's tools) counts its sessions, not the heading.
+    let mut quiet: Vec<Block> = all.iter().take(3).cloned().collect();
+    for b in &mut quiet {
+        b.attention = Attention::Working;
+    }
+    let g = counted(quiet.clone());
+    assert_eq!(group_rollup(&g), Rollup::Count(Beneath::Sessions, 3));
+    assert_eq!(group_rollup(&g).count_text().as_deref(), Some("3 sessions"));
+    // Silent, working and idle never roll up, however many.
+    for a in [Attention::Silent, Attention::Idle, Attention::Cached] {
+        quiet[0].attention = a;
+        assert_eq!(
+            group_rollup(&counted(quiet.clone())),
+            Rollup::Count(Beneath::Sessions, 3),
+            "{a:?}"
+        );
+    }
+    // One in error, one done and not seen: the more urgent leads.
+    quiet[1].attention = Attention::DoneUnseen;
+    assert_eq!(
+        group_rollup(&counted(quiet.clone())),
+        Rollup::Needs(Attention::DoneUnseen)
+    );
+    quiet[2].attention = Attention::Error;
+    assert_eq!(
+        group_rollup(&counted(quiet)),
+        Rollup::Needs(Attention::Error)
+    );
+    // A header with no session says `empty`, not `0 sessions`.
+    let none = group_rollup(&counted(Vec::new()));
+    assert_eq!(none, Rollup::Count(Beneath::Sessions, 0));
+    assert_eq!(none.count_text(), None);
     let tools: Vec<Block> = all
         .iter()
         .filter(|b| b.nest.heading() == Some("tools"))
@@ -2027,13 +2049,17 @@ fn the_footer_fits_34_columns() {
     assert!(f.contains("? 2 need you") && f.contains("esc ⏎"), "{f}");
 }
 
+/// Premise changed (was `condensed_takes_the_worst_agents_state_and_age_and_says_
+/// silent`): a silent agent no longer leads its session's row, nor does a working
+/// one. cli runs pi (silent 25m) and claude (working 1m): the row counts its panes
+/// and carries the session's own age.
 #[test]
-fn condensed_takes_the_worst_agents_state_and_age_and_says_silent() {
+fn condensed_row_with_only_silent_and_working_agents_counts_instead() {
     let mut n = nav().with_dense(true);
     let text = screen(&mut n, 34, 30);
     let row = text.lines().find(|l| l.contains("cli")).expect("row");
-    // pi silent 25m leads, not claude working 1m.
-    assert!(row.contains("silent") && row.contains("25m"), "{row}");
+    assert!(row.contains("2 panes") && row.contains("1m"), "{row}");
+    assert!(!row.contains("silent") && !row.contains("25m"), "{row}");
 }
 
 #[test]
@@ -2146,7 +2172,7 @@ fn choices_read_for_another_message_are_not_this_cards() {
 }
 
 #[test]
-fn the_phone_reserves_no_hint_rows_and_its_headers_take_the_worst_agents_age() {
+fn the_phone_reserves_no_hint_rows_and_its_headers_take_the_rolled_up_agents_age() {
     let mut n = nav().with_phone(true);
     let lines = layout(&n, IconSet::Unicode, 46);
     let hints = lines
@@ -2163,8 +2189,13 @@ fn the_phone_reserves_no_hint_rows_and_its_headers_take_the_worst_agents_age() {
         "{lines:#?}"
     );
     let text = screen(&mut n, 50, 60);
+    // Premise changed (tde-rollup-needs-input-only): a silent agent does not lead
+    // its session's head; the head carries the session's own age.
     let cli_block = text.lines().find(|l| l.contains("cli")).expect("cli");
-    assert!(cli_block.contains("25m"), "silent pi leads: {cli_block}");
+    assert!(
+        cli_block.contains("1m") && !cli_block.contains("25m"),
+        "silent pi does not lead: {cli_block}"
+    );
     // On an agent row, its hints show.
     on_agent(&mut n, "session:host-a:tmux/cli", FAKE_SILENT_AGENT);
     assert!(screen(&mut n, 50, 60).contains("⏎ jump · r reply"));
@@ -2516,8 +2547,11 @@ fn condensed_answers_the_agent_the_walk_landed_on_not_the_blocks_lead() {
     assert_ne!(n.cursor(), Some(&LineKey::Block(id(SILENT_BLOCK))));
 }
 
+/// Premise changed (was `condensed_row_of_a_silent_agent_says_it_in_a_word`): the
+/// silent agent is not rolled up, so the row does not say `silent`; the agent's own
+/// row (the cursor lands on the block, and `]a` walks its agents) still does.
 #[test]
-fn condensed_row_of_a_silent_agent_says_it_in_a_word() {
+fn condensed_row_of_a_silent_agent_does_not_roll_it_up() {
     let mut n = nav();
     n.dense = true;
     n.settle();
@@ -2526,7 +2560,7 @@ fn condensed_row_of_a_silent_agent_says_it_in_a_word() {
     let _ = n.key(Key::Enter);
     assert_eq!(n.cursor(), Some(&LineKey::Block(id(SILENT_BLOCK))));
     let s = screen(&mut n, 34, 30);
-    assert!(s.contains("silent"), "{s}");
+    assert!(!s.contains("silent") && s.contains("2 panes"), "{s}");
 }
 
 #[test]
@@ -4328,7 +4362,7 @@ fn a_filter_keeps_the_heading_of_a_matched_worktree() {
     assert!(text[lint - 1].contains("▣ tools"), "{text:#?}");
     assert!(lines[lint - 1].key.is_none(), "a label");
     assert!(text[lint - 2].contains("HOST-B"), "{text:#?}");
-    assert!(!text.iter().any(|l| l.contains("○ tools ")), "{text:#?}");
+    assert!(!text.iter().any(|l| l.contains("  tools  ")), "{text:#?}");
     assert_eq!(
         n.keys_in_order()
             .iter()
@@ -4347,7 +4381,7 @@ fn a_filter_keeps_the_heading_of_a_matched_worktree() {
     let text = screen(&mut n, 38, 20);
     assert!(text.contains("▣ tools"), "{text}");
     assert!(
-        text.contains("○ tools ") && text.contains("⑂ tools-lint"),
+        text.contains("  tools  ") && text.contains("⑂ tools-lint"),
         "{text}"
     );
 }
@@ -5454,5 +5488,97 @@ fn a_dim_span_under_the_cursor_is_never_bold_and_the_rest_of_the_row_is() {
         row.iter()
             .any(|c| c.modifier.contains(Modifier::BOLD) && c.symbol() != " "),
         "the rest of the cursor row is bold"
+    );
+}
+
+/// The nav over the sample with `edit` applied to every item.
+fn nav_edited(edit: impl Fn(&mut tde_core::Item)) -> Nav {
+    let mut items = Fake::nav().snapshot().expect("snapshot");
+    for i in &mut items {
+        edit(i);
+    }
+    let graph = Graph::build(items)
+        .expect("graph")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW).with_dense(true);
+    n.set_data(NavData {
+        graph,
+        viewed: HashSet::new(),
+        attention: BTreeMap::new(),
+        problem: None,
+        ..NavData::default()
+    });
+    n
+}
+
+fn web_working() -> Nav {
+    nav_edited(|i| {
+        if i.id.as_str() == WEB_AGENT {
+            i.state = Some(State::Working);
+        }
+    })
+}
+
+/// The condensed nav keeps the agent after the count (`1 pane · claude`), and when the
+/// row is too narrow the count goes first and the agent stays, then the agent too.
+#[test]
+fn a_condensed_row_keeps_its_agent_after_the_count_and_sheds_the_count_first() {
+    let mut n = web_working();
+    let row = |n: &mut Nav, w: u16| {
+        screen(n, w, 20)
+            .lines()
+            .find(|l| l.contains("web") && !l.contains("HOST"))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let wide = row(&mut n, 42);
+    assert!(wide.contains("1 pane · claude"), "{wide}");
+    let mut stepped = Vec::new();
+    for w in (16..=42).rev() {
+        stepped.push((w, row(&mut n, w)));
+    }
+    let only_agent = stepped
+        .iter()
+        .find(|(_, r)| r.contains("claude") && !r.contains("1 pane"))
+        .unwrap_or_else(|| panic!("no width keeps the agent alone: {stepped:#?}"));
+    let none = stepped
+        .iter()
+        .find(|(_, r)| r.contains("web") && !r.contains("claude"))
+        .unwrap_or_else(|| panic!("no width drops the agent: {stepped:#?}"));
+    // Wider rows have the count, then only the agent, then neither.
+    assert!(none.0 < only_agent.0, "{only_agent:?} {none:?}");
+    assert!(
+        stepped
+            .iter()
+            .filter(|(w, _)| *w > only_agent.0)
+            .all(|(_, r)| r.contains("1 pane")),
+        "{stepped:#?}"
+    );
+    // The nav's committed width (34 columns) shows the agent.
+    assert!(row(&mut n, 34).contains("claude"), "{}", row(&mut n, 34));
+}
+
+/// A folded header with no session says `empty`; one over caches counts them rather
+/// than saying `cached` (a down host says so itself).
+#[test]
+fn a_folded_header_says_empty_or_counts_its_caches() {
+    let mut n = nav();
+    let mut empty = counted(Vec::new());
+    // A host that answers and has no session still has its header.
+    empty.label = "HOST-Z".to_owned();
+    empty.key = SectionKey::Host(HostId::new("host-z"));
+    empty.host_status = Some(HostStatus::Up);
+    n.model.groups.push(empty.clone());
+    n.folds.insert(n.group_id(&empty).expect("id"), false);
+    let text = screen(&mut n, 40, 60);
+    assert!(text.contains("HOST-Z · empty"), "{text}");
+    // host-d is down: its folded header counts its session, and says no `cached`.
+    let host_d = root(&n, "HOST-D");
+    n.folds.insert(host_d, false);
+    let text = screen(&mut n, 40, 60);
+    let line = text.lines().find(|l| l.contains("HOST-D")).expect("host-d");
+    assert!(
+        line.contains("1 session") && !line.contains("cached"),
+        "{line}"
     );
 }
