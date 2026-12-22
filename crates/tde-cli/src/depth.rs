@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use tde_core::ColorDepth;
+use tde_core::{Background, BackgroundSetting, ColorDepth};
 
 use crate::ColorsArg;
 
@@ -23,6 +23,12 @@ const TMUX_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// What this run resolved, set by [`init`].
 static DEPTH: OnceLock<ColorDepth> = OnceLock::new();
+
+/// Whether this run may ask tmux: [`init_status`] says no, before the theme is built.
+static NO_ASK: OnceLock<()> = OnceLock::new();
+
+/// The background this run draws for, set by [`background`].
+static BACKGROUND: OnceLock<Option<Background>> = OnceLock::new();
 
 /// Resolve the depth for this run, once, and warn about a bare `TERM`. Call it
 /// before a TUI starts. A second call changes nothing.
@@ -44,6 +50,9 @@ pub(crate) fn init_status(colors: Option<ColorsArg>) -> ColorDepth {
 }
 
 fn settle(colors: Option<ColorsArg>, warn: bool, ask: bool) -> ColorDepth {
+    if !ask {
+        let _ = NO_ASK.set(());
+    }
     *DEPTH.get_or_init(|| {
         let env = |k: &str| std::env::var(k).ok();
         let (depth, warning) = resolve(colors, env, || ask.then(tmux_client_features).flatten());
@@ -87,6 +96,23 @@ fn bare_term_warning(term: &str) -> String {
     )
 }
 
+/// The terminal's background for this run, from `setting` (`theme.background`),
+/// resolved once: `COLORFGBG`, then inside tmux `#{client_theme}` (not for
+/// `tde status`, which never asks tmux), else dark inside tmux and the terminal's own
+/// foreground outside it ([`BackgroundSetting::resolve`]).
+pub(crate) fn background(setting: BackgroundSetting) -> Option<Background> {
+    *BACKGROUND.get_or_init(|| {
+        let ask = NO_ASK.get().is_none();
+        setting.resolve(
+            |k| std::env::var(k).ok(),
+            || {
+                ask.then(|| ask_tmux_format(Command::new("tmux"), "#{client_theme}"))
+                    .flatten()
+            },
+        )
+    })
+}
+
 /// `#{client_termfeatures}` of the tmux client this process runs in, or `None` when
 /// tmux cannot be asked: not installed, a dead server, no client, or too slow.
 fn tmux_client_features() -> Option<String> {
@@ -101,6 +127,12 @@ fn ask_tmux(mut tmux: Command, target: Option<&str>) -> Option<String> {
         tmux.args(["-t", t]);
     }
     tmux.arg("#{client_termfeatures}");
+    run_bounded(tmux, TMUX_TIMEOUT)
+}
+
+/// `format` as the tmux that `tmux` reaches expands it for this process's client.
+fn ask_tmux_format(mut tmux: Command, format: &str) -> Option<String> {
+    tmux.args(["display-message", "-p", format]);
     run_bounded(tmux, TMUX_TIMEOUT)
 }
 
@@ -403,8 +435,10 @@ mod tests {
     /// longer matches fails the test: it is stale.
     #[test]
     fn no_surface_builds_a_theme_without_the_depth_rule() {
-        const EXCEPTIONS: [(&str, &str); 1] =
-            [("main.rs", "let theme = Theme::from_config(&config.theme);")];
+        const EXCEPTIONS: [(&str, &str); 1] = [(
+            "main.rs",
+            "let theme = Theme::from_config_on(&config.theme, Some(bg));",
+        )];
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut bare = Vec::new();
         let mut used = [false; EXCEPTIONS.len()];
@@ -423,7 +457,9 @@ mod tests {
             let code = without_test_items(&text);
             let lines: Vec<&str> = code.lines().collect();
             for (n, line) in lines.iter().enumerate() {
-                if !line.contains("Theme::from_config(") {
+                // Both constructors: `from_config` knows no background, so a
+                // surface must take `from_config_on` through `terminal_theme`.
+                if !line.contains("Theme::from_config") {
                     continue;
                 }
                 let window = lines[n..lines.len().min(n + 3)].join(" ");
@@ -432,7 +468,9 @@ mod tests {
                     .position(|(f, l)| *f == name && line.trim() == *l);
                 if let Some(i) = exception {
                     used[i] = true;
-                } else if !window.contains(".for_depth(") {
+                } else if !window.contains(".for_depth(")
+                    || !line.contains("Theme::from_config_on(")
+                {
                     bare.push(format!("{name}:{}", n + 1));
                 }
             }

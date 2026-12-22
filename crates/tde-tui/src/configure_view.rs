@@ -952,6 +952,7 @@ fn help(look: &Look, area: Rect, buf: &mut Buffer) {
         for dx in 0..u16::try_from(w).unwrap_or(0) {
             if let Some(cell) = buf.cell_mut((x + dx, y)) {
                 cell.reset();
+                cell.set_style(look.ground());
             }
         }
         buf.set_line(x, y, &Line::from(l.clone()), u16::try_from(w).unwrap_or(0));

@@ -1969,3 +1969,66 @@ fn at_50_columns_the_sources_still_out_are_counted_in_the_header() {
     );
     assert!(!head.contains('…'), "{head}");
 }
+
+/// On a known background no glyph of the portal is left in the terminal's default
+/// foreground (which tmux's inactive `window-style` remaps): body text takes the
+/// ground's `text.body`, and a `dim` token is that color with the dim attribute,
+/// never the default dimmed by tde and greyed again by tmux.
+#[test]
+fn with_an_explicit_text_body_no_glyph_is_in_the_default_foreground() {
+    let theme = Theme::on(Some(tde_core::Background::Dark));
+    let body = tui_color(theme.text);
+    assert_ne!(body, TuiColor::Reset);
+    let look = Look::new(theme, IconSet::Unicode);
+    let mut p = personal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char('v'));
+    p.handle(Key::Char('j'));
+    let mut t = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+    t.draw(|f| {
+        let area = f.area();
+        paint_ground(&look, area, f.buffer_mut());
+        render(&mut p, &look, area, f.buffer_mut());
+    })
+    .expect("draw");
+    let buf = t.backend().buffer().clone();
+    let mut default = Vec::new();
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            let c = &buf[(x, y)];
+            if !c.symbol().trim().is_empty() && c.fg == TuiColor::Reset {
+                default.push(format!("{x},{y} {:?}", c.symbol()));
+            }
+        }
+    }
+    assert!(default.is_empty(), "in the default foreground: {default:?}");
+    // The selected row's fill is `text.body` (reverse video), explicit too.
+    let s = lines(&buf);
+    let (y, _) = line_with(&s, "│ ▌a●");
+    let bar = cell_at(&buf, &s, y, "▌");
+    assert!(filled(bar));
+    assert_eq!(bar.fg, body);
+}
+
+#[test]
+fn default_and_dim_set_no_foreground_so_the_ground_shows_through() {
+    assert_eq!(Look::fg(Color::Default), Style::new());
+    assert_eq!(
+        Look::fg(Color::Dim),
+        Style::new().add_modifier(Modifier::DIM)
+    );
+    assert_eq!(
+        Look::fg(Color::Indexed(247)),
+        Style::new().fg(TuiColor::Indexed(247))
+    );
+    let look = Look::new(
+        Theme::on(Some(tde_core::Background::Light)),
+        IconSet::Unicode,
+    );
+    assert_eq!(look.ground(), Style::new().fg(TuiColor::Indexed(235)));
+    // `text.body: default` keeps the terminal's own foreground, as before.
+    assert_eq!(
+        Look::new(Theme::default(), IconSet::Unicode).ground(),
+        Style::new().fg(TuiColor::Reset)
+    );
+}

@@ -621,7 +621,7 @@ impl Drafter for Live<'_> {
         };
         let depth = crate::depth::init_quiet(None);
         let theme = serde_json::from_value::<Config>(d.json.clone())
-            .map(|c| Theme::from_config(&c.theme).for_depth(depth))
+            .map(|c| crate::terminal_theme(&c, depth))
             .unwrap_or_default();
         form::Preview {
             path: self.shown.clone(),
@@ -2703,7 +2703,7 @@ mod tests {
             "{:?}",
             s.outro
         );
-        assert_eq!(s.questions.len(), 23);
+        assert_eq!(s.questions.len(), 24);
     }
 
     #[test]

@@ -292,6 +292,38 @@ the same at both. tde decides once, at start:
   before the TUI starts: in tmux, add `set -g default-terminal "tmux-256color"` to
   `tmux.conf`. `tde status` stays quiet, since it runs on a timer.
 
+**Text color and the background.** Body text is `text.body`, an explicit color, not
+the terminal's default foreground: tmux's inactive `window-style` (a dim `fg=` for
+unfocused panes) remaps only the default foreground, so text in a color of its own
+stays as it is when a tde pane loses focus. Every token set to `default` or `dim` as a
+foreground is drawn in `text.body` too (`dim` with the dim attribute once, never
+dimmed again by tmux). The default depends on the background, `theme.background`:
+
+| `theme.background` | `text.body` | `text.muted` |
+| --- | --- | --- |
+| dark | `color252` (`#d0d0d0`) | `color247` |
+| light | `color235` (`#262626`) | `color240` |
+| unknown, outside tmux | `default` (the terminal's own) | `color247` |
+
+`auto` (the default) reads `COLORFGBG` (rxvt, Konsole and iTerm2 set it; the last
+field is the background's ANSI index), then, inside tmux, `#{client_theme}` (tmux 3.6
+and later, from what the terminal reported). Inside tmux an unknown background is
+dark, as tmux itself treats one. Outside tmux nothing remaps the default foreground,
+so an unknown background keeps the terminal's own. Set `theme.background: light` on a
+light terminal that says neither, or `text.body: default` to keep the terminal's own
+foreground everywhere (tmux then greys unfocused tde panes again).
+
+```yaml
+theme:
+  background: light      # auto (default), dark or light
+  text:
+    body: color235       # or "#rrggbb", or default for the terminal's own
+```
+
+Separately, `ui.undim_sidebars` (default `true`) keeps the context sidebar and the
+status bar at full color when unfocused, the other panes keeping your focus dimming:
+see [layouts.md](layouts.md#unfocused-panes).
+
 - `status.silent` (default: `color136`, a dim yellow) is a working agent tde has
   heard nothing from (see Silent agents below). Working is yellow; silent is the same
   hue, dimmer. It was `status.stalled` before, which still loads. A dim yellow is
@@ -307,11 +339,10 @@ the same at both. tde decides once, at start:
   information, so it is held to 4.5:1, not the 3:1 for decoration. On the default
   dark background it measures **6.1:1** (Catppuccin Mocha's `#1e1e2e`, the
   screenshots' theme) and 7.8:1 on xterm's black. It used to be `dim`, which measured
-  3.9:1 on that background. Its RGB is fixed, so on a light palette it is 2.7:1 on
-  white: `tde theme --check` warns, and `text.muted: color240` (7.1:1 on white) fixes
-  it. A value you set wins.
-- `status.quiet` defaults to `dim`: the terminal's default foreground with the dim
-  attribute (SGR 2). It needs no palette slot, so it stays readable on a palette that
+  3.9:1 on that background. Its RGB is fixed, so it is 2.7:1 on white: with
+  `theme.background: light` (or a light background detected) the default is
+  `color240` (7.1:1 on white) instead. A value you set wins.
+- `status.quiet` defaults to `dim`: `text.body` with the dim attribute (SGR 2). It needs no palette slot, so it stays readable on a palette that
   shifts ANSI 7 and 8 (some invert them), and the cached and quiet rows it colors
   say their state in a word as well.
 - `bg.selected` (default: `inverse`) is the selected row's fill, also used by the
@@ -383,9 +414,13 @@ in order: `--palette`, `theme.palette`, a wallust palette found in
 `$XDG_CACHE_HOME/wallust/` (`colors.json`, else the newest `*.json` there that
 parses), else xterm's. Either JSON shape works: wallust's (`special` and `colors`) or
 the flat one (`background`, `foreground`, `color0` to `color15`). The output names the
-file. It checks `text.muted` and `status.quiet` on the terminal background: a color
-needs 4.5:1, `dim` 3:1. tde's own `text.muted` grey below 4.5:1 (a light palette) is a
-warning that does not fail the check; a color you set yourself still fails. A
+file. It lints the defaults for that palette's background (light when its background
+is lighter than mid grey), unless `theme.background` says `dark` or `light`. It checks
+`text.body` (when it is a color, 4.5:1), `text.muted` and `status.quiet` on the terminal
+background: a color
+needs 4.5:1, `dim` 3:1. tde's own `text.body` or `text.muted` below 4.5:1 (a dark
+default on a light palette) is a warning that does not fail the check; a color you
+set yourself still fails. A
 `status.*` or `syntax.*` token set to a 256-color slot (the default silent dim yellow
 and orange warn, the comment grey) needs 3:1 there:
 its RGB is fixed, so it is measured on any palette. The dim yellow reads on a white

@@ -481,6 +481,11 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         tde_core::custom_actions::binds::Scope::Context,
     )?;
     let env = Env::from_process();
+    // A sidebar is read while focus is elsewhere: keep it out of a dim inactive
+    // `window-style`, whoever opened its pane.
+    if let Err(e) = crate::split::undim_own_pane(config.ui.undim_sidebars) {
+        eprintln!("tde context: could not keep this pane undimmed: {e:#}");
+    }
     let depth = crate::depth::init(args.colors);
     let look = Look::new(
         crate::terminal_theme(&config, depth),
@@ -599,7 +604,16 @@ fn toggle(args: &ContextArgs, config: &Config, config_path: &Path) -> Result<Exi
     let here = crate::layout::layouts_here(&tmux, &window)?;
     if let Some((name, layout)) =
         crate::layout::with_surface(&here, &config.layouts, tde_core::layout::Surface::Context)
-        && crate::layout::try_apply(WHAT, &tmux, &window, &name, &layout, config_path)?.is_ok()
+        && crate::layout::try_apply(
+            WHAT,
+            &tmux,
+            &window,
+            &name,
+            &layout,
+            config_path,
+            config.ui.undim_sidebars,
+        )?
+        .is_ok()
     {
         for w in crate::layout::rex_settle_sizes(&tmux, &window, &[name], &config.layouts)? {
             eprintln!("{WHAT}: {w}");
@@ -617,7 +631,12 @@ fn toggle(args: &ContextArgs, config: &Config, config_path: &Path) -> Result<Exi
         // leaves focus there, as a layout opens it.
         detached: true,
     };
-    tmux.open(&window, at, &argv, MARK, "1")?;
+    let id = tmux.open(&window, at, &argv, MARK, "1")?;
+    if config.ui.undim_sidebars
+        && let Err(e) = tmux.undim(&id)
+    {
+        eprintln!("{WHAT}: could not keep the sidebar ({id}) undimmed: {e:#}");
+    }
     for w in crate::layout::restore_sizes(&tmux, &window, &here, &config.layouts)? {
         eprintln!("{WHAT}: {w}");
     }

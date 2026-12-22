@@ -438,6 +438,7 @@ pub fn run_fed(
             let spinning = portal.loading();
             if redraw.due(look.motion(), spinning) {
                 terminal.draw(|f| {
+                    crate::view::paint_ground(look, f.area(), f.buffer_mut());
                     let area = f.area();
                     if let Some((x, y)) = render(&mut portal, look, area, f.buffer_mut()) {
                         f.set_cursor_position(Position::new(x, y));
@@ -644,6 +645,7 @@ pub fn run_context(
             redraw.mark_if(driver.pump());
             if redraw.due(look.motion(), driver.loading()) {
                 terminal.draw(|f| {
+                    crate::view::paint_ground(look, f.area(), f.buffer_mut());
                     let area = f.area();
                     if let Some((x, y)) =
                         render_context(driver.sidebar(), look, area, f.buffer_mut())
@@ -721,6 +723,7 @@ pub fn run_date_picker(
     let result = (|| -> io::Result<crate::PickOutcome> {
         while !picker.closed() {
             terminal.draw(|f| {
+                crate::view::paint_ground(look, f.area(), f.buffer_mut());
                 let area = f.area();
                 crate::render_date_picker(&picker, look, area, f.buffer_mut());
             })?;
@@ -744,6 +747,7 @@ pub fn run_which_key(mut which: crate::whichkey::WhichKey, look: &Look) -> io::R
     let result = (|| -> io::Result<Option<Key>> {
         loop {
             terminal.draw(|f| {
+                crate::view::paint_ground(look, f.area(), f.buffer_mut());
                 let area = f.area();
                 crate::whichkey::render_which_key(&which, look, area, f.buffer_mut());
             })?;
@@ -787,6 +791,7 @@ pub fn run_key_menu_fed(
             let spinning = menu.is_loading();
             if redraw.due(look.motion(), spinning) {
                 terminal.draw(|f| {
+                    crate::view::paint_ground(look, f.area(), f.buffer_mut());
                     let area = f.area();
                     crate::keymenu::render_key_menu(menu, look, area, f.buffer_mut());
                 })?;
@@ -843,6 +848,7 @@ pub fn run_observe(
                 picker.down(tde_core::observe::NO_ANSWER.to_owned());
             }
             terminal.draw(|f| {
+                crate::view::paint_ground(look, f.area(), f.buffer_mut());
                 let area = f.area();
                 hits = crate::observe_view::render_observe(&picker, look, area, f.buffer_mut());
             })?;
@@ -961,6 +967,7 @@ pub fn run_configure(
                 let spinning = form.drafting().is_some();
                 if redraw.due(look.motion(), spinning) {
                     terminal.draw(|f| {
+                        crate::view::paint_ground(look, f.area(), f.buffer_mut());
                         let area = f.area();
                         if let Some((x, y)) =
                             crate::render_configure(&form, look, area, f.buffer_mut())
@@ -2152,6 +2159,7 @@ pub fn run_nav(
                     .nav_mut()
                     .set_spin(spinner_now(look.icons, look.motion()));
                 terminal.draw(|f| {
+                    crate::view::paint_ground(look, f.area(), f.buffer_mut());
                     let area = f.area();
                     if let Some((x, y)) = crate::nav_view::render_nav_peek(
                         driver.nav_mut(),
@@ -2293,6 +2301,7 @@ pub fn run_follow(
                 None => (None, None),
             };
             terminal.draw(|f| {
+                crate::view::paint_ground(look, f.area(), f.buffer_mut());
                 let view = crate::nav_view::PeekView {
                     spot: spot.as_ref(),
                     screen: screen.as_deref(),
@@ -2635,6 +2644,7 @@ pub fn run_dash(
             let spinning = driver.dash().spinning();
             if redraw.due(look.motion(), spinning) {
                 terminal.draw(|f| {
+                    crate::view::paint_ground(look, f.area(), f.buffer_mut());
                     let area = f.area();
                     crate::dash_view::render_dash(driver.dash_mut(), look, area, f.buffer_mut());
                 })?;
@@ -2707,6 +2717,7 @@ pub fn run_cmd(
                     resize(h);
                 }
                 terminal.draw(|f| {
+                    crate::view::paint_ground(look, f.area(), f.buffer_mut());
                     let area = f.area();
                     let (x, y) = crate::cmdline_view::render(
                         &cmd.edit,
@@ -2745,6 +2756,27 @@ pub fn run_cmd(
 mod tests {
     use super::*;
     use crate::fake_mux::{NoMux, RecordingMux};
+
+    /// Every surface's frame starts from the ground ([`crate::view::paint_ground`]):
+    /// a draw that skips it leaves body text in the terminal's default foreground,
+    /// which tmux's inactive `window-style` greys.
+    #[test]
+    fn every_draw_paints_the_ground_first() {
+        let src = include_str!("run.rs");
+        let code = &src[..src.find("#[cfg(test)]\nmod tests").expect("tests")];
+        let draws: Vec<usize> = code
+            .match_indices("terminal.draw(|f| {")
+            .map(|(i, _)| i)
+            .collect();
+        assert!(!draws.is_empty());
+        for at in draws {
+            let next = code[at..].lines().nth(1).unwrap_or_default();
+            assert!(
+                next.trim() == "crate::view::paint_ground(look, f.area(), f.buffer_mut());",
+                "a draw at byte {at} does not paint the ground first: {next:?}"
+            );
+        }
+    }
 
     /// Logos read on a worker wait for the first frame and never block it: before
     /// the frame nothing happens, a plan still being read is waited for with

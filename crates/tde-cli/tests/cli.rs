@@ -344,9 +344,13 @@ fn theme_check_uses_a_wallust_palette() {
     let json = flat_palette();
     let palette = dir.join("colors.json");
     fs::write(&palette, json).expect("write");
+    // The terminal's own foreground, the palette's: an explicit `text.body` would
+    // read on the grey, and the check is about the palette being read.
+    let config = dir.join("config.yaml");
+    fs::write(&config, FLAT_TEXT).expect("write");
     let o = tde(&[
         "--config",
-        dir.join("none.yaml").to_str().expect("utf-8"),
+        config.to_str().expect("utf-8"),
         "theme",
         "--check",
         "--palette",
@@ -368,6 +372,10 @@ fn theme_lists_icons_for_the_configured_set() {
     assert!(out.contains("  ? blocked"), "{out}");
 }
 
+/// Config that draws text in the palette's own foreground (`text.body: default`),
+/// so [`flat_palette`] makes every pair 1:1.
+const FLAT_TEXT: &str = "theme:\n  text:\n    body: default\n";
+
 /// A wallust colors.json where every color, foreground and background included, is
 /// the same mid grey, so everything is 1:1 and `tde theme --check` must fail with it.
 fn flat_palette() -> String {
@@ -386,7 +394,7 @@ fn theme_palette_is_relative_to_the_config_file_not_the_cwd() {
     fs::create_dir_all(dir.join("conf/wal")).expect("mkdir");
     fs::write(dir.join("conf/wal/colors.json"), flat_palette()).expect("write");
     let config = dir.join("conf/config.yaml");
-    fs::write(&config, "theme:\n  palette: wal/colors.json\n").expect("write");
+    fs::write(&config, format!("{FLAT_TEXT}  palette: wal/colors.json\n")).expect("write");
     let o = bin()
         .args([
             "--config",
@@ -409,7 +417,11 @@ fn theme_palette_expands_tilde() {
     fs::create_dir_all(dir.join("home/.cache/wal")).expect("mkdir");
     fs::write(dir.join("home/.cache/wal/colors.json"), flat_palette()).expect("write");
     let config = dir.join("config.yaml");
-    fs::write(&config, "theme:\n  palette: ~/.cache/wal/colors.json\n").expect("write");
+    fs::write(
+        &config,
+        format!("{FLAT_TEXT}  palette: ~/.cache/wal/colors.json\n"),
+    )
+    .expect("write");
     let o = bin()
         .args([
             "--config",
@@ -11449,5 +11461,61 @@ fn one_shot_commands_never_start_a_daemon() {
             "tde {} started a daemon",
             args.join(" ")
         );
+    }
+}
+
+/// `tde layout apply dev` in a private tmux whose inactive panes are dimmed: the
+/// context sidebar and the status bar get their own `window-style` and
+/// `window-active-style` (`default`), so they keep full color unfocused. The nav
+/// keeps the window's style, and the window's own option is never changed. With
+/// `ui.undim_sidebars: false` no pane gets one.
+#[cfg(unix)]
+#[test]
+fn layout_apply_keeps_the_follow_panes_undimmed_in_a_dim_tmux() {
+    for undim in [true, false] {
+        let name = if undim { "undim-on" } else { "undim-off" };
+        let dir = scratch(&format!("layout-{name}"));
+        let config = dir.join("config.yaml");
+        fs::write(&config, format!("ui:\n  undim_sidebars: {undim}\n")).expect("write");
+        let Some(t) = PrivateTmux::start_sized(name, "sleep 60", 200) else {
+            return;
+        };
+        t.tmux(&["set-option", "-w", "-t", "%0", "window-style", "fg=#585555"]);
+        let o = bin()
+            .arg("--config")
+            .arg(&config)
+            .args(["layout", "apply", "dev"])
+            .env("HOME", &dir)
+            .env("TDE_STATE_DIR", dir.join("state"))
+            .env("TMUX", t.tmux_var())
+            .env("TMUX_PANE", "%0")
+            .output()
+            .expect("run tde");
+        assert!(o.status.success(), "{name}: {}", stderr(&o));
+        let panes = t.tmux(&["list-panes", "-F", "#{pane_id} #{@tde-layout}"]);
+        let id = |surface: &str| {
+            panes
+                .lines()
+                .find(|l| l.ends_with(&format!(" dev/{surface}")))
+                .and_then(|l| l.split_whitespace().next())
+                .unwrap_or_else(|| panic!("{name}: no {surface} pane in {panes}"))
+                .to_owned()
+        };
+        // The pane's own options, not what it inherits from the window.
+        let own = |pane: &str| t.tmux(&["show-options", "-p", "-t", pane]);
+        for surface in ["context", "status"] {
+            let options = own(&id(surface));
+            for option in ["window-style default", "window-active-style default"] {
+                assert_eq!(
+                    options.lines().any(|l| l.trim() == option),
+                    undim,
+                    "{name}: {surface} {option}: {options}"
+                );
+            }
+        }
+        let nav = own(&id("nav"));
+        assert!(!nav.contains("window-style"), "{name}: nav: {nav}");
+        let window = t.tmux(&["show-options", "-wv", "-t", "%0", "window-style"]);
+        assert_eq!(window.trim(), "fg=#585555", "{name}");
     }
 }

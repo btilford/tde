@@ -321,8 +321,13 @@ impl From<ColorsArg> for tde_core::ColorDepth {
 
 /// The theme a surface draws with: the config's, as a terminal of `depth` draws it
 /// (a `#rrggbb` color is the nearest 256-color slot unless it is truecolor).
+///
+/// Its `text.body` and `text.muted` follow the terminal's background
+/// ([`depth::background`]): an explicit foreground, so tmux's inactive
+/// `window-style`, which remaps only the default foreground, cannot grey tde's text.
 pub(crate) fn terminal_theme(config: &Config, depth: tde_core::ColorDepth) -> Theme {
-    Theme::from_config(&config.theme).for_depth(depth)
+    Theme::from_config_on(&config.theme, depth::background(config.theme.background))
+        .for_depth(depth)
 }
 
 /// The config's glyphs and their colors, as [`terminal_theme`] does the theme.
@@ -2218,7 +2223,6 @@ fn profile_label(item: &Item) -> &'static str {
 
 fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
     let config = Config::load_from(config_path)?;
-    let theme = Theme::from_config(&config.theme);
     // --palette, then theme.palette, then a wallust palette if one is found, else xterm.
     let palette_path = args
         .palette
@@ -2229,6 +2233,13 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
         Some(p) => (Palette::load(p)?, p.display().to_string()),
         None => (Palette::XTERM, "xterm (reference)".to_owned()),
     };
+    // The defaults for the palette's own background, unless the config names one.
+    let bg = match config.theme.background {
+        tde_core::BackgroundSetting::Dark => tde_core::Background::Dark,
+        tde_core::BackgroundSetting::Light => tde_core::Background::Light,
+        tde_core::BackgroundSetting::Auto => tde_core::Background::of(palette.background),
+    };
+    let theme = Theme::from_config_on(&config.theme, Some(bg));
 
     if args.check {
         let findings = theme.check_with(&palette, &config.theme.set_names());

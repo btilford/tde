@@ -185,6 +185,15 @@ impl Tmux {
             .map(drop)
     }
 
+    /// [`Panes::undim`]: `pane`'s own `window-style` and `window-active-style`, both
+    /// `default`. Pane options only: the window's and the session's are left alone.
+    pub(crate) fn undim(&self, pane: &str) -> Result<()> {
+        for option in UNDIM_OPTIONS {
+            self.run(&["set-option", "-p", "-t", pane, option, "default"])?;
+        }
+        Ok(())
+    }
+
     /// Close a pane.
     pub(crate) fn kill(&self, pane: &str) -> Result<()> {
         self.run(&["kill-pane", "-t", pane]).map(drop)
@@ -324,6 +333,14 @@ pub(crate) trait Panes {
         let _ = window;
         Ok(Vec::new())
     }
+    /// Keep `pane`'s colors when it loses focus: its own `window-style` and
+    /// `window-active-style` set to `default`, so the window's (a dim inactive style)
+    /// does not apply to it. A pane option, set at run time: nothing is written to
+    /// an rc file. A multiplexer with no such remap does nothing.
+    fn undim(&self, pane: &str) -> Result<()> {
+        let _ = pane;
+        Ok(())
+    }
     /// Whether a layout opens `surface` here. A multiplexer can decline one it
     /// cannot show well: Rex, the 1-row status bar.
     fn keeps(&self, _surface: Surface) -> bool {
@@ -361,6 +378,32 @@ pub(crate) trait Panes {
         Ok(())
     }
 }
+
+/// The tmux pane this process runs in, when `enabled` (`ui.undim_sidebars`) and it
+/// runs inside tmux (`$TMUX` set, `$TMUX_PANE` a pane id), read through `var`.
+pub(crate) fn own_pane_to_undim(
+    enabled: bool,
+    var: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if !enabled || var("TMUX").is_none_or(|t| t.is_empty()) {
+        return None;
+    }
+    var("TMUX_PANE").filter(|p| p.starts_with('%'))
+}
+
+/// Keep this process's own tmux pane at full color when it loses focus
+/// ([`Tmux::undim`]): for `tde context` and `tde status --follow`, which may start
+/// in a pane tde did not open. Nothing outside tmux or with `enabled` false.
+pub(crate) fn undim_own_pane(enabled: bool) -> Result<()> {
+    match own_pane_to_undim(enabled, |k| std::env::var(k).ok()) {
+        Some(pane) => Tmux::current().undim(&pane),
+        None => Ok(()),
+    }
+}
+
+/// The pane options [`Tmux::undim`] sets to `default`: what tmux draws an inactive
+/// and an active pane with.
+pub(crate) const UNDIM_OPTIONS: [&str; 2] = ["window-style", "window-active-style"];
 
 /// The tmux window option that marks a window seen ([`Panes::windows_seen`]).
 pub(crate) const SEEN: &str = "@tde-nav-seen";
@@ -464,6 +507,10 @@ impl Panes for Tmux {
 
     fn resize(&self, pane: &str, split: Split) -> Result<()> {
         Tmux::resize(self, pane, split)
+    }
+
+    fn undim(&self, pane: &str) -> Result<()> {
+        Tmux::undim(self, pane)
     }
 
     fn kill(&self, pane: &str) -> Result<()> {
@@ -794,6 +841,38 @@ fn marked_of<'a>(
 
 #[cfg(test)]
 mod tests {
+    /// `tde context` and `tde status --follow` undim their own pane only inside
+    /// tmux and only with `ui.undim_sidebars` on.
+    #[test]
+    fn the_own_pane_is_undimmed_only_inside_tmux_and_when_on() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        let inside: &[(&str, &str)] = &[("TMUX", "/private/sock,1,0"), ("TMUX_PANE", "%4")];
+        assert_eq!(
+            super::own_pane_to_undim(true, env(inside)),
+            Some("%4".to_owned())
+        );
+        assert_eq!(super::own_pane_to_undim(false, env(inside)), None);
+        assert_eq!(
+            super::own_pane_to_undim(true, env(&[("TMUX_PANE", "%4")])),
+            None
+        );
+        assert_eq!(
+            super::own_pane_to_undim(true, env(&[("TMUX", ""), ("TMUX_PANE", "%4")])),
+            None
+        );
+        assert_eq!(
+            super::own_pane_to_undim(true, env(&[("TMUX", "/s,1,0"), ("TMUX_PANE", "x")])),
+            None
+        );
+    }
+
     #[test]
     fn the_other_sessions_active_windows_each_once() {
         // $1 holds @1 (inactive) and @2 (active); $2 holds @3; $3 is grouped
