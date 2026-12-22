@@ -483,9 +483,10 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
     let env = Env::from_process();
     // A sidebar is read while focus is elsewhere: keep it out of a dim inactive
     // `window-style`, whoever opened its pane.
-    if let Err(e) = crate::split::undim_own_pane(config.ui.undim_sidebars) {
-        eprintln!("tde context: could not keep this pane undimmed: {e:#}");
-    }
+    let _undimmed = crate::split::undim_own_pane(config.ui.undim_sidebars)
+        .inspect_err(|e| eprintln!("tde context: could not keep this pane undimmed: {e:#}"))
+        .ok()
+        .flatten();
     let depth = crate::depth::init(args.colors);
     let look = Look::new(
         crate::terminal_theme(&config, depth),

@@ -1820,6 +1820,9 @@ mod tests {
         fn resize(&self, _: &str, _: split::Split) -> Result<()> {
             unreachable!()
         }
+        fn undim(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
         fn kill(&self, _: &str) -> Result<()> {
             unreachable!()
         }

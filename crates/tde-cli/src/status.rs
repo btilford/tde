@@ -153,7 +153,10 @@ fn follow(
     // The bar is read while focus is elsewhere: keep it out of a dim inactive
     // `window-style`, whoever opened its pane. A failure is not shown: stderr is
     // this same row, and the bar still draws (dimmed).
-    let _ = crate::split::undim_own_pane(config.ui.undim_sidebars);
+    // Its pane's own style comes back when the bar stops.
+    let _undimmed = crate::split::undim_own_pane(config.ui.undim_sidebars)
+        .ok()
+        .flatten();
     let color = std::env::var_os("NO_COLOR").is_none();
     // One process for the whole follow, so tmux is asked once, not per refresh.
     let depth = crate::depth::init_quiet(args.colors);

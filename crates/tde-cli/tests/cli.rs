@@ -11467,8 +11467,12 @@ fn one_shot_commands_never_start_a_daemon() {
 /// `tde layout apply dev` in a private tmux whose inactive panes are dimmed: the
 /// context sidebar and the status bar get their own `window-style` and
 /// `window-active-style` (`default`), so they keep full color unfocused. The nav
-/// keeps the window's style, and the window's own option is never changed. With
-/// `ui.undim_sidebars: false` no pane gets one.
+/// keeps the window's style, and the window's, the session's and the global option
+/// are never changed. With `ui.undim_sidebars: false` no pane gets one.
+///
+/// The processes in those panes never set it themselves: tde opened their panes
+/// (`TDE_PANE_MARK` is in their environment from the split), so what is checked
+/// right after `apply` returns is `apply`'s own doing, with no race on them starting.
 #[cfg(unix)]
 #[test]
 fn layout_apply_keeps_the_follow_panes_undimmed_in_a_dim_tmux() {
@@ -11481,6 +11485,8 @@ fn layout_apply_keeps_the_follow_panes_undimmed_in_a_dim_tmux() {
             return;
         };
         t.tmux(&["set-option", "-w", "-t", "%0", "window-style", "fg=#585555"]);
+        let global = t.tmux(&["show-options", "-gw", "window-style"]);
+        let session = t.tmux(&["show-options", "-w", "window-style"]);
         let o = bin()
             .arg("--config")
             .arg(&config)
@@ -11517,5 +11523,117 @@ fn layout_apply_keeps_the_follow_panes_undimmed_in_a_dim_tmux() {
         assert!(!nav.contains("window-style"), "{name}: nav: {nav}");
         let window = t.tmux(&["show-options", "-wv", "-t", "%0", "window-style"]);
         assert_eq!(window.trim(), "fg=#585555", "{name}");
+        assert_eq!(
+            t.tmux(&["show-options", "-gw", "window-style"]),
+            global,
+            "{name}"
+        );
+        assert_eq!(
+            t.tmux(&["show-options", "-w", "window-style"]),
+            session,
+            "{name}"
+        );
+    }
+}
+
+/// `tde context --toggle` with no layout in the window opens the sidebar on its own
+/// and keeps that pane undimmed itself (the process in it does not: tde opened it).
+#[cfg(unix)]
+#[test]
+fn context_toggle_keeps_its_own_sidebar_undimmed() {
+    let dir = scratch("toggle-undim");
+    let config = dir.join("config.yaml");
+    fs::write(&config, "ui:\n  undim_sidebars: true\n").expect("write");
+    let Some(t) = PrivateTmux::start_sized("toggle-undim", "sleep 60", 200) else {
+        return;
+    };
+    t.tmux(&["set-option", "-w", "-t", "%0", "window-style", "fg=#585555"]);
+    let o = bin()
+        .arg("--config")
+        .arg(&config)
+        .args(["context", "--toggle"])
+        .env("HOME", &dir)
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .env("TMUX", t.tmux_var())
+        .env("TMUX_PANE", "%0")
+        .output()
+        .expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.tmux(&["list-panes", "-F", "#{pane_id} #{@tde-context}"]);
+    let sidebar = panes
+        .lines()
+        .find(|l| l.ends_with(" 1"))
+        .and_then(|l| l.split_whitespace().next())
+        .unwrap_or_else(|| panic!("no sidebar in {panes}"))
+        .to_owned();
+    let options = t.tmux(&["show-options", "-p", "-t", &sidebar]);
+    for option in ["window-style default", "window-active-style default"] {
+        assert!(
+            options.lines().any(|l| l.trim() == option),
+            "{option}: {options}"
+        );
+    }
+    assert!(
+        !t.tmux(&["show-options", "-p", "-t", "%0"])
+            .contains("window-style")
+    );
+}
+
+/// `tde status --line --follow` in a pane tde did not open undims it while it runs,
+/// and gives the pane its own style back when it stops: unset when it had none, the
+/// user's own pane value when it had one.
+#[cfg(unix)]
+#[test]
+fn status_follow_in_a_hand_opened_pane_restores_its_style_on_exit() {
+    let dir = scratch("follow-restore");
+    let config = dir.join("config.yaml");
+    fs::write(&config, "ui:\n  undim_sidebars: true\n").expect("write");
+    let Some(t) = PrivateTmux::start_sized("follow-restore", "sleep 60", 120) else {
+        return;
+    };
+    let exe = fs::canonicalize(env!("CARGO_BIN_EXE_tde")).expect("tde");
+    // The shell waits for a line before it runs the bar, so a pane value can be set
+    // first, and stays after the bar stops, so the pane can be read then.
+    let cmd = format!(
+        "read go; {} --config {} status --line --follow --fake; echo stopped; sleep 60",
+        exe.display(),
+        config.display()
+    );
+    for user in [None, Some("fg=red")] {
+        let pane = t
+            .tmux(&[
+                "split-window",
+                "-d",
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "-t",
+                "%0",
+                &cmd,
+            ])
+            .trim()
+            .to_owned();
+        if let Some(v) = user {
+            t.tmux(&["set-option", "-p", "-t", &pane, "window-style", v]);
+        }
+        let own = |option: &str| {
+            t.tmux(&["show-options", "-pqv", "-t", &pane, option])
+                .trim()
+                .to_owned()
+        };
+        t.tmux(&["send-keys", "-t", &pane, "go", "Enter"]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while own("window-style") != "default" || own("window-active-style") != "default" {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{user:?}: never undimmed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        t.tmux(&["send-keys", "-t", &pane, "q"]);
+        t.wait_for(&pane, "stopped");
+        assert_eq!(own("window-style"), user.unwrap_or(""), "{user:?}");
+        assert_eq!(own("window-active-style"), "", "{user:?}");
+        t.tmux(&["kill-pane", "-t", &pane]);
     }
 }
