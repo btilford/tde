@@ -1,0 +1,5 @@
+# The light scenes' config (docs/tapes/scenes/variants.tape): `theme.background: light`
+# with the capture terminal on Catppuccin Latte, so tde draws near-black text and the
+# light status palette. Read with `--config`, from the repo root.
+theme:
+  background: light

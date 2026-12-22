@@ -40,7 +40,7 @@ change to the sample cannot move the selection.
 - `docs/tapes/scenes/*.tape`: screenshot scenes. Each `@scene` block runs in a fresh
   portal at each listed width (the design canvas widths: 180, 120, 80 and 50
   columns), and each `Shot <name>` line saves `target/media/shots/<name>-<cols>.png`.
-  The script checks the real terminal width on every run.
+  The script checks the real terminal size (columns and rows) on every run.
 - `docs/tapes/demo.tape`: the README tour, one section per feature.
 
 ### Add a screenshot
@@ -52,13 +52,38 @@ Type "]"
 Shot portal-my-state
 ```
 
-Options on the `@scene` line: `sizes=` (default: all four), `cmd=` (the `tde`
-command to run instead of `portal`, e.g. `cmd=nav`) and `args=` (its extra
-arguments, e.g. `args=--profile work`). `cmd=none` runs nothing: the scene starts
+Options on the `@scene` line: `sizes=` (default: all four), `colors=` and `bg=`
+(below), `cmd=` (the `tde` command to run instead of `portal`, e.g. `cmd=nav`) and
+`args=` (its extra arguments, e.g. `args=--profile work`; it must come last). `cmd=none` runs nothing: the scene starts
 what it shows itself (`Hide` first, so the setup is not captured) and must leave a
 bare shell prompt when it ends, as `nav-every-window` does with its private tmux. Run one scene with
 `scripts/media.py shots --scene my-state`. A full run deletes and recreates every
 PNG under `target/media/shots/`, so a shot removed from the scenes disappears too.
+
+### Truecolor and light scenes
+
+A scene with no option is what every capture used to be: 256 colors on Catppuccin
+Mocha, `COLORFGBG` 15;0. Two options change the terminal it runs in:
+
+| Option | Values | What it sets |
+|---|---|---|
+| `colors=` | `256` (default), `truecolor` | `COLORTERM=truecolor` for `truecolor`, so a `#rrggbb` color (Claude's clay `#d97757`) is drawn as itself, not as the nearest of the 256 slots (173) |
+| `bg=` | `dark` (default), `light` | the VHS theme (Catppuccin Mocha, or Latte `#eff1f5`) and `COLORFGBG` (`15;0`, or `0;15`) |
+
+VHS needs every `Set` line before any command, so `media.py` writes one tape per
+width and per `colors`/`bg` pair (`target/media/shots-<cols>[-<colors>-<bg>].tape`)
+and runs them side by side. A shot's name is its own: give a scene that repeats
+another a distinct `Shot` name, as `docs/tapes/scenes/variants.tape` does
+(`portal-normal-truecolor-light`). That file holds the validation set at truecolor,
+dark and light (portal, nav, dash and the actions sheet at 50 columns), and a light
+status-line scene with `theme.background: light` (`docs/tapes/light-bg.yaml`) that
+guards the light status palette.
+
+A scene that runs inside tmux (`cmd=none` with a private server, as
+`nav-every-window` does) reads its depth from tmux's `#{client_termfeatures}`, not
+from `COLORTERM`. tmux adds `RGB` to the client when it is attached from a
+`COLORTERM=truecolor` environment, so `colors=truecolor` works there too (checked: the
+features list names `RGB`).
 
 ### The committed set
 
