@@ -437,8 +437,8 @@ status:
 #   # `accent`
 #   accent:
 #   # Whether the terminal's background is `dark` or `light`, for tde's default
-#   # `text.body` and `text.muted`. `auto` (the default) reads `COLORFGBG`, then,
-#   # else dark inside tmux, and the terminal's own foreground outside it.
+#   # `text.body` and `text.muted`. `auto` (the default) reads `COLORFGBG`; when that
+#   # is unset, it is dark inside tmux and the terminal's own foreground outside it.
 #   # Values: auto, dark, light
 #   background:
 #   # `bg.*` tokens.

@@ -24,7 +24,7 @@ const TMUX_TIMEOUT: Duration = Duration::from_millis(500);
 /// What this run resolved, set by [`init`].
 static DEPTH: OnceLock<ColorDepth> = OnceLock::new();
 
-/// The background this run draws for, set by [`background`].
+/// The background `auto` resolved to this run, set by [`background`].
 static BACKGROUND: OnceLock<Option<Background>> = OnceLock::new();
 
 /// Resolve the depth for this run, once, and warn about a bare `TERM`. Call it
@@ -90,11 +90,26 @@ fn bare_term_warning(term: &str) -> String {
     )
 }
 
-/// The terminal's background for this run, from `setting` (`theme.background`),
-/// resolved once: `COLORFGBG`, else dark inside tmux and the terminal's own
-/// foreground outside it ([`BackgroundSetting::resolve`]).
+/// The terminal's background for `setting` (`theme.background`): `dark` and
+/// `light` as they say, every call (a configure preview of a draft config may name
+/// another than the file); `auto` from the environment (`COLORFGBG`, else dark
+/// inside tmux and the terminal's own foreground outside it), read once a run
+/// ([`BackgroundSetting::resolve`]).
 pub(crate) fn background(setting: BackgroundSetting) -> Option<Background> {
-    *BACKGROUND.get_or_init(|| setting.resolve(|k| std::env::var(k).ok()))
+    background_with(setting, || {
+        *BACKGROUND.get_or_init(|| BackgroundSetting::Auto.resolve(|k| std::env::var(k).ok()))
+    })
+}
+
+/// [`background`], with `auto`'s answer from `auto`, asked only for `auto`.
+fn background_with(
+    setting: BackgroundSetting,
+    auto: impl FnOnce() -> Option<Background>,
+) -> Option<Background> {
+    match setting {
+        BackgroundSetting::Auto => auto(),
+        explicit => explicit.resolve(|_| None),
+    }
 }
 
 /// `#{client_termfeatures}` of the tmux client this process runs in, or `None` when
@@ -159,6 +174,34 @@ mod tests {
 
     fn never() -> Option<String> {
         panic!("tmux must not be asked");
+    }
+
+    /// An explicit `dark` or `light` is never cached: a later call with another
+    /// setting (a configure preview of a draft) gets its own answer, and only `auto`
+    /// reads the environment.
+    #[test]
+    fn only_auto_reads_the_cached_environment() {
+        let auto = || Some(Background::Dark);
+        assert_eq!(
+            background_with(BackgroundSetting::Light, || panic!("not asked")),
+            Some(Background::Light)
+        );
+        assert_eq!(
+            background_with(BackgroundSetting::Dark, || panic!("not asked")),
+            Some(Background::Dark)
+        );
+        assert_eq!(
+            background_with(BackgroundSetting::Auto, auto),
+            Some(Background::Dark)
+        );
+        // The process-wide one: after `auto` settled, `light` is still light.
+        let first = background(BackgroundSetting::Auto);
+        assert_eq!(
+            background(BackgroundSetting::Light),
+            Some(Background::Light)
+        );
+        assert_eq!(background(BackgroundSetting::Dark), Some(Background::Dark));
+        assert_eq!(background(BackgroundSetting::Auto), first);
     }
 
     #[test]

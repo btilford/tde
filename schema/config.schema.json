@@ -2476,7 +2476,7 @@
         },
         "background": {
           "$ref": "#/$defs/BackgroundSetting",
-          "description": "Whether the terminal's background is `dark` or `light`, for tde's default\n`text.body` and `text.muted`. `auto` (the default) reads `COLORFGBG`, then,\nelse dark inside tmux, and the terminal's own foreground outside it."
+          "description": "Whether the terminal's background is `dark` or `light`, for tde's default\n`text.body` and `text.muted`. `auto` (the default) reads `COLORFGBG`; when that\nis unset, it is dark inside tmux and the terminal's own foreground outside it."
         },
         "bg": {
           "$ref": "#/$defs/BgColors",

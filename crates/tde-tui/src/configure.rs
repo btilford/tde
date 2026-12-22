@@ -81,6 +81,9 @@ pub enum Kind {
     Color {
         /// The colors `h` and `l` step through; `""` is unset.
         choices: Vec<String>,
+        /// What unset draws: tde's default for the token on this terminal's
+        /// background (`theme.background`), shown beside the swatch.
+        default: tde_core::Color,
     },
 }
 
@@ -778,7 +781,7 @@ impl Configure {
             }
             (Kind::YesNo, Answer::Yes(y)) => Answer::Yes(!y),
             (Kind::YesNo, _) => Answer::Yes(true),
-            (Kind::Color { choices }, cur) if !choices.is_empty() => {
+            (Kind::Color { choices, .. }, cur) if !choices.is_empty() => {
                 let now = match &cur {
                     Answer::Color(c) => c.clone().unwrap_or_default(),
                     _ => String::new(),
@@ -999,6 +1002,7 @@ mod tests {
                             "accent",
                             Kind::Color {
                                 choices: vec![String::new(), "red".into(), "blue".into()],
+                                default: tde_core::Color::Ansi(5),
                             },
                             Answer::Color(None),
                         ),

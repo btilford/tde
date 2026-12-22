@@ -60,9 +60,11 @@ ui:
   undim_sidebars: false
 ```
 
-Text in every tde pane, the nav included, is drawn in an explicit color
+Inside tmux, text in every tde pane, the nav included, is drawn in an explicit color
 (`theme.text.body`, [config.md](config.md#theme)), which tmux's inactive style does not
-remap, so an unfocused nav or portal keeps its text readable either way.
+remap, so an unfocused nav or portal keeps its text readable either way. Outside tmux
+that holds when the background is known (`theme.background`, or `COLORFGBG`);
+otherwise tde keeps the terminal's own foreground, which nothing there remaps.
 
 Rex fades unfocused panes by opacity, a setting of the app (Settings, Interface,
 Inactive Panes), not a remap of the default color: tde neither sets nor overrides it.

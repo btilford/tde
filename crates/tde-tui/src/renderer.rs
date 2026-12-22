@@ -325,7 +325,10 @@ fn sgr(params: &str, style: &mut Style) {
             28 => style.remove_modifier(Modifier::HIDDEN),
             29 => style.remove_modifier(Modifier::CROSSED_OUT),
             30..=37 => style.fg(ansi(p - 30)),
-            39 => style.fg(Color::Reset),
+            // The default foreground: no color of its own, so the cell keeps the
+            // surface's ground (`text.body`), as after SGR 0. `Reset` would be the
+            // terminal's default, which tmux's inactive `window-style` greys.
+            39 => Style { fg: None, ..*style },
             40..=47 => style.bg(ansi(p - 40)),
             49 => style.bg(Color::Reset),
             90..=97 => style.fg(ansi(p - 90 + 8)),
@@ -382,7 +385,8 @@ mod tests {
         let l = &out[0];
         assert_eq!(l[0].style.fg, Some(Color::LightGreen));
         assert_eq!(l[0].style.bg, Some(Color::Blue));
-        assert_eq!(l[1].style.fg, Some(Color::Reset));
+        // 39 clears the foreground, as 0 does: the ground shows through.
+        assert_eq!(l[1].style.fg, None);
         assert!(l[2].style.add_modifier.contains(Modifier::REVERSED));
         assert!(!l[3].style.add_modifier.contains(Modifier::REVERSED));
     }

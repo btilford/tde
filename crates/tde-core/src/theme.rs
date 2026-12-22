@@ -1078,17 +1078,6 @@ impl Theme {
         self
     }
 
-    /// What a foreground `color` is drawn in: `default` and `dim` are `text.body`
-    /// (dim keeps its attribute: [`Color::Dim`] when `text.body` is the terminal's
-    /// own foreground). The lint resolves the RGB from this.
-    pub const fn body(&self, color: Color) -> Color {
-        match color {
-            Color::Default => self.text,
-            Color::Dim if !matches!(self.text, Color::Default) => self.text,
-            c => c,
-        }
-    }
-
     /// Whether `bg.focus` draws a fill: any color but `default` (and the attributes
     /// `dim` and `inverse`, which are not a fill color).
     pub const fn has_focus_fill(&self) -> bool {
@@ -1185,8 +1174,8 @@ pub struct ThemeConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub palette: Option<String>,
     /// Whether the terminal's background is `dark` or `light`, for tde's default
-    /// `text.body` and `text.muted`. `auto` (the default) reads `COLORFGBG`, then,
-    /// else dark inside tmux, and the terminal's own foreground outside it.
+    /// `text.body` and `text.muted`. `auto` (the default) reads `COLORFGBG`; when that
+    /// is unset, it is dark inside tmux and the terminal's own foreground outside it.
     #[serde(skip_serializing_if = "BackgroundSetting::is_auto")]
     pub background: BackgroundSetting,
     /// `status.*` tokens.

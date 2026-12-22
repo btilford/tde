@@ -20,7 +20,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use tde_core::{Color, State, Theme};
+use tde_core::{Color, State};
 
 use crate::configure::{Answer, Configure, Focus, Kind, Preview, Question, Row};
 use crate::focus::FocusStyle;
@@ -468,7 +468,7 @@ fn row_spans(
                 Kind::Text { .. } => {
                     out.push(Span::styled(answer.brief(), look.accent()));
                 }
-                Kind::Color { .. } => {
+                Kind::Color { default, .. } => {
                     let set = match answer {
                         Answer::Color(Some(s)) => Some(s.clone()),
                         _ => None,
@@ -476,7 +476,7 @@ fn row_spans(
                     let color = set
                         .as_deref()
                         .and_then(|s| s.parse::<Color>().ok())
-                        .unwrap_or_else(|| default_token(&q.id));
+                        .unwrap_or(*default);
                     out.push(swatch(color));
                     out.push(Span::raw(" "));
                     match set {
@@ -498,16 +498,6 @@ fn swatch(color: Color) -> Span<'static> {
         Color::Inverse => Span::styled("  ", Style::new().add_modifier(Modifier::REVERSED)),
         c => Span::styled("██", Look::fg(c)),
     }
-}
-
-/// The default theme's color for a `theme.<token>` question.
-fn default_token(id: &str) -> Color {
-    let token = id.strip_prefix("theme.").unwrap_or(id);
-    Theme::default()
-        .tokens()
-        .into_iter()
-        .find(|(n, _)| *n == token)
-        .map_or(Color::Default, |(_, c)| c)
 }
 
 fn review_body(c: &Configure, look: &Look, iw: usize, body: &mut Vec<Spans>) {
@@ -961,7 +951,7 @@ fn help(look: &Look, area: Rect, buf: &mut Buffer) {
 
 #[cfg(test)]
 mod tests {
-    use tde_core::IconSet;
+    use tde_core::{IconSet, Theme};
 
     use super::*;
     use crate::configure::{Answers, Drafter, Form, Opt, Section};
@@ -1017,6 +1007,7 @@ mod tests {
                         "status.blocked",
                         Kind::Color {
                             choices: vec![String::new(), "red".into()],
+                            default: Color::Ansi(1),
                         },
                         Answer::Color(None),
                     )],

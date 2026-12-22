@@ -620,9 +620,12 @@ impl Drafter for Live<'_> {
             d.finished()
         };
         let depth = crate::depth::init_quiet(None);
-        let theme = serde_json::from_value::<Config>(d.json.clone())
-            .map(|c| crate::terminal_theme(&c, depth))
-            .unwrap_or_default();
+        // A draft that does not parse previews in the default config's theme, on
+        // this terminal's background, never the unknown-background one.
+        let theme = serde_json::from_value::<Config>(d.json.clone()).map_or_else(
+            |_| crate::terminal_theme(&Config::default(), depth),
+            |c| crate::terminal_theme(&c, depth),
+        );
         form::Preview {
             path: self.shown.clone(),
             link: self.link.clone(),
@@ -734,6 +737,8 @@ enum Q {
     KeysSub,
     /// `icons`, or `icons.set` when `icons` is a map.
     Icons,
+    /// `theme.background`.
+    ThemeBackground,
     /// `theme.<token>`.
     Theme(&'static str),
     /// New entries for `groups`.
@@ -746,7 +751,7 @@ enum Q {
 
 impl Q {
     /// Every question but the theme tokens.
-    const FIXED: [Self; 13] = [
+    const FIXED: [Self; 14] = [
         Self::DefaultMux,
         Self::NavStart,
         Self::LayoutContext,
@@ -757,6 +762,7 @@ impl Q {
         Self::KeysPrefix,
         Self::KeysSub,
         Self::Icons,
+        Self::ThemeBackground,
         Self::Groups,
         Self::Actions,
         Self::ActionKeys,
@@ -775,6 +781,7 @@ impl Q {
             Self::KeysPrefix => "keys.prefix".to_owned(),
             Self::KeysSub => "keys.sub".to_owned(),
             Self::Icons => "icons".to_owned(),
+            Self::ThemeBackground => "theme.background".to_owned(),
             Self::Theme(token) => format!("theme.{token}"),
             Self::Groups => "groups".to_owned(),
             Self::Actions => "actions".to_owned(),
@@ -803,6 +810,7 @@ impl Q {
             Self::KeysPreset => vec!["keys", "preset"],
             Self::KeysPrefix => vec!["keys", "prefix"],
             Self::Icons => icons_segs(draft).to_vec(),
+            Self::ThemeBackground => vec!["theme", "background"],
             Self::Theme(token) => std::iter::once("theme").chain(token.split('.')).collect(),
             Self::LayoutContext
             | Self::Hooks
@@ -1231,6 +1239,19 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
                 .short("icons")
                 .help("Icon set"),
             );
+            // Unset keeps its line out (Enter changes nothing); the help says auto.
+            let bg_now = draft
+                .get(&["theme", "background"])
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            // What an unset token draws: tde's default on the background the draft
+            // names (or this terminal's, for `auto`).
+            let setting = serde_json::from_value::<tde_core::BackgroundSetting>(Value::String(
+                bg_now.clone(),
+            ))
+            .unwrap_or_default();
+            let defaults = Theme::on(crate::depth::background(setting));
             for token in theme_tokens() {
                 let segs: Vec<&str> = std::iter::once("theme").chain(token.split('.')).collect();
                 let now = draft.get(&segs).and_then(Value::as_str).map(str::to_owned);
@@ -1250,7 +1271,14 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
                     Question::new(
                         Q::Theme(token).id(),
                         token,
-                        Kind::Color { choices },
+                        Kind::Color {
+                            choices,
+                            default: defaults
+                                .tokens()
+                                .into_iter()
+                                .find(|(n, _)| *n == token)
+                                .map_or(tde_core::Color::Default, |(_, c)| c),
+                        },
                         Answer::Color(now),
                     )
                     .help(format!(
@@ -1260,13 +1288,29 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
                     .full_screen_only(),
                 );
             }
+            out.questions.push(
+                choice(
+                    Q::ThemeBackground,
+                    "background",
+                    &["auto", "dark", "light"],
+                    &[],
+                    &bg_now,
+                )
+                .short("background")
+                .help(
+                    "Your terminal's background, for tde's default text colors: auto (the \
+                     default) reads COLORFGBG, else dark inside tmux",
+                )
+                .full_screen_only(),
+            );
             out.outro.push(if ctx.full_screen {
                 "Unset tokens keep the 16-ANSI-color default; `default` unsets one again \
                  (its line goes). Check them with `tde theme --check`."
                     .to_owned()
             } else {
                 "Colors: run `tde configure theme` full screen to pick them with a swatch, or \
-                 set `theme:` tokens in config.yaml; check them with `tde theme --check`."
+                 set `theme:` tokens in config.yaml (`theme.background: light` on a light \
+                 terminal); check them with `tde theme --check`."
                     .to_owned()
             });
         }
@@ -1600,7 +1644,8 @@ fn apply(draft: &mut Draft, s: &form::Section, answers: &Answers, ctx: &Ctx<'_>)
                 | Q::StatusLine
                 | Q::PreviewLayout
                 | Q::KeysPreset
-                | Q::Icons,
+                | Q::Icons
+                | Q::ThemeBackground,
                 Answer::Pick(v),
             )
             | (Q::KeysPrefix, Answer::Text(v))
@@ -2579,7 +2624,8 @@ mod tests {
         assert_eq!(at("hosts"), "nothing yet");
         assert_eq!(at("layout"), "nav full, ctx on");
         assert_eq!(at("keys"), "prefix a");
-        assert_eq!(at("theme"), "ANSI 16, icons nerd");
+        // `theme.background` unset: Enter keeps it out of the file.
+        assert_eq!(at("theme"), "ANSI 16, icons nerd, background as is");
         assert_eq!(at("dispatch"), "nothing yet");
     }
 
@@ -2687,6 +2733,47 @@ mod tests {
         assert!(p.diff.is_empty(), "{:?}", p.diff);
     }
 
+    /// A color question's unset default is tde's on the background the draft names:
+    /// `text.body` near-black and `text.muted` the darker grey on `light`. Picking
+    /// a background writes `theme.background`.
+    #[test]
+    fn theme_defaults_follow_the_drafts_background() {
+        let default_of = |text: &str, id: &str| {
+            let draft = Draft::new(text.to_owned(), Path::new("x")).expect("loads");
+            let s = build(Section::Theme, &draft, &ctx(true, false));
+            match &s.questions.iter().find(|q| q.id == id).expect(id).kind {
+                Kind::Color { default, .. } => *default,
+                k => panic!("{id}: {k:?}"),
+            }
+        };
+        let light = "theme:\n  background: light\n";
+        assert_eq!(
+            default_of(light, "theme.text.body"),
+            tde_core::Color::Indexed(235)
+        );
+        assert_eq!(
+            default_of(light, "theme.text.muted"),
+            tde_core::Color::Indexed(240)
+        );
+        let dark = "theme:\n  background: dark\n";
+        assert_eq!(
+            default_of(dark, "theme.text.body"),
+            tde_core::Color::Indexed(252)
+        );
+
+        let draft = Draft::new(Config::example(), Path::new("x")).expect("loads");
+        let s = build(Section::Theme, &draft, &ctx(true, false));
+        let mut answers = Answers::new();
+        answers.insert(
+            "theme.background".to_owned(),
+            Answer::Pick("light".to_owned()),
+        );
+        let mut d = draft.clone();
+        apply(&mut d, &s, &answers, &ctx(true, false));
+        let cfg = Config::parse(&d.text, Path::new("x")).expect("loads");
+        assert_eq!(cfg.theme.background, tde_core::BackgroundSetting::Light);
+    }
+
     #[test]
     fn line_prompt_skips_the_colors_and_says_where_they_are() {
         let draft = Draft::new(Config::example(), Path::new("x")).expect("loads");
@@ -2703,7 +2790,8 @@ mod tests {
             "{:?}",
             s.outro
         );
-        assert_eq!(s.questions.len(), 24);
+        // icons, the 23 tokens and theme.background.
+        assert_eq!(s.questions.len(), 25);
     }
 
     #[test]
