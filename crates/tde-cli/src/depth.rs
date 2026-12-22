@@ -24,9 +24,6 @@ const TMUX_TIMEOUT: Duration = Duration::from_millis(500);
 /// What this run resolved, set by [`init`].
 static DEPTH: OnceLock<ColorDepth> = OnceLock::new();
 
-/// Whether this run may ask tmux: [`init_status`] says no, before the theme is built.
-static NO_ASK: OnceLock<()> = OnceLock::new();
-
 /// The background this run draws for, set by [`background`].
 static BACKGROUND: OnceLock<Option<Background>> = OnceLock::new();
 
@@ -50,9 +47,6 @@ pub(crate) fn init_status(colors: Option<ColorsArg>) -> ColorDepth {
 }
 
 fn settle(colors: Option<ColorsArg>, warn: bool, ask: bool) -> ColorDepth {
-    if !ask {
-        let _ = NO_ASK.set(());
-    }
     *DEPTH.get_or_init(|| {
         let env = |k: &str| std::env::var(k).ok();
         let (depth, warning) = resolve(colors, env, || ask.then(tmux_client_features).flatten());
@@ -97,20 +91,10 @@ fn bare_term_warning(term: &str) -> String {
 }
 
 /// The terminal's background for this run, from `setting` (`theme.background`),
-/// resolved once: `COLORFGBG`, then inside tmux `#{client_theme}` (not for
-/// `tde status`, which never asks tmux), else dark inside tmux and the terminal's own
+/// resolved once: `COLORFGBG`, else dark inside tmux and the terminal's own
 /// foreground outside it ([`BackgroundSetting::resolve`]).
 pub(crate) fn background(setting: BackgroundSetting) -> Option<Background> {
-    *BACKGROUND.get_or_init(|| {
-        let ask = NO_ASK.get().is_none();
-        setting.resolve(
-            |k| std::env::var(k).ok(),
-            || {
-                ask.then(|| ask_tmux_format(Command::new("tmux"), "#{client_theme}"))
-                    .flatten()
-            },
-        )
-    })
+    *BACKGROUND.get_or_init(|| setting.resolve(|k| std::env::var(k).ok()))
 }
 
 /// `#{client_termfeatures}` of the tmux client this process runs in, or `None` when
@@ -127,12 +111,6 @@ fn ask_tmux(mut tmux: Command, target: Option<&str>) -> Option<String> {
         tmux.args(["-t", t]);
     }
     tmux.arg("#{client_termfeatures}");
-    run_bounded(tmux, TMUX_TIMEOUT)
-}
-
-/// `format` as the tmux that `tmux` reaches expands it for this process's client.
-fn ask_tmux_format(mut tmux: Command, format: &str) -> Option<String> {
-    tmux.args(["display-message", "-p", format]);
     run_bounded(tmux, TMUX_TIMEOUT)
 }
 

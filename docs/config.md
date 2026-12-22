@@ -306,9 +306,9 @@ dimmed again by tmux). The default depends on the background, `theme.background`
 | unknown, outside tmux | `default` (the terminal's own) | `color247` |
 
 `auto` (the default) reads `COLORFGBG` (rxvt, Konsole and iTerm2 set it; the last
-field is the background's ANSI index), then, inside tmux, `#{client_theme}` (tmux 3.6
-and later, from what the terminal reported). Inside tmux an unknown background is
-dark, as tmux itself treats one. Outside tmux nothing remaps the default foreground,
+field is the background's ANSI index). Inside tmux an unknown background is dark, as
+tmux itself treats one. tmux's `#{client_theme}` is not used: it has been seen to
+report `light` for a dark terminal. Outside tmux nothing remaps the default foreground,
 so an unknown background keeps the terminal's own. Set `theme.background: light` on a
 light terminal that says neither, or `text.body: default` to keep the terminal's own
 foreground everywhere (tmux then greys unfocused tde panes again).

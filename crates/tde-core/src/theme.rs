@@ -404,26 +404,16 @@ impl Background {
             Self::Dark
         }
     }
-
-    /// The background tmux's `#{client_theme}` names (tmux 3.6 and later): `light`
-    /// or `dark`. `None` for anything else: an older tmux prints nothing, and a
-    /// terminal that never said prints neither.
-    pub fn from_tmux_theme(value: &str) -> Option<Self> {
-        match value.trim() {
-            "light" => Some(Self::Light),
-            "dark" => Some(Self::Dark),
-            _ => None,
-        }
-    }
 }
 
 /// `theme.background`: `auto` (the default), `dark` or `light`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum BackgroundSetting {
-    /// Ask: `COLORFGBG`, then (inside tmux) the theme tmux says the client
-    /// terminal reported. Inside tmux an unknown background is dark, as tmux itself
-    /// treats one; outside tmux it keeps the terminal's own foreground.
+    /// Ask `COLORFGBG`. Otherwise, inside tmux, dark (as tmux itself treats an
+    /// unknown background); outside tmux, the terminal's own foreground. tmux's
+    /// `#{client_theme}` is not asked: it has been seen to say `light` for a dark
+    /// terminal.
     #[default]
     Auto,
     /// A dark background.
@@ -438,15 +428,10 @@ impl BackgroundSetting {
         matches!(self, Self::Auto)
     }
 
-    /// The background to draw for, from this setting, the environment `var` and a
-    /// way to ask tmux for `#{client_theme}` (`ask_tmux`, called only inside tmux
-    /// and only when `COLORFGBG` does not say). `None` means the terminal's own
-    /// foreground: `auto` outside tmux, where nothing remaps it and nothing said.
-    pub fn resolve(
-        self,
-        var: impl Fn(&str) -> Option<String>,
-        ask_tmux: impl FnOnce() -> Option<String>,
-    ) -> Option<Background> {
+    /// The background to draw for, from this setting and the environment `var`.
+    /// `None` means the terminal's own foreground: `auto` outside tmux, where
+    /// nothing remaps it and nothing said.
+    pub fn resolve(self, var: impl Fn(&str) -> Option<String>) -> Option<Background> {
         match self {
             Self::Dark => Some(Background::Dark),
             Self::Light => Some(Background::Light),
@@ -457,16 +442,10 @@ impl BackgroundSetting {
                 {
                     return Some(bg);
                 }
-                if var("TMUX").is_some_and(|t| !t.is_empty()) {
-                    // tmux's own rule: an unknown background is dark.
-                    return Some(
-                        ask_tmux()
-                            .as_deref()
-                            .and_then(Background::from_tmux_theme)
-                            .unwrap_or(Background::Dark),
-                    );
-                }
-                None
+                // Inside tmux, tmux's own rule: an unknown background is dark.
+                var("TMUX")
+                    .is_some_and(|t| !t.is_empty())
+                    .then_some(Background::Dark)
             }
         }
     }
@@ -1205,8 +1184,7 @@ pub struct ThemeConfig {
     pub palette: Option<String>,
     /// Whether the terminal's background is `dark` or `light`, for tde's default
     /// `text.body` and `text.muted`. `auto` (the default) reads `COLORFGBG`, then,
-    /// inside tmux, the theme tmux says the terminal reported; inside tmux an
-    /// unknown background is dark, outside it the terminal's own foreground is used.
+    /// else dark inside tmux, and the terminal's own foreground outside it.
     #[serde(skip_serializing_if = "BackgroundSetting::is_auto")]
     pub background: BackgroundSetting,
     /// `status.*` tokens.
@@ -1411,10 +1389,6 @@ mod tests {
         }
     }
 
-    fn never() -> Option<String> {
-        panic!("tmux must not be asked");
-    }
-
     #[test]
     fn colorfgbg_names_the_background_by_its_last_field() {
         assert_eq!(Background::from_colorfgbg("15;0"), Some(Background::Dark));
@@ -1426,41 +1400,31 @@ mod tests {
         assert_eq!(Background::from_colorfgbg("7;8"), Some(Background::Dark));
         assert_eq!(Background::from_colorfgbg("default"), None);
         assert_eq!(Background::from_colorfgbg(""), None);
-        assert_eq!(
-            Background::from_tmux_theme("light\n"),
-            Some(Background::Light)
-        );
-        assert_eq!(Background::from_tmux_theme("dark"), Some(Background::Dark));
-        assert_eq!(Background::from_tmux_theme(""), None);
         assert_eq!(Background::of(Rgb(0xff, 0xff, 0xff)), Background::Light);
         assert_eq!(Background::of(Rgb(0x1e, 0x1e, 0x2e)), Background::Dark);
     }
 
     #[test]
-    fn auto_background_asks_colorfgbg_then_tmux_and_is_dark_only_inside_tmux() {
-        let tmux = [("TMUX", "/private/sock,1,0")];
+    fn auto_background_reads_colorfgbg_and_is_dark_only_inside_tmux() {
+        let tmux = ("TMUX", "/private/sock,1,0");
         let auto = BackgroundSetting::Auto;
         assert_eq!(
-            auto.resolve(vars(&[]), never),
+            auto.resolve(vars(&[])),
             None,
             "outside tmux: the terminal's"
         );
         assert_eq!(
-            auto.resolve(vars(&[("COLORFGBG", "0;15"), tmux[0]]), never),
+            auto.resolve(vars(&[("COLORFGBG", "0;15"), tmux])),
             Some(Background::Light),
             "COLORFGBG first"
         );
         assert_eq!(
-            auto.resolve(vars(&tmux), || Some("light".to_owned())),
-            Some(Background::Light)
-        );
-        assert_eq!(
-            auto.resolve(vars(&tmux), || None),
+            auto.resolve(vars(&[tmux])),
             Some(Background::Dark),
             "tmux's own rule: unknown is dark"
         );
         assert_eq!(
-            auto.resolve(vars(&[("TMUX", "")]), never),
+            auto.resolve(vars(&[("TMUX", "")])),
             None,
             "an empty $TMUX is not tmux"
         );
@@ -1469,7 +1433,7 @@ mod tests {
             (BackgroundSetting::Light, Background::Light),
         ] {
             assert_eq!(
-                set.resolve(vars(&[("COLORFGBG", "15;0"), tmux[0]]), never),
+                set.resolve(vars(&[("COLORFGBG", "15;0"), tmux])),
                 Some(want)
             );
         }

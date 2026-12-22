@@ -169,7 +169,7 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "Ask: `COLORFGBG`, then (inside tmux) the theme tmux says the client\nterminal reported. Inside tmux an unknown background is dark, as tmux itself\ntreats one; outside tmux it keeps the terminal's own foreground.",
+          "description": "Ask `COLORFGBG`. Otherwise, inside tmux, dark (as tmux itself treats an\nunknown background); outside tmux, the terminal's own foreground. tmux's\n`#{client_theme}` is not asked: it has been seen to say `light` for a dark\nterminal.",
           "type": "string"
         },
         {
@@ -2476,7 +2476,7 @@
         },
         "background": {
           "$ref": "#/$defs/BackgroundSetting",
-          "description": "Whether the terminal's background is `dark` or `light`, for tde's default\n`text.body` and `text.muted`. `auto` (the default) reads `COLORFGBG`, then,\ninside tmux, the theme tmux says the terminal reported; inside tmux an\nunknown background is dark, outside it the terminal's own foreground is used."
+          "description": "Whether the terminal's background is `dark` or `light`, for tde's default\n`text.body` and `text.muted`. `auto` (the default) reads `COLORFGBG`, then,\nelse dark inside tmux, and the terminal's own foreground outside it."
         },
         "bg": {
           "$ref": "#/$defs/BgColors",
