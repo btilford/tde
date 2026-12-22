@@ -21,6 +21,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use tde_core::lens::{Row, Section};
+use tde_core::rollup::{Beneath, Rollup, most_urgent, rollup};
 use tde_core::{
     Anchor, Attention, CheckState, Detail, EntityKind, Graph, HostId, Item, ItemId, Lenses,
     LinkKind, State, Target, WorkItem, WorkItemSource,
@@ -132,6 +133,13 @@ pub struct DashCard {
     pub agents: Vec<DashAgent>,
     /// The sessions it tracks (or holds), for `⏎` when it has no agent.
     pub sessions: Vec<(ItemId, String)>,
+    /// The most urgent thing under it that needs you ([`tde_core::rollup`]): its
+    /// agents', or its own error. Not [`DashCard::attention`], which also holds a
+    /// work item's working or done state, for the sort.
+    pub needs: Option<Attention>,
+    /// What the card counts when nothing in it rolls up ([`DashCard::rollup`]):
+    /// the windows of its sessions, or their panes where a multiplexer has none.
+    pub beneath: (Beneath, usize),
     /// The first plan task that is not done. `None` when there is none: the card
     /// never makes a step up.
     pub next: Option<String>,
@@ -142,6 +150,13 @@ pub struct DashCard {
 }
 
 impl DashCard {
+    /// What the card shows of its sessions ([`tde_core::rollup`]): the most urgent
+    /// of what needs you, else a count of their windows. Its sort order
+    /// ([`DashCard::attention`]) is unchanged: working still sorts above idle.
+    pub fn rollup(&self) -> Rollup {
+        rollup(self.needs, self.beneath.0, self.beneath.1)
+    }
+
     /// Where `⏎` goes: the most urgent agent's pane, else the first session.
     pub fn target(&self) -> Option<Target> {
         if let Some(a) = self.agents.first() {
@@ -456,6 +471,23 @@ impl DashModel {
                     .filter(|i| i.kind() == EntityKind::Session)
                     .map(|s| (s.id.clone(), s.name.clone()))
                     .collect();
+                let windows = parts
+                    .iter()
+                    .filter(|i| i.kind() == EntityKind::Window)
+                    .count();
+                let beneath = if windows > 0 {
+                    (Beneath::Windows, windows)
+                } else {
+                    let panes = parts
+                        .iter()
+                        .filter(|i| i.kind() == EntityKind::Pane && !i.is_chrome())
+                        .count();
+                    (Beneath::Panes, panes)
+                };
+                // A work item in error needs you as much as an agent does; its working
+                // or done state is not something under it.
+                let own = (item.state == Some(State::Error)).then_some(Attention::Error);
+                let needs = most_urgent(agents.iter().map(|a| a.attention).chain(own));
                 let attention = agents
                     .iter()
                     .map(|a| a.attention)
@@ -481,6 +513,8 @@ impl DashModel {
                     meta,
                     agents,
                     sessions,
+                    needs,
+                    beneath,
                     next,
                     progress,
                     changed_at,

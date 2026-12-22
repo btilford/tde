@@ -76,6 +76,8 @@ pub mod portal_feed;
 pub mod preview;
 pub mod rank;
 pub mod renderer;
+#[cfg(test)]
+mod rollup_parity;
 pub mod run;
 pub mod section;
 pub mod status_bar;

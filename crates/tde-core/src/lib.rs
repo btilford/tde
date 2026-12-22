@@ -53,6 +53,7 @@ pub mod paths;
 pub mod portal_view;
 pub mod preview;
 pub mod projects;
+pub mod rollup;
 pub mod spawn;
 pub mod status;
 pub mod text;

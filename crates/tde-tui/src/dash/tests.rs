@@ -450,7 +450,9 @@ fn the_list_at_50_columns() {
         "{text}"
     );
     assert!(
-        text.contains("○ api rate limits") && text.contains("no session"),
+        // Premise changed (tde-rollup-needs-input-only): a card that needs nothing
+        // wears no state glyph; an idle one with no session says only that.
+        text.contains("  api rate limits") && text.contains("no session"),
         "{text}"
     );
     assert!(lines[card - 1].starts_with("│▌WORK ITEMS"), "{text}");

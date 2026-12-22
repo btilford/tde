@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use tde_core::history_state::HistoryMarks;
 use tde_core::lens::{Layout, Level, Row, Section, SectionKey, View};
 use tde_core::nav_share::{NavShared, Row as SharedRow};
+use tde_core::rollup::{Beneath, Rollup, lead_order, most_urgent, rollup};
 use tde_core::{
     Attention, EntityKind, Glyphs, Graph, HostId, Inputs, Item, ItemId, KeysConfig, Lens, Lenses,
     LinkKind, State, Target,
@@ -286,6 +287,9 @@ pub struct Block {
     pub panes: Vec<PaneInfo>,
     /// Every pane in it, for "focus is here".
     pub all_panes: Vec<ItemId>,
+    /// How many windows it has, as its panes report them: what a collapsed row
+    /// counts when nothing in it needs you ([`Block::rollup`]).
+    pub windows: usize,
     /// Its own state, when it reports one.
     pub state: Option<State>,
     /// The most urgent attention in it.
@@ -371,6 +375,34 @@ impl Block {
     /// The agent that leads the block: the first, the most urgent.
     pub fn lead(&self) -> Option<&Agent> {
         self.agents.first()
+    }
+
+    /// What a collapsed row shows ([`tde_core::rollup`]): the most urgent of what
+    /// needs you, else a count of the level beneath: its windows, or its panes
+    /// where its multiplexer has no windows.
+    pub fn rollup(&self) -> Rollup {
+        let (unit, n) = if self.windows > 0 {
+            (Beneath::Windows, self.windows)
+        } else {
+            (Beneath::Panes, self.all_panes.len())
+        };
+        rollup(Some(self.attention), unit, n)
+    }
+
+    /// The lead agent, when it is what the row rolls up: it needs you, and the
+    /// block is not a cache.
+    pub fn rolled_lead(&self) -> Option<&Agent> {
+        self.lead()
+            .filter(|_| !self.cached() && matches!(self.rollup(), Rollup::Needs(_)))
+    }
+
+    /// The state a collapsed row wears: `·` for a cache, the rolled-up state, else
+    /// none (the row shows a count instead).
+    pub fn rolled_state(&self) -> Option<State> {
+        if self.cached() {
+            return Some(State::Quiet);
+        }
+        self.rollup().state()
     }
 
     /// The state to show: `·` (quiet) for a cached block, else the lead agent's or
@@ -682,6 +714,11 @@ impl Parts<'_> {
         let item = self.graph.get(session)?;
         let panes = self.entries.panes.get(session).cloned().unwrap_or_default();
         let all_panes = panes.iter().map(|p| p.id.clone()).collect();
+        let windows = panes
+            .iter()
+            .filter_map(|p| p.window.as_ref().map(|w| w.0))
+            .collect::<BTreeSet<_>>()
+            .len();
         let gone = !panes.is_empty() && panes.iter().all(|p| p.gone);
         let plain: Vec<PaneInfo> = panes.into_iter().filter(|p| p.agent.is_none()).collect();
         let host_status = self.status(&item.host);
@@ -717,6 +754,7 @@ impl Parts<'_> {
             agents,
             panes: plain,
             all_panes,
+            windows,
             state: item.state,
             attention,
             changed_at,
@@ -801,6 +839,7 @@ impl Parts<'_> {
             agents,
             panes: Vec::new(),
             all_panes: Vec::new(),
+            windows: 0,
             state: item.and_then(|i| i.state),
             attention: if matches!(
                 self.status(&row.host),
@@ -972,22 +1011,6 @@ fn place_orphans(parts: &Parts<'_>, lens: &Lens, groups: &mut Vec<Group>) {
                 blocks: vec![b],
             },
         );
-    }
-}
-
-/// Where an agent sorts within its session block, which decides the one that leads
-/// the row. A silent agent comes before a working one here, though it ranks below it
-/// by [`Attention`]: it is not attention, but a row that hid it behind a working
-/// sibling would show nothing of the silence.
-const fn lead_order(a: Attention) -> u8 {
-    match a {
-        Attention::NeedsYou => 0,
-        Attention::Error => 1,
-        Attention::DoneUnseen => 2,
-        Attention::Silent => 3,
-        Attention::Working => 4,
-        Attention::Idle => 5,
-        Attention::Cached => 6,
     }
 }
 
@@ -4059,7 +4082,7 @@ fn what_closes(c: &[Closing]) -> String {
     }
 }
 
-fn visit<'a>(groups: &'a [Group], f: &mut impl FnMut(&'a Block)) {
+pub(crate) fn visit<'a>(groups: &'a [Group], f: &mut impl FnMut(&'a Block)) {
     for g in groups {
         for b in &g.blocks {
             f(b);
@@ -4548,7 +4571,23 @@ fn group_lines(
         };
         left.push(seg(group.label.clone(), tone));
         if !open {
-            left.push(seg(format!(" · {}", folded_count(group)), Tone::Muted));
+            match group_rollup(group) {
+                Rollup::Needs(a) => {
+                    let st = attention_state(a);
+                    left.push(seg(" · ", Tone::Muted));
+                    left.push(seg(
+                        format!("{} {}", g.state(st), st.name()),
+                        Tone::State(st),
+                    ));
+                }
+                n => left.push(seg(
+                    format!(
+                        " · {}",
+                        n.count_text().unwrap_or_else(|| "empty".to_owned())
+                    ),
+                    Tone::Muted,
+                )),
+            }
         }
         let key = fold.clone().map(LineKey::Group);
         let label = left
@@ -4635,31 +4674,19 @@ fn indented(lines: Vec<NavLine>, by: usize) -> Vec<NavLine> {
         .collect()
 }
 
-/// What a folded root says it hides, in the terms its open header counts in: a
-/// header that counts ([`Group::count`]) gives its agents and its sessions with no
-/// agent, `3 agents, 1 session`, the two adding up to its count; a host's header
-/// counts nothing, so its sessions. A project's heading is not a block: it counts
-/// in neither.
-fn folded_count(group: &Group) -> String {
-    let (mut agents, mut idle, mut sessions) = (0, 0, 0);
+/// What a folded header shows ([`tde_core::rollup`]): the most urgent of what needs
+/// you under it, else how many sessions it holds. A project's heading is not a
+/// block: it counts nothing.
+fn group_rollup(group: &Group) -> Rollup {
+    let mut attentions = Vec::new();
     visit(std::slice::from_ref(group), &mut |b| {
-        sessions += 1;
-        agents += b.agents.len();
-        idle += usize::from(b.agents.is_empty());
+        attentions.push(b.attention);
     });
-    let plural = crate::view::plural;
-    if matches!(group.key, SectionKey::Host(_)) {
-        return plural(sessions, "session", "sessions");
-    }
-    match (agents, idle) {
-        (a, 0) => plural(a, "agent", "agents"),
-        (0, i) => plural(i, "session", "sessions"),
-        (a, i) => format!(
-            "{}, {}",
-            plural(a, "agent", "agents"),
-            plural(i, "session", "sessions")
-        ),
-    }
+    rollup(
+        most_urgent(attentions.iter().copied()),
+        Beneath::Sessions,
+        attentions.len(),
+    )
 }
 
 /// A blank line, unless the last one is blank already.
@@ -4816,15 +4843,16 @@ fn heading_line(g: Glyphs, project: &str, cached: bool) -> NavLine {
 fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>) {
     let now = nav.now();
     let key = LineKey::Block(b.id.clone());
-    let state = b.shown_state();
+    let state = b.rolled_state();
     let glyph = |s: Option<State>| s.map_or(" ", |s| g.state(s));
     let tone = |s: Option<State>| s.map_or(Tone::Muted, Tone::State);
     if nav.dense() {
         // One row: glyph, name, agent (+N), age.
         let mut right = Vec::new();
-        // The lead is the agent that most needs you (blocked, silent, done...): its
-        // state, its age, and `silent` said in words, not by color alone.
-        let lead = b.lead().filter(|_| !b.cached());
+        // What the row rolls up: the agent that needs you (blocked, error, done not
+        // seen), its state and its age; else a count of its windows. Silent, working
+        // and idle never roll up ([`tde_core::rollup`]).
+        let lead = b.rolled_lead();
         if b.gone {
             // A leftover: what to do with it, not who ran in it. Never `claude gone`.
             let age = age_of(now, b.changed_at);
@@ -4844,16 +4872,14 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             });
             return;
         }
-        if let Some(a) = lead {
-            let more = if b.agents.len() > 1 {
-                format!(" +{}", b.agents.len() - 1)
-            } else {
-                String::new()
-            };
-            right.push(seg(format!("{}{more}", a.program), Tone::Muted));
-            if a.attention == Attention::Silent {
-                right.push(seg(" silent", Tone::State(State::Silent)));
-            }
+        let count = (!b.cached() && lead.is_none())
+            .then(|| b.rollup().count_text())
+            .flatten()
+            .filter(|_| b.session);
+        let what = lead.map(|a| a.program.clone()).or(count);
+        let has_what = what.is_some();
+        if let Some(w) = what {
+            right.push(seg(w, Tone::Muted));
         }
         let mark = host_mark(nav, g, b);
         let at_mark = right.len();
@@ -4872,7 +4898,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         let full = head_name(g, b);
         let fits = |name: &str, r: &[Seg]| 2 + name.width() + mark_width(b) <= room_of(w, r);
         let mut at_mark = mark.is_some().then_some(at_mark);
-        if lead.is_some() && !fits(&full, &right) {
+        if has_what && !fits(&full, &right) {
             right.remove(0);
             at_mark = at_mark.map(|m| m - 1);
         }
@@ -4981,18 +5007,21 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             right.push(seg(format!("{} ", b.host), Tone::Muted));
         }
         // The age of the agent that most needs you, as condensed rows show it.
-        let at = b.lead().map_or(b.changed_at, |a| a.changed_at);
+        let at = b.rolled_lead().map_or(b.changed_at, |a| a.changed_at);
         right.push(seg(age_of(now, at), Tone::Plain));
     } else if !open {
-        if let Some(a) = b.lead() {
-            right.push(seg(format!("{} ", glyph(a.state)), tone(a.state)));
+        if b.rolled_lead().is_some() {
+            right.push(seg(format!("{} ", glyph(state)), tone(state)));
             right.push(seg(age_of(now, b.changed_at), Tone::Plain));
         } else {
             right.push(seg(age_of(now, b.changed_at), Tone::Muted));
         }
     }
-    let panes = (!open && b.agents.is_empty() && !b.panes.is_empty())
-        .then(|| format!(" · {}", crate::view::plural(b.panes.len(), "pane", "panes")));
+    // Nothing in it rolls up: what it holds, as a count of the level beneath.
+    let panes = (!open && b.rolled_lead().is_none())
+        .then(|| b.rollup().count_text())
+        .flatten()
+        .map(|c| format!(" · {c}"));
     let room = room_of(w, &right).saturating_sub(2 + panes.as_ref().map_or(0, |p| p.width()));
     left.extend(name_segs(
         g,
@@ -5014,15 +5043,13 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
     });
     if phone {
         // The second line of the tap target: who is in it and how it is.
-        let what = match b.lead() {
-            Some(a) => {
-                let more = if b.agents.len() > 1 {
-                    format!(" +{}", b.agents.len() - 1)
-                } else {
-                    String::new()
-                };
-                format!("{}{more} · {}", a.program, agent_word(a))
-            }
+        let what = match b.rolled_lead() {
+            Some(a) => format!("{} · {}", a.program, agent_word(a)),
+            // A count of what it holds, as the head says it.
+            None if !b.agents.is_empty() => b
+                .rollup()
+                .count_text()
+                .unwrap_or_else(|| "no pane".to_owned()),
             // What its panes run, since the head already counts them.
             None => {
                 let cmds: Vec<String> = b

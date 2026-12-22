@@ -9,7 +9,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use tde_core::{Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, Said, State};
+use tde_core::rollup::{Beneath, Rollup, lead_order, rollup};
+use tde_core::{Attention, Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, Said, State};
 
 use crate::mode::Mode;
 
@@ -69,8 +70,15 @@ pub struct Entry {
     /// The agent program for session and agent rows, the saving program for a
     /// conversation.
     pub program: Option<String>,
-    /// More agents in the same session, shown as `+N`.
+    /// More agents in the same session. Not shown: a collapsed row counts the level
+    /// beneath it, never agents ([`tde_core::rollup`]).
     pub more_agents: usize,
+    /// What a session row counts when nothing in it rolls up: its windows (its
+    /// panes where there are none).
+    pub beneath: Option<(Beneath, usize)>,
+    /// A collapsed row's count in words, set on the copy a surface draws
+    /// ([`Entry::collapsed`]).
+    pub count: Option<String>,
     /// The live state, before the host's reachability is applied.
     pub state: Option<State>,
     /// The agent's last status message, for example what it is blocked on.
@@ -130,6 +138,36 @@ impl Entry {
         } else {
             self.state
         }
+    }
+
+    /// What a collapsed session row shows ([`tde_core::rollup`]); `viewed` is whether
+    /// its lead agent's finished result was seen. A done result seen needs nothing.
+    pub fn rollup(&self, viewed: bool) -> Rollup {
+        let attention = self.state.map(Attention::from_state).map(|a| {
+            if viewed && a == Attention::DoneUnseen {
+                Attention::Idle
+            } else {
+                a
+            }
+        });
+        let (unit, n) = self.beneath.unwrap_or((Beneath::Windows, 0));
+        rollup(attention, unit, n)
+    }
+
+    /// The row as a surface draws it: a session row wears what it rolls up (its
+    /// most urgent need, else a count of its windows), never a working or silent
+    /// lead's state, and never an agent count. Other rows, and a cache, as they are.
+    #[must_use]
+    pub fn collapsed(&self, viewed: bool) -> Self {
+        let mut e = self.clone();
+        if self.row != RowKind::Session || self.cached() {
+            return e;
+        }
+        let r = self.rollup(viewed);
+        e.state = r.state();
+        e.count = r.count_text();
+        e.more_agents = 0;
+        e
     }
 
     /// The state word: `cached`, or the state's name. An ended conversation has
@@ -339,19 +377,11 @@ pub struct SnapshotWorktree {
     pub branch: Option<String>,
 }
 
-/// Which agent leads a session row: the one that most needs the user, then the one
-/// gone silent (worth a glance, though it is not attention), then the rest.
-const fn lead_rank(state: Option<State>) -> u8 {
-    match state {
-        Some(State::Blocked) => 0,
-        Some(State::Done) => 1,
-        Some(State::Error) => 2,
-        Some(State::Silent) => 3,
-        Some(State::Working) => 4,
-        Some(State::Idle) => 5,
-        Some(State::Quiet) => 6,
-        None => 7,
-    }
+/// Which agent leads a session row, by the one order every surface shares
+/// ([`tde_core::rollup::lead_order`]): what needs the user first, then silent, then
+/// the rest.
+fn lead_rank(state: Option<State>) -> u8 {
+    state.map_or(u8::MAX, |s| lead_order(Attention::from_state(s)))
 }
 
 impl Entries {
@@ -380,6 +410,7 @@ impl Entries {
         let mut pane_of: HashMap<&ItemId, ItemId> = HashMap::new();
         let mut pane_item_of: HashMap<&ItemId, &Item> = HashMap::new();
         let mut pane_lists: HashMap<ItemId, Vec<PaneInfo>> = HashMap::new();
+        let mut beneath_of: HashMap<ItemId, (Beneath, usize)> = HashMap::new();
         for session in graph.items().filter(|i| i.kind() == EntityKind::Session) {
             let mut panes: Vec<&Item> = Vec::new();
             let mut windows: HashMap<&ItemId, (u32, String)> = HashMap::new();
@@ -428,6 +459,19 @@ impl Entries {
                 })
                 .collect();
             list.sort_by_key(|p| p.window.as_ref().map_or(0, |w| w.0));
+            let n_windows = list
+                .iter()
+                .filter_map(|p| p.window.as_ref().map(|w| w.0))
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            beneath_of.insert(
+                session.id.clone(),
+                if n_windows > 0 {
+                    (Beneath::Windows, n_windows)
+                } else {
+                    (Beneath::Panes, list.len())
+                },
+            );
             if !list.is_empty() {
                 pane_lists.insert(session.id.clone(), list);
             }
@@ -465,6 +509,8 @@ impl Entries {
                 name: item.name.clone(),
                 program: None,
                 more_agents: 0,
+                beneath: None,
+                count: None,
                 state: item.state,
                 message: None,
                 host: item.host.clone(),
@@ -489,6 +535,7 @@ impl Entries {
                     agents.sort_by_key(|a| (lead_rank(a.state), std::cmp::Reverse(a.changed_at)));
                     let mut e = base(RowKind::Session, EntityKind::Session);
                     e.session = Some(item.id.clone());
+                    e.beneath = beneath_of.get(&item.id).copied();
                     e.path = cwd_of.get(&item.id).cloned();
                     if let Some(lead) = agents.first() {
                         e.kind = EntityKind::Agent;
@@ -642,6 +689,8 @@ impl Entries {
                         name: bm.name.clone(),
                         program: None,
                         more_agents: 0,
+                        beneath: None,
+                        count: None,
                         state: None,
                         message: None,
                         host: bm.host.clone(),

@@ -27,6 +27,16 @@ row has the bar (`▌`) in the first column and is drawn bold.
   walks the agents that need you (waiting on you or in error), then those that
   want a look (done and not seen), and opens each one's card. A silent agent is
   not on the walk: tde has heard nothing from it, which is not a problem.
+- **A collapsed row says one of two things**, the same in the nav, the portal and the
+  dashboard. If anything under it needs you, the most urgent of that rolls up: blocked
+  (which includes an agent whose hooks reported it is waiting on input), then error,
+  then done and not seen. A group header, a folded or condensed session and a card show
+  that state's glyph and word. Silent, working, idle and cached agents never roll up:
+  the row shows no state, but a count of the level directly beneath it in muted text:
+  a group counts its sessions (`3 sessions`), a session its windows (`2 windows`, or
+  `2 panes` where its multiplexer has no windows). Agents are not
+  counted apart, so there is no `+N` after a program. A silent agent says `silent` on
+  its own row, not on its session's.
 - **Every other row is its one line**: its state, what it is blocked on and its
   age. No row shows an agent's output; that is the preview float's job. A silent
   agent under the cursor adds what to act on: `no output · ⏎ jump · p peek` (without

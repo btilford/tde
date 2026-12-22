@@ -1534,6 +1534,9 @@ fn body(
     let mut drawn: Vec<Vec<Vec<Span<'static>>>> = Vec::with_capacity(rows.len());
     for (i, e) in rows.iter().enumerate() {
         let matches = portal.name_matches(&e.name, &e.haystack());
+        // A session row wears what it rolls up, as the nav and the dash do.
+        let shown = e.collapsed(portal.viewed(e));
+        let e = &shown;
         let sel = Sel {
             cursor: i == cursor,
             chosen: portal.is_selected(i),
@@ -2766,7 +2769,7 @@ fn slim(
         word_style(e, look)
     };
     let right = vec![
-        Span::styled(pad(e.word().unwrap_or(""), 9), word),
+        Span::styled(pad(e.word().or(e.count.as_deref()).unwrap_or(""), 9), word),
         Span::styled(pad(e.host.as_str(), 9), look.muted()),
         Span::styled(
             pad_left(&age_s, 4),
@@ -2820,7 +2823,7 @@ fn rich(
         what.push(Span::styled(format!(" {b}"), look.muted()));
     }
     let mut parts = vec![what, vec![Span::styled(e.host.to_string(), look.muted())]];
-    if let Some(word) = e.word() {
+    if let Some(word) = e.word().or(e.count.as_deref()) {
         let style = if sel.cursor {
             word_style(e, look).add_modifier(Modifier::BOLD)
         } else {

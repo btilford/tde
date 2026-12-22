@@ -97,6 +97,13 @@ Font glyphs by default):
 - **Progress** is plan tasks done over all of them, as a bar and `done/total`, only
   when there are tasks.
 
+A card's **state** is what it rolls up, by the rule the nav and the portal use
+(see [the nav's rows](nav.md#rows)): the most urgent of its agents that needs you
+(blocked, error, done and not seen) or its own work item in error, shown as that
+state's glyph and word. With none, it shows no state, but a count of the windows of
+its sessions in muted text (`2 windows`; panes where there are no windows). Working,
+silent and idle never roll up. Its **attention** below is only the sort order.
+
 A card's **attention** is the most urgent of the work item's own state and its
 agents'. The lens engine rolls attention up through containment, not through
 `tracks`, so the dashboard adds the tracked agents itself: a story whose own state
@@ -233,8 +240,8 @@ something in the column.
 | List | one line per card, the entries that need a decision first, in one frame (board SurfNarrow) |
 | Grid | one-line cards, as many across as fit (each at least 36 columns), the entries first |
 
-A grid cell is the card's state, its title, its lead agent (and `+N` more), and the
-time since it changed. The width rule still decides what fits: below 120 columns
+A grid cell is the card's rolled-up state or its count, its title, its lead agent
+(never a count of agents), and the time since it changed. The width rule still decides what fits: below 120 columns
 cards are the list, so `v` switches between the list and the grid only.
 
 In the list, the grid and the phone, the entries take up to two thirds of the height

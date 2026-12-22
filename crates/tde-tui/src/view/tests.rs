@@ -236,8 +236,10 @@ fn every_row_shows_its_host_label_local_or_remote() {
     }
 }
 
+/// Premise changed (was `more_agents_show_as_plus_n`): a collapsed row counts the
+/// level beneath it, never its agents, so no `+N` shows whatever `more_agents` says.
 #[test]
-fn more_agents_show_as_plus_n() {
+fn more_agents_do_not_show_as_plus_n() {
     let g = Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("graph");
     let mut entries = Entries::build(&g.view(ProfileFilter::only(Profile::Personal)));
     for r in &mut entries.rows {
@@ -248,10 +250,12 @@ fn more_agents_show_as_plus_n() {
     let mut p = Portal::new(entries, FAKE_NOW);
     p.preview = true;
     let s = draw(&mut p, 120, 24);
-    line_with(&s, "api-refactor cl +2");
+    let (_, row) = line_with(&s, "api-refactor cl");
+    assert!(!row.contains("+2"), "{row}");
     p.preview = false;
     let s = draw(&mut p, 80, 24);
-    line_with(&s, "cl +2 · host-b · blocked");
+    let (_, row) = line_with(&s, "cl · host-b · blocked");
+    assert!(!row.contains("+2"), "{row}");
 }
 
 #[test]
@@ -1544,14 +1548,18 @@ fn to_silent(p: &mut Portal) {
     );
 }
 
+/// Premise changed (was `a_silent_row_shows_the_age_of_the_silent_agent_not_the_
+/// sessions`, tde-rollup-needs-input-only): a silent agent does not roll up into its
+/// session's row. The row counts what is beneath it and carries the session's age.
 #[test]
-fn a_silent_row_shows_the_age_of_the_silent_agent_not_the_sessions() {
+fn a_silent_agent_does_not_roll_up_into_its_session_row() {
     let mut p = card_portal();
     to_silent(&mut p);
     let screen = draw(&mut p, 120, 40);
-    let (_, row) = line_with(&screen, "cli +1");
-    assert!(row.contains("silent") && row.contains("25m"), "{row}");
-    assert!(!row.contains(" 1m"), "not the working agent's age: {row}");
+    let (_, row) = line_with(&screen, "2 panes");
+    assert!(row.contains("cli"), "{row}");
+    assert!(!row.contains("silent") && !row.contains("+1"), "{row}");
+    assert!(!row.contains("25m"), "not the silent agent's age: {row}");
 }
 
 #[test]
