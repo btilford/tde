@@ -4870,13 +4870,16 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             .filter(|_| b.session);
         // The agent stays on the row, after the count: `1 pane · claude`, so a session
         // with an agent never reads as a bare shell.
-        let what = match (lead, count) {
-            (Some(a), _) => Some(a.program.clone()),
-            (None, Some(c)) => Some(match b.lead() {
-                Some(a) => format!("{c} · {}", a.program),
-                None => c,
-            }),
-            (None, None) => None,
+        let (what, program_only) = match (lead, count) {
+            (Some(a), _) => (Some(a.program.clone()), None),
+            (None, Some(c)) => match b.lead() {
+                Some(a) => (
+                    Some(format!("{c} · {}", a.program)),
+                    Some(a.program.clone()),
+                ),
+                None => (Some(c), None),
+            },
+            (None, None) => (None, None),
         };
         let has_what = what.is_some();
         if let Some(w) = what {
@@ -4892,13 +4895,18 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             right.push(seg(format!(" {age:>3}"), Tone::Plain));
         }
         // Too narrow for all of it: the session's name first (story
-        // tde-nav-density). The agent's program (and its `+N`) goes first, then
+        // tde-nav-density). The count goes first, then the agent's program, then
         // the host's name shortens to its end after its sign (`⋯ …t-c`, which host
         // still told apart), then a joined project's name before the worktree's,
         // then the host's sign; the state, its word and the age stay.
         let full = head_name(g, b);
         let fits = |name: &str, r: &[Seg]| 2 + name.width() + mark_width(b) <= room_of(w, r);
         let mut at_mark = mark.is_some().then_some(at_mark);
+        // Too narrow: the count goes first and the agent stays (it is the more useful
+        // signal), then the agent too.
+        if let (true, Some(p)) = (has_what && !fits(&full, &right), program_only) {
+            right[0].text = p;
+        }
         if has_what && !fits(&full, &right) {
             right.remove(0);
             at_mark = at_mark.map(|m| m - 1);

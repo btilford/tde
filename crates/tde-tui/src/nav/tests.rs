@@ -5490,3 +5490,95 @@ fn a_dim_span_under_the_cursor_is_never_bold_and_the_rest_of_the_row_is() {
         "the rest of the cursor row is bold"
     );
 }
+
+/// The nav over the sample with `edit` applied to every item.
+fn nav_edited(edit: impl Fn(&mut tde_core::Item)) -> Nav {
+    let mut items = Fake::nav().snapshot().expect("snapshot");
+    for i in &mut items {
+        edit(i);
+    }
+    let graph = Graph::build(items)
+        .expect("graph")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW).with_dense(true);
+    n.set_data(NavData {
+        graph,
+        viewed: HashSet::new(),
+        attention: BTreeMap::new(),
+        problem: None,
+        ..NavData::default()
+    });
+    n
+}
+
+fn web_working() -> Nav {
+    nav_edited(|i| {
+        if i.id.as_str() == WEB_AGENT {
+            i.state = Some(State::Working);
+        }
+    })
+}
+
+/// The condensed nav keeps the agent after the count (`1 pane · claude`), and when the
+/// row is too narrow the count goes first and the agent stays, then the agent too.
+#[test]
+fn a_condensed_row_keeps_its_agent_after_the_count_and_sheds_the_count_first() {
+    let mut n = web_working();
+    let row = |n: &mut Nav, w: u16| {
+        screen(n, w, 20)
+            .lines()
+            .find(|l| l.contains("web") && !l.contains("HOST"))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let wide = row(&mut n, 42);
+    assert!(wide.contains("1 pane · claude"), "{wide}");
+    let mut stepped = Vec::new();
+    for w in (16..=42).rev() {
+        stepped.push((w, row(&mut n, w)));
+    }
+    let only_agent = stepped
+        .iter()
+        .find(|(_, r)| r.contains("claude") && !r.contains("1 pane"))
+        .unwrap_or_else(|| panic!("no width keeps the agent alone: {stepped:#?}"));
+    let none = stepped
+        .iter()
+        .find(|(_, r)| r.contains("web") && !r.contains("claude"))
+        .unwrap_or_else(|| panic!("no width drops the agent: {stepped:#?}"));
+    // Wider rows have the count, then only the agent, then neither.
+    assert!(none.0 < only_agent.0, "{only_agent:?} {none:?}");
+    assert!(
+        stepped
+            .iter()
+            .filter(|(w, _)| *w > only_agent.0)
+            .all(|(_, r)| r.contains("1 pane")),
+        "{stepped:#?}"
+    );
+    // The nav's committed width (34 columns) shows the agent.
+    assert!(row(&mut n, 34).contains("claude"), "{}", row(&mut n, 34));
+}
+
+/// A folded header with no session says `empty`; one over caches counts them rather
+/// than saying `cached` (a down host says so itself).
+#[test]
+fn a_folded_header_says_empty_or_counts_its_caches() {
+    let mut n = nav();
+    let mut empty = counted(Vec::new());
+    // A host that answers and has no session still has its header.
+    empty.label = "HOST-Z".to_owned();
+    empty.key = SectionKey::Host(HostId::new("host-z"));
+    empty.host_status = Some(HostStatus::Up);
+    n.model.groups.push(empty.clone());
+    n.folds.insert(n.group_id(&empty).expect("id"), false);
+    let text = screen(&mut n, 40, 60);
+    assert!(text.contains("HOST-Z · empty"), "{text}");
+    // host-d is down: its folded header counts its session, and says no `cached`.
+    let host_d = root(&n, "HOST-D");
+    n.folds.insert(host_d, false);
+    let text = screen(&mut n, 40, 60);
+    let line = text.lines().find(|l| l.contains("HOST-D")).expect("host-d");
+    assert!(
+        line.contains("1 session") && !line.contains("cached"),
+        "{line}"
+    );
+}

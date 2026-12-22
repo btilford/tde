@@ -27,12 +27,13 @@ row has the bar (`▌`) in the first column and is drawn bold.
   walks the agents that need you (waiting on you or in error), then those that
   want a look (done and not seen), and opens each one's card. A silent agent is
   not on the walk: tde has heard nothing from it, which is not a problem.
-- **A collapsed row says one of two things**, the same in the nav, the portal and the
+- **A collapsed row says one of three things**, the same in the nav, the portal and the
   dashboard. If anything under it needs you, the most urgent of that rolls up: blocked
   (which includes an agent whose hooks reported it is waiting on input), then error,
   then done and not seen. A folded group header and a card show that state's glyph and
   word; a condensed session shows its glyph and its agent's program; a session folded
-  open-style shows its glyph and age. Silent, working and idle agents never roll up:
+  in the full nav (`▸`) shows its glyph and age on the right and its count after its
+  name. Silent, working and idle agents never roll up:
   the row shows no state glyph, but a count of the level directly beneath it in muted
   text: a group counts its sessions (`3 sessions`), a session its windows (`1 window`,
   `2 windows`; tde's own panes do not count a window), or `2 panes` where its

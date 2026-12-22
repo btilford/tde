@@ -1933,7 +1933,12 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
     let tail_room = |room: usize| if card.is_some() && room < 2 { 0 } else { room };
     let Some(want) = want else {
         let why = if e.cached() {
-            format!("{} is down: nothing live to show.", e.host)
+            let state = if e.host_status == HostStatus::Loading {
+                "still loading"
+            } else {
+                "down"
+            };
+            format!("{} is {state}: nothing live to show.", e.host)
         } else {
             "Nothing to preview.".to_owned()
         };
@@ -2771,7 +2776,7 @@ fn slim(
     let right = vec![
         Span::styled(
             pad(
-                &crate::nav::cut(e.word().or(e.count.as_deref()).unwrap_or(""), 9),
+                &crate::nav::cut(e.word().or(e.count.as_deref()).unwrap_or(""), 8),
                 9,
             ),
             word,

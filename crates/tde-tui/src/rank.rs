@@ -270,6 +270,7 @@ mod tests {
             program: None,
             more_agents: 0,
             agents: Vec::new(),
+            own_state: None,
             beneath: None,
             count: None,
             state: Some(State::Idle),

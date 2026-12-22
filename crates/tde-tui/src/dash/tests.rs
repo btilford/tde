@@ -1514,3 +1514,27 @@ fn below_120_bg_focus_fills_the_focused_section() {
         assert_eq!(buf[(1, cards)].bg, TuiColor::Reset, "{full}");
     }
 }
+
+/// A card whose agents sit on a host still loading is a cache: the quiet glyph and
+/// `cached`. A card with no session leaves its top border whole (no blank span).
+#[test]
+fn a_cached_card_says_cached_and_an_empty_one_leaves_its_border_whole() {
+    let mut d = dash_of(&sample());
+    let text = draw(&mut d, 180, 40);
+    let gw = text
+        .lines()
+        .find(|l| l.contains("api: gateway tests"))
+        .unwrap_or_else(|| panic!("no card:\n{text}"));
+    let quiet = IconSet::Unicode.state(State::Quiet);
+    assert!(gw.contains(&format!("{quiet} cached")), "{gw}");
+    let none = text
+        .lines()
+        .find(|l| l.contains("api rate limits"))
+        .unwrap_or_else(|| panic!("no card:\n{text}"));
+    let after = none.split("api rate limits ").nth(1).expect("title");
+    let border: String = after.chars().take_while(|c| *c != '╮').collect();
+    assert!(
+        !border.is_empty() && border.chars().all(|c| c == '─'),
+        "the border is unbroken: {none}"
+    );
+}

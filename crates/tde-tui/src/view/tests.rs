@@ -2043,3 +2043,37 @@ fn default_and_dim_set_no_foreground_so_the_ground_shows_through() {
         Style::new().fg(TuiColor::Reset)
     );
 }
+
+/// The portal's state column is nine wide with a space before the host: a count that
+/// does not fit is cut to eight, and the host and age columns stay where they are.
+#[test]
+fn a_long_count_is_cut_to_the_state_column() {
+    let g = Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("graph");
+    let mut entries = Entries::build(&g.view(ProfileFilter::only(Profile::Personal)));
+    for r in &mut entries.rows {
+        if r.row == crate::entry::RowKind::Session {
+            r.beneath = Some((tde_core::rollup::Beneath::Windows, 12));
+        }
+    }
+    let mut p = Portal::new(entries, FAKE_NOW);
+    p.preview = true;
+    let s = draw(&mut p, 120, 24);
+    let rows: Vec<&String> = s.iter().filter(|l| l.contains("12 wind")).collect();
+    assert!(!rows.is_empty(), "{}", s.join("\n"));
+    for l in &rows {
+        assert!(l.contains("12 wind… host-"), "{l}");
+        assert!(!l.contains("12 windows"), "{l}");
+    }
+    // The host column starts at the same place on a row that says `blocked`.
+    let col = |l: &str, w: &str| l.find(w).map(|i| l[..i].chars().count());
+    let blocked = s
+        .iter()
+        .find(|l| l.contains("blocked"))
+        .expect("a blocked row");
+    assert_eq!(
+        col(rows[0], "host-"),
+        col(blocked, "host-"),
+        "{}",
+        s.join("\n")
+    );
+}

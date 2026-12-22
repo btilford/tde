@@ -194,26 +194,113 @@ fn the_nav_the_portal_and_the_dash_roll_the_same_fixture_up_the_same_way() {
     }
 }
 
+/// The sample with every agent blocked and no work item in error, so that the card
+/// of a session on a down host has nothing of its own to roll up.
+fn blocked_without_work_errors() -> NavData {
+    let mut items = Fake::sample().snapshot().expect("snapshot");
+    for i in &mut items {
+        match i.detail {
+            Detail::Agent { .. } => i.state = Some(State::Blocked),
+            Detail::WorkItem { .. } if i.state == Some(State::Error) => i.state = None,
+            _ => {}
+        }
+    }
+    data_of(items, HashSet::new())
+}
+
 #[test]
 fn a_down_or_loading_host_is_cached_on_every_surface() {
     // Stale data never claims "needs you": blocked agents everywhere, and the sessions
     // on host-c (loading) and host-d (down) still say cached on all three.
-    let found = rollups(&data_with(|_| State::Blocked));
+    let found = rollups(&blocked_without_work_errors());
     agree(&found, "blocked");
-    let cached: Vec<&ItemId> = found
-        .iter()
-        .filter(|(_, nav, ..)| *nav == Rollup::Cached)
-        .map(|(id, ..)| id)
-        .collect();
-    assert!(
-        cached.iter().any(|id| id.as_str().contains("host-c")),
-        "a loading host is a cache: {cached:?}"
-    );
+    for host in ["host-c", "host-d"] {
+        assert!(
+            found.iter().any(|(id, ..)| id.as_str().contains(host)),
+            "{host} is in the fixture: {found:#?}"
+        );
+    }
     for (id, nav, portal, dash) in &found {
         let live = !id.as_str().contains("host-c") && !id.as_str().contains("host-d");
         assert_eq!(*nav == Rollup::Cached, !live, "{id}: {nav:?}");
         assert_eq!(*portal == Rollup::Cached, !live, "{id}: {portal:?}");
         assert_eq!(*dash == Rollup::Cached, !live, "{id}: {dash:?}");
+    }
+}
+
+/// The agent that leads each session on the nav and the portal.
+fn leads(data: &NavData) -> Vec<(ItemId, Option<ItemId>, Option<ItemId>)> {
+    let lenses = tde_core::Lenses::default();
+    let lens = lenses.get("host-project").expect("lens").clone();
+    let model = nav::build(data, &lenses, &lens);
+    let mut blocks = Vec::new();
+    nav::visit(&model.groups, &mut |b| blocks.push(b.clone()));
+    let mut entries = Entries::build(&data.graph);
+    entries.relead(&data.viewed);
+    blocks
+        .iter()
+        .filter(|b| b.session && !b.agents.is_empty())
+        .map(|b| {
+            let e = entries
+                .rows
+                .iter()
+                .find(|e| e.row == RowKind::Session && e.id == b.id)
+                .expect("entry");
+            (
+                b.id.clone(),
+                b.lead().map(|a| a.id.clone()),
+                e.agent.clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_portal_and_the_nav_lead_a_session_with_the_same_agent() {
+    // Two done agents in cli, the nav's lead seen or not: both surfaces lead with the
+    // one that is not seen, and with the same one in every mix of states.
+    let mut items = Fake::sample().snapshot().expect("snapshot");
+    let mut cli_agents = Vec::new();
+    for i in &items {
+        if matches!(i.detail, Detail::Agent { .. })
+            && items.iter().any(|p| {
+                p.links.iter().any(|l| l.to == i.id) && p.parents.contains(&ItemId::new(CLI))
+            })
+        {
+            cli_agents.push(i.id.clone());
+        }
+    }
+    assert_eq!(cli_agents.len(), 2);
+    for i in &mut items {
+        if cli_agents.contains(&i.id) {
+            i.state = Some(State::Done);
+        }
+    }
+    for seen in [0, 1] {
+        let data = data_of(items.clone(), HashSet::from([cli_agents[seen].clone()]));
+        let all = leads(&data);
+        let cli = all.iter().find(|(id, ..)| id.as_str() == CLI).expect("cli");
+        assert_eq!(cli.1, cli.2, "seen {seen}: nav vs portal lead");
+        assert_eq!(
+            cli.2.as_ref(),
+            Some(&cli_agents[1 - seen]),
+            "the unseen one"
+        );
+        for (id, nav, portal) in &all {
+            assert_eq!(nav, portal, "seen {seen} {id}");
+        }
+    }
+    let mixed = [
+        State::Working,
+        State::Silent,
+        State::Done,
+        State::Error,
+        State::Idle,
+    ];
+    for shift in 0..mixed.len() {
+        for (id, nav, portal) in leads(&data_with(|i| mixed[(i + shift) % mixed.len()])) {
+            assert_eq!(nav, portal, "mixed {shift} {id}");
+        }
     }
 }
 

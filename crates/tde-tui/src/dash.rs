@@ -420,6 +420,12 @@ impl DashModel {
                 .or_else(|| i.state.map(Attention::from_state))
         };
         let down = below(graph);
+        let cached_hosts: BTreeSet<&HostId> = graph
+            .items()
+            .filter(|i| i.kind() == EntityKind::Host)
+            .filter(|i| matches!(HostStatus::of(i), HostStatus::Down | HostStatus::Loading))
+            .map(|i| &i.host)
+            .collect();
         let pane_of: BTreeMap<&ItemId, &ItemId> = graph
             .items()
             .flat_map(|p| {
@@ -466,7 +472,7 @@ impl DashModel {
                         &b.id,
                     ))
                 });
-                let sessions = parts
+                let sessions: Vec<(ItemId, String)> = parts
                     .iter()
                     .filter(|i| i.kind() == EntityKind::Session)
                     .map(|s| (s.id.clone(), s.name.clone()))
@@ -489,7 +495,19 @@ impl DashModel {
                 // A work item in error needs you as much as an agent does; its working
                 // or done state is not something under it.
                 let own = (item.state == Some(State::Error)).then_some(Attention::Error);
-                let needs = most_urgent(agents.iter().map(|a| a.attention).chain(own));
+                let mut needs = most_urgent(agents.iter().map(|a| a.attention).chain(own));
+                // A card whose sessions all sit on hosts that are down or still loading
+                // is a cache too, agents or not.
+                if needs.is_none()
+                    && !sessions.is_empty()
+                    && sessions.iter().all(|(id, _)| {
+                        graph
+                            .get(id)
+                            .is_some_and(|s| cached_hosts.contains(&s.host))
+                    })
+                {
+                    needs = Some(Attention::Cached);
+                }
                 let attention = agents
                     .iter()
                     .map(|a| a.attention)

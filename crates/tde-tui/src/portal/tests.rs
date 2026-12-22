@@ -1804,3 +1804,38 @@ fn a_done_agent_cycles_until_it_is_seen() {
     let p = cli_portal(State::Done, State::Working, &["agent:host-a:%11"]);
     assert_eq!(cli_attention(&p), None);
 }
+
+/// Two done agents in cli, the one that would lead by state already seen: the row
+/// leads with the agent not seen, so what the row says, `]a` and `⏎` agree
+/// (review round 2: the row said `done` while `]a` skipped it).
+#[test]
+fn a_seen_done_agent_does_not_lead_over_one_not_seen() {
+    let p = cli_portal(State::Done, State::Done, &["agent:host-a:%11"]);
+    let row = p
+        .entries()
+        .rows
+        .iter()
+        .find(|e| e.row == RowKind::Session && e.name == "cli")
+        .expect("cli");
+    assert_eq!(
+        row.agent.as_ref().map(ItemId::as_str),
+        Some("agent:host-a:%12")
+    );
+    assert_eq!(
+        row.rollup(&HashSet::from([ItemId::new("agent:host-a:%11")])),
+        tde_core::rollup::Rollup::Needs(Attention::DoneUnseen)
+    );
+    assert_eq!(
+        cli_attention(&p),
+        Some(Attention::DoneUnseen),
+        "]a stops here"
+    );
+    assert!(p.can_cycle());
+    assert!(
+        row.pane
+            .as_ref()
+            .is_some_and(|pane| pane.as_str().contains("%12")),
+        "⏎ jumps to the unseen agent's pane: {:?}",
+        row.pane
+    );
+}
