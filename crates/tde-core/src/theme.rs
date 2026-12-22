@@ -406,6 +406,33 @@ impl Background {
     }
 }
 
+/// Where [`BackgroundSetting::resolve_why`] found the background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundSource {
+    /// `theme.background` names it.
+    Setting,
+    /// `COLORFGBG` says it.
+    Colorfgbg,
+    /// Nothing says it, and inside tmux an unknown background is taken as dark: a
+    /// guess, wrong on a light terminal.
+    TmuxFallback,
+    /// Nothing says it, outside tmux: surfaces keep the terminal's own foreground.
+    Unknown,
+}
+
+impl BackgroundSource {
+    /// Why, in a few words, for `tde theme --check`.
+    #[must_use]
+    pub const fn why(self) -> &'static str {
+        match self {
+            Self::Setting => "theme.background",
+            Self::Colorfgbg => "COLORFGBG",
+            Self::TmuxFallback => "inside tmux, no COLORFGBG: assumed",
+            Self::Unknown => "outside tmux, no COLORFGBG",
+        }
+    }
+}
+
 /// `theme.background`: `auto` (the default), `dark` or `light`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -432,20 +459,30 @@ impl BackgroundSetting {
     /// `None` means the terminal's own foreground: `auto` outside tmux, where
     /// nothing remaps it and nothing said.
     pub fn resolve(self, var: impl Fn(&str) -> Option<String>) -> Option<Background> {
+        self.resolve_why(var).0
+    }
+
+    /// [`BackgroundSetting::resolve`], with where the answer came from.
+    pub fn resolve_why(
+        self,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> (Option<Background>, BackgroundSource) {
         match self {
-            Self::Dark => Some(Background::Dark),
-            Self::Light => Some(Background::Light),
+            Self::Dark => (Some(Background::Dark), BackgroundSource::Setting),
+            Self::Light => (Some(Background::Light), BackgroundSource::Setting),
             Self::Auto => {
                 if let Some(bg) = var("COLORFGBG")
                     .as_deref()
                     .and_then(Background::from_colorfgbg)
                 {
-                    return Some(bg);
+                    return (Some(bg), BackgroundSource::Colorfgbg);
                 }
                 // Inside tmux, tmux's own rule: an unknown background is dark.
-                var("TMUX")
-                    .is_some_and(|t| !t.is_empty())
-                    .then_some(Background::Dark)
+                if var("TMUX").is_some_and(|t| !t.is_empty()) {
+                    (Some(Background::Dark), BackgroundSource::TmuxFallback)
+                } else {
+                    (None, BackgroundSource::Unknown)
+                }
             }
         }
     }

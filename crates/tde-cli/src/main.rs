@@ -2233,15 +2233,44 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
         Some(p) => (Palette::load(p)?, p.display().to_string()),
         None => (Palette::XTERM, "xterm (reference)".to_owned()),
     };
-    // The defaults for the palette's own background, unless the config names one.
-    let bg = match config.theme.background {
-        tde_core::BackgroundSetting::Dark => tde_core::Background::Dark,
-        tde_core::BackgroundSetting::Light => tde_core::Background::Light,
-        tde_core::BackgroundSetting::Auto => tde_core::Background::of(palette.background),
-    };
-    let theme = Theme::from_config_on(&config.theme, Some(bg));
+    // The background the surfaces draw for, found as they find it. With none (outside
+    // tmux, nothing says), the surfaces keep the terminal's own foreground: lint the
+    // defaults for the palette's own background then.
+    let (drawn, source) = depth::background_why(config.theme.background);
+    let own = tde_core::Background::of(palette.background);
+    let theme = Theme::from_config_on(&config.theme, Some(drawn.unwrap_or(own)));
 
     if args.check {
+        let name = |b: tde_core::Background| match b {
+            tde_core::Background::Dark => "dark",
+            tde_core::Background::Light => "light",
+        };
+        match drawn {
+            Some(b) => eprintln!("tde theme: background {} ({})", name(b), source.why()),
+            None => eprintln!(
+                "tde theme: background unknown ({}): the palette's, {}",
+                source.why(),
+                name(own)
+            ),
+        }
+        if source == tde_core::BackgroundSource::TmuxFallback {
+            eprintln!(
+                "tde theme: warning: background assumed dark (inside tmux, COLORFGBG unset); \
+                 on a light terminal set `theme.background: light`"
+            );
+        }
+        // The palette's own background is a second opinion: a palette lighter or
+        // darker than the background drawn for is a mismatch somewhere.
+        if let Some(b) = drawn
+            && b != own
+        {
+            eprintln!(
+                "tde theme: warning: drawing for a {} background, but palette {palette_name} \
+                 is {}",
+                name(b),
+                name(own)
+            );
+        }
         let findings = theme.check_with(&palette, &config.theme.set_names());
         let similar = theme.similar(&palette);
         for w in similar {

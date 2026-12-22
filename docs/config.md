@@ -306,12 +306,14 @@ dimmed again by tmux). The default depends on the background, `theme.background`
 | unknown, outside tmux | `default` (the terminal's own) | `color247` |
 
 `auto` (the default) reads `COLORFGBG` (rxvt, Konsole and iTerm2 set it; the last
-field is the background's ANSI index). Inside tmux an unknown background is dark, as
-tmux itself treats one. tmux's `#{client_theme}` is not used: it has been seen to
+field is the background's ANSI index). Inside tmux an unknown background is taken as
+dark, as tmux itself treats one. That is a guess, and on a light terminal it is wrong:
+the text is near-white on white. `tde theme --check` says so (`background assumed
+dark`). **On a light terminal inside tmux that sets no `COLORFGBG`, set
+`theme.background: light`.** tmux's `#{client_theme}` is not used: it has been seen to
 report `light` for a dark terminal. Outside tmux nothing remaps the default foreground,
-so an unknown background keeps the terminal's own. Set `theme.background: light` on a
-light terminal that says neither, or `text.body: default` to keep the terminal's own
-foreground everywhere (tmux then greys unfocused tde panes again).
+so an unknown background keeps the terminal's own. Or set `text.body: default` to keep
+the terminal's own foreground everywhere (tmux then greys unfocused tde panes again).
 
 ```yaml
 theme:
@@ -414,8 +416,13 @@ in order: `--palette`, `theme.palette`, a wallust palette found in
 `$XDG_CACHE_HOME/wallust/` (`colors.json`, else the newest `*.json` there that
 parses), else xterm's. Either JSON shape works: wallust's (`special` and `colors`) or
 the flat one (`background`, `foreground`, `color0` to `color15`). The output names the
-file. It lints the defaults for that palette's background (light when its background
-is lighter than mid grey), unless `theme.background` says `dark` or `light`. It checks
+file. It lints the defaults for the background the surfaces draw for, found as they
+find it (`theme.background`, else `COLORFGBG`, else dark inside tmux), and prints which
+and why: `background dark (inside tmux, no COLORFGBG: assumed)`. On that guess it warns
+and names the fix, `theme.background: light`. It also warns when the palette's own
+background (light when it is lighter than mid grey) is not the one drawn for. With no
+background known (outside tmux, nothing says), it lints the defaults for the palette's
+background. It checks
 `text.body` (when it is a color, 4.5:1), `text.muted` and `status.quiet` on the terminal
 background: a color
 needs 4.5:1, `dim` 3:1. tde's own `text.body` or `text.muted` below 4.5:1 (a dark

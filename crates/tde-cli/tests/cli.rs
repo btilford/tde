@@ -30,6 +30,9 @@ fn spawn(program: impl AsRef<std::ffi::OsStr>) -> Command {
     for v in MUX_VARS {
         cmd.env_remove(v);
     }
+    // The terminal's colors (`theme.background: auto` reads them): never the
+    // terminal the tests run in. A test that needs one sets it after this.
+    cmd.env_remove("COLORFGBG");
     // A daemon's socket, set in a pane a `nav.every_window` daemon opened: a test
     // that sets its own state directory must never reach that daemon.
     cmd.env_remove("TDE_SOCKET");
@@ -386,6 +389,98 @@ fn flat_palette() -> String {
         r##"{{"special": {{"background": "#808080", "foreground": "#808080"}}, "colors": {{{}}}}}"##,
         colors.join(",")
     )
+}
+
+/// A palette with `background` behind `foreground`, ANSI colors the xterm ones.
+fn palette_on(background: &str, foreground: &str) -> String {
+    let xterm = [
+        "#000000", "#cd0000", "#00cd00", "#cdcd00", "#0000ee", "#cd00cd", "#00cdcd", "#e5e5e5",
+        "#7f7f7f", "#ff0000", "#00ff00", "#ffff00", "#5c5cff", "#ff00ff", "#00ffff", "#ffffff",
+    ];
+    let colors: Vec<_> = xterm
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("\"color{i}\": \"{c}\""))
+        .collect();
+    format!(
+        r##"{{"special": {{"background": "{background}", "foreground": "{foreground}"}}, "colors": {{{}}}}}"##,
+        colors.join(",")
+    )
+}
+
+/// `tde theme --check` lints the background the surfaces draw for, found as they
+/// find it, and says which and why. Inside tmux with nothing to go by it is a
+/// guess (dark), and the check warns and names the fix; `COLORFGBG` saying light
+/// lints the light defaults, so a dark palette is not passed silently.
+#[test]
+fn theme_check_says_which_background_and_warns_on_the_tmux_guess() {
+    let dir = scratch("check-background");
+    let dark = dir.join("dark.json");
+    let light = dir.join("light.json");
+    fs::write(&dark, palette_on("#000000", "#e5e5e5")).expect("write");
+    fs::write(&light, palette_on("#ffffff", "#000000")).expect("write");
+    let check = |palette: &Path, env: &[(&str, &str)]| {
+        let mut cmd = bin();
+        cmd.args(["--config", dir.join("none.yaml").to_str().expect("utf-8")])
+            .args(["theme", "--check", "--palette"])
+            .arg(palette)
+            .env_remove("TDE_CONFIG");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        cmd.output().expect("run tde")
+    };
+    let tmux = ("TMUX", "/private/sock,1,0");
+
+    // Inside tmux, no COLORFGBG, no setting: dark, a guess, with the fix named.
+    let o = check(&dark, &[tmux]);
+    let err = stderr(&o);
+    assert!(o.status.success(), "{err}");
+    assert!(
+        err.contains("background dark (inside tmux, no COLORFGBG"),
+        "{err}"
+    );
+    assert!(err.contains("warning: background assumed dark"), "{err}");
+    assert!(err.contains("theme.background: light"), "{err}");
+    // On a light terminal the guess is wrong, and the palette says so too.
+    let err = stderr(&check(&light, &[tmux]));
+    assert!(err.contains("warning: background assumed dark"), "{err}");
+    assert!(err.contains("drawing for a dark background"), "{err}");
+
+    // COLORFGBG says light: the light defaults, no guess. Fine on a light palette;
+    // on a dark one they read poorly, and the check says so instead of a quiet ok.
+    let o = check(&light, &[tmux, ("COLORFGBG", "0;15")]);
+    let err = stderr(&o);
+    assert!(o.status.success(), "{err}");
+    assert!(err.contains("background light (COLORFGBG)"), "{err}");
+    // No background warning (a token's own advisory may still show).
+    assert!(
+        !err.contains("assumed dark") && !err.contains("drawing for"),
+        "{err}"
+    );
+    let err = stderr(&check(&dark, &[tmux, ("COLORFGBG", "0;15")]));
+    assert!(err.contains("background light (COLORFGBG)"), "{err}");
+    assert!(!err.contains("assumed dark"), "{err}");
+    assert!(err.contains("drawing for a light background"), "{err}");
+    assert!(err.contains("text.body"), "{err}");
+
+    // An explicit setting wins over both, and is no guess.
+    fs::write(dir.join("light.yaml"), "theme:\n  background: light\n").expect("write");
+    let o = bin()
+        .args(["--config", dir.join("light.yaml").to_str().expect("utf-8")])
+        .args(["theme", "--check", "--palette"])
+        .arg(&light)
+        .env_remove("TDE_CONFIG")
+        .env("TMUX", tmux.1)
+        .output()
+        .expect("run tde");
+    let err = stderr(&o);
+    assert!(err.contains("background light (theme.background)"), "{err}");
+    // No background warning (a token's own advisory may still show).
+    assert!(
+        !err.contains("assumed dark") && !err.contains("drawing for"),
+        "{err}"
+    );
 }
 
 #[test]

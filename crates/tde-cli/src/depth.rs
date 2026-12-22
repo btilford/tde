@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use tde_core::{Background, BackgroundSetting, ColorDepth};
+use tde_core::{Background, BackgroundSetting, BackgroundSource, ColorDepth};
 
 use crate::ColorsArg;
 
@@ -25,7 +25,7 @@ const TMUX_TIMEOUT: Duration = Duration::from_millis(500);
 static DEPTH: OnceLock<ColorDepth> = OnceLock::new();
 
 /// The background `auto` resolved to this run, set by [`background`].
-static BACKGROUND: OnceLock<Option<Background>> = OnceLock::new();
+static BACKGROUND: OnceLock<(Option<Background>, BackgroundSource)> = OnceLock::new();
 
 /// Resolve the depth for this run, once, and warn about a bare `TERM`. Call it
 /// before a TUI starts. A second call changes nothing.
@@ -96,19 +96,25 @@ fn bare_term_warning(term: &str) -> String {
 /// inside tmux and the terminal's own foreground outside it), read once a run
 /// ([`BackgroundSetting::resolve`]).
 pub(crate) fn background(setting: BackgroundSetting) -> Option<Background> {
+    background_why(setting).0
+}
+
+/// [`background`], with where it came from: what `tde theme --check` reports, so
+/// it lints the background the surfaces draw for, found the same way.
+pub(crate) fn background_why(setting: BackgroundSetting) -> (Option<Background>, BackgroundSource) {
     background_with(setting, || {
-        *BACKGROUND.get_or_init(|| BackgroundSetting::Auto.resolve(|k| std::env::var(k).ok()))
+        *BACKGROUND.get_or_init(|| BackgroundSetting::Auto.resolve_why(|k| std::env::var(k).ok()))
     })
 }
 
-/// [`background`], with `auto`'s answer from `auto`, asked only for `auto`.
+/// [`background_why`], with `auto`'s answer from `auto`, asked only for `auto`.
 fn background_with(
     setting: BackgroundSetting,
-    auto: impl FnOnce() -> Option<Background>,
-) -> Option<Background> {
+    auto: impl FnOnce() -> (Option<Background>, BackgroundSource),
+) -> (Option<Background>, BackgroundSource) {
     match setting {
         BackgroundSetting::Auto => auto(),
-        explicit => explicit.resolve(|_| None),
+        explicit => explicit.resolve_why(|_| None),
     }
 }
 
@@ -181,18 +187,18 @@ mod tests {
     /// reads the environment.
     #[test]
     fn only_auto_reads_the_cached_environment() {
-        let auto = || Some(Background::Dark);
+        let auto = || (Some(Background::Dark), BackgroundSource::TmuxFallback);
         assert_eq!(
             background_with(BackgroundSetting::Light, || panic!("not asked")),
-            Some(Background::Light)
+            (Some(Background::Light), BackgroundSource::Setting)
         );
         assert_eq!(
             background_with(BackgroundSetting::Dark, || panic!("not asked")),
-            Some(Background::Dark)
+            (Some(Background::Dark), BackgroundSource::Setting)
         );
         assert_eq!(
             background_with(BackgroundSetting::Auto, auto),
-            Some(Background::Dark)
+            (Some(Background::Dark), BackgroundSource::TmuxFallback)
         );
         // The process-wide one: after `auto` settled, `light` is still light.
         let first = background(BackgroundSetting::Auto);
@@ -458,7 +464,7 @@ mod tests {
     fn no_surface_builds_a_theme_without_the_depth_rule() {
         const EXCEPTIONS: [(&str, &str); 1] = [(
             "main.rs",
-            "let theme = Theme::from_config_on(&config.theme, Some(bg));",
+            "let theme = Theme::from_config_on(&config.theme, Some(drawn.unwrap_or(own)));",
         )];
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut bare = Vec::new();

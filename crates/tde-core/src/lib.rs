@@ -90,7 +90,8 @@ pub use preview::{
 pub use projects::{ProjectEntry, ProjectPreview, ProjectsConfig, Vcs, VcsSummary, ZoxideMode};
 pub use status::{SilentAfter, StatusConfig};
 pub use theme::{
-    Background, BackgroundSetting, Color, ColorDepth, Palette, PaletteError, Similar, Theme,
+    Background, BackgroundSetting, BackgroundSource, Color, ColorDepth, Palette, PaletteError,
+    Similar, Theme,
 };
 pub use work::{
     Anchor, Check, CheckSource, CheckState, Locus, NoWork, Plan, RefGroup, Reference, Tick,
