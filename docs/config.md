@@ -392,14 +392,14 @@ see [layouts.md](layouts.md#unfocused-panes).
   messages, and a project's README in the portal: Markdown
   headings (the accent, bold), list markers, inline code and fenced blocks, each block
   by its info string (`rust`, `sh`, `py`, `ts`, `go`, `c`, `lua`, `sql`, `toml`,
-  `yaml`, `json` and their usual aliases). `syntax.comment` (default: `color247`, the
-  muted grey), `syntax.keyword` (blue),
+  `yaml`, `json` and their usual aliases). `syntax.comment` (default: the
+  muted grey, `color247`, or `color240` on a light background), `syntax.keyword` (blue),
   `syntax.string` (green; inline code too), `syntax.number` (cyan; constants such
   as `true` and `None` too), `syntax.function` (magenta) and `syntax.type` (cyan).
   Yellow (working, dirty) and the accent's magenta on a heading are left to what
   they mean elsewhere. The ANSI defaults are the palette's own, so they follow a
-  light or dark scheme; the comment grey is fixed RGB like `text.muted`, so on a
-  light palette `tde theme --check` warns and `syntax.comment: color240` fixes it. Set a
+  light or dark scheme; the comment grey is fixed RGB and follows
+  `text.muted`: `color240` when the background is light (`theme.background`). Set a
   token to `default` to draw that kind as plain text. A language tde does not know,
   input over 64 KiB or with a NUL byte stays plain. Strings and comments end with their
   line (a block comment excepted), so a docstring is colored line by line. The highlighter is tde's own

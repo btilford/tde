@@ -700,7 +700,8 @@ pub struct Theme {
     /// a palette-colored fill is the worst case for legibility; the state glyph
     /// still tells states apart. The default foreground by default.
     pub text_selected: Color,
-    /// `syntax.comment`: Comments. Default `color247`, the muted grey.
+    /// `syntax.comment`: Comments. Default the muted grey: `color247`, or `color240` on a
+    /// light background (as `text.muted`).
     pub syntax_comment: Color,
     /// `syntax.keyword`: Keywords and storage (`fn`, `let`, `if`). Default blue (ANSI 4).
     pub syntax_keyword: Color,
@@ -768,8 +769,9 @@ impl Theme {
             bg_focus: Color::Default,
             text_selected: Color::Default,
             // Syntax colors in previews: the palette's own, so they follow the
-            // terminal's light or dark scheme; comments in the muted grey.
-            syntax_comment: DEFAULT_MUTED,
+            // terminal's light or dark scheme; comments in the muted grey, the light
+            // one on a light background.
+            syntax_comment: text_muted,
             // Off the colors that mean something else here: magenta is the accent
             // (a Markdown heading), yellow is working and dirty. Numbers share cyan
             // with types; functions take magenta, never on a heading's line.
@@ -1356,7 +1358,8 @@ pub struct BgColors {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct SyntaxColors {
-    /// Comments. Default `color247`, the muted grey.
+    /// Comments. Default the muted grey: `color247`, or `color240` on a light
+    /// background (as `text.muted`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<Color>,
     /// Keywords and storage (`fn`, `let`, `if`). Default blue (ANSI 4).
@@ -1446,6 +1449,8 @@ mod tests {
         assert_eq!((dark.text, dark.text_muted), (DARK_TEXT, DEFAULT_MUTED));
         let light = Theme::on(Some(Background::Light));
         assert_eq!((light.text, light.text_muted), (LIGHT_TEXT, LIGHT_MUTED));
+        assert_eq!(light.syntax_comment, LIGHT_MUTED);
+        assert_eq!(dark.syntax_comment, DEFAULT_MUTED);
         let config: ThemeConfig =
             serde_saphyr::from_str("background: light\ntext:\n  body: default\n").expect("yaml");
         assert_eq!(config.background, BackgroundSetting::Light);
@@ -1469,7 +1474,7 @@ mod tests {
         assert!(
             !light
                 .iter()
-                .any(|f| f.fg == "text.body" || f.fg == "text.muted"),
+                .any(|f| matches!(f.fg, "text.body" | "text.muted" | "syntax.comment")),
             "{light:?}"
         );
         // Dark defaults on a light terminal: a warning naming the token, not a failure.

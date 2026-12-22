@@ -2359,7 +2359,7 @@
               "type": "null"
             }
           ],
-          "description": "Comments. Default `color247`, the muted grey."
+          "description": "Comments. Default the muted grey: `color247`, or `color240` on a light\nbackground (as `text.muted`)."
         },
         "function": {
           "anyOf": [

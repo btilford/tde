@@ -488,7 +488,8 @@ status:
 #   # `syntax.*` tokens: code in previews (a README, its code blocks). `default`
 #   # draws that kind as plain text.
 #   syntax:
-#     # Comments. Default `color247`, the muted grey.
+#     # Comments. Default the muted grey: `color247`, or `color240` on a light
+#     # background (as `text.muted`).
 #     comment:
 #     # Function names. Default magenta (ANSI 5).
 #     function:
