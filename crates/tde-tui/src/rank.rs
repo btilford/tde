@@ -269,6 +269,7 @@ mod tests {
             name: name.to_owned(),
             program: None,
             more_agents: 0,
+            agents: Vec::new(),
             beneath: None,
             count: None,
             state: Some(State::Idle),

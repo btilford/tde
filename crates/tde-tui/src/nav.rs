@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use tde_core::history_state::HistoryMarks;
 use tde_core::lens::{Layout, Level, Row, Section, SectionKey, View};
 use tde_core::nav_share::{NavShared, Row as SharedRow};
-use tde_core::rollup::{Beneath, Rollup, lead_order, most_urgent, rollup};
+use tde_core::rollup::{Beneath, Rollup, beneath_session, lead_order, most_urgent, rollup};
 use tde_core::{
     Attention, EntityKind, Glyphs, Graph, HostId, Inputs, Item, ItemId, KeysConfig, Lens, Lenses,
     LinkKind, State, Target,
@@ -287,9 +287,9 @@ pub struct Block {
     pub panes: Vec<PaneInfo>,
     /// Every pane in it, for "focus is here".
     pub all_panes: Vec<ItemId>,
-    /// How many windows it has, as its panes report them: what a collapsed row
-    /// counts when nothing in it needs you ([`Block::rollup`]).
-    pub windows: usize,
+    /// What a collapsed row counts when nothing in it needs you
+    /// ([`Block::rollup`]): its windows, else its panes.
+    pub beneath: (Beneath, usize),
     /// Its own state, when it reports one.
     pub state: Option<State>,
     /// The most urgent attention in it.
@@ -381,12 +381,7 @@ impl Block {
     /// needs you, else a count of the level beneath: its windows, or its panes
     /// where its multiplexer has no windows.
     pub fn rollup(&self) -> Rollup {
-        let (unit, n) = if self.windows > 0 {
-            (Beneath::Windows, self.windows)
-        } else {
-            (Beneath::Panes, self.all_panes.len())
-        };
-        rollup(Some(self.attention), unit, n)
+        rollup(Some(self.attention), self.beneath.0, self.beneath.1)
     }
 
     /// The lead agent, when it is what the row rolls up: it needs you, and the
@@ -399,9 +394,6 @@ impl Block {
     /// The state a collapsed row wears: `·` for a cache, the rolled-up state, else
     /// none (the row shows a count instead).
     pub fn rolled_state(&self) -> Option<State> {
-        if self.cached() {
-            return Some(State::Quiet);
-        }
         self.rollup().state()
     }
 
@@ -714,11 +706,7 @@ impl Parts<'_> {
         let item = self.graph.get(session)?;
         let panes = self.entries.panes.get(session).cloned().unwrap_or_default();
         let all_panes = panes.iter().map(|p| p.id.clone()).collect();
-        let windows = panes
-            .iter()
-            .filter_map(|p| p.window.as_ref().map(|w| w.0))
-            .collect::<BTreeSet<_>>()
-            .len();
+        let beneath = beneath_session(panes.iter().map(|p| p.window.as_ref().map(|w| w.0)));
         let gone = !panes.is_empty() && panes.iter().all(|p| p.gone);
         let plain: Vec<PaneInfo> = panes.into_iter().filter(|p| p.agent.is_none()).collect();
         let host_status = self.status(&item.host);
@@ -754,7 +742,7 @@ impl Parts<'_> {
             agents,
             panes: plain,
             all_panes,
-            windows,
+            beneath,
             state: item.state,
             attention,
             changed_at,
@@ -839,7 +827,7 @@ impl Parts<'_> {
             agents,
             panes: Vec::new(),
             all_panes: Vec::new(),
-            windows: 0,
+            beneath: (Beneath::Windows, 0),
             state: item.and_then(|i| i.state),
             attention: if matches!(
                 self.status(&row.host),
@@ -4682,11 +4670,15 @@ fn group_rollup(group: &Group) -> Rollup {
     visit(std::slice::from_ref(group), &mut |b| {
         attentions.push(b.attention);
     });
-    rollup(
+    // A header of caches counts them: a down host says so itself.
+    match rollup(
         most_urgent(attentions.iter().copied()),
         Beneath::Sessions,
         attentions.len(),
-    )
+    ) {
+        Rollup::Cached => Rollup::Count(Beneath::Sessions, attentions.len()),
+        r => r,
+    }
 }
 
 /// A blank line, unless the last one is blank already.
@@ -4876,7 +4868,16 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             .then(|| b.rollup().count_text())
             .flatten()
             .filter(|_| b.session);
-        let what = lead.map(|a| a.program.clone()).or(count);
+        // The agent stays on the row, after the count: `1 pane · claude`, so a session
+        // with an agent never reads as a bare shell.
+        let what = match (lead, count) {
+            (Some(a), _) => Some(a.program.clone()),
+            (None, Some(c)) => Some(match b.lead() {
+                Some(a) => format!("{c} · {}", a.program),
+                None => c,
+            }),
+            (None, None) => None,
+        };
         let has_what = what.is_some();
         if let Some(w) = what {
             right.push(seg(w, Tone::Muted));

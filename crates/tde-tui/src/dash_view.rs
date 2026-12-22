@@ -62,20 +62,27 @@ fn glyph(a: Attention, look: &Look) -> Span<'static> {
     Span::styled(look.icons.state(s), look.state(s))
 }
 
-/// The mark a collapsed card wears: the glyph of what it rolls up, else a blank the
-/// glyph's width ([`DashCard::rollup`]).
-fn roll_glyph(c: &DashCard, look: &Look) -> Span<'static> {
+/// The mark a collapsed card wears: the glyph of what it rolls up (or the quiet one
+/// of a cache). `None` for a count, which has no glyph ([`DashCard::rollup`]).
+fn roll_glyph(c: &DashCard, look: &Look) -> Option<Span<'static>> {
     match c.rollup() {
-        Rollup::Needs(a) => glyph(a, look),
-        Rollup::Count(..) => Span::raw(" "),
+        Rollup::Needs(a) => Some(glyph(a, look)),
+        Rollup::Cached => Some(glyph(Attention::Cached, look)),
+        Rollup::Count(..) => None,
     }
 }
 
-/// What a card says of its state: the word of what it rolls up (`blocked`, `done`),
-/// else a count of its windows, muted. `None` when it has neither.
+/// [`roll_glyph`], or a blank its width where a row keeps its columns.
+fn roll_mark(c: &DashCard, look: &Look) -> Span<'static> {
+    roll_glyph(c, look).unwrap_or_else(|| Span::raw(" "))
+}
+
+/// What a card says of its state: the word of what it rolls up (`blocked`, `done`,
+/// `cached`), else a count of its windows, muted. `None` when it has neither.
 fn roll_word(c: &DashCard, look: &Look) -> Option<Span<'static>> {
     match c.rollup() {
         Rollup::Needs(a) => Some(Span::styled(word(a), look.state(state_of(a)))),
+        Rollup::Cached => Some(Span::styled("cached", look.muted())),
         r @ Rollup::Count(..) => r.count_text().map(|t| Span::styled(t, look.muted())),
     }
 }
@@ -467,8 +474,11 @@ fn time_line(c: &DashCard, now: i64, look: &Look) -> Spans {
 /// frame ([`crate::focus`]).
 pub fn card(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Vec<Spans> {
     let fr = FocusStyle::of(&look.theme, focused);
-    let mut right = vec![roll_glyph(c, look)];
-    right.extend(roll_word(c, look).map(|w| Span::styled(format!(" {}", w.content), w.style)));
+    // A glyph and its word, or a bare count; a card with neither leaves the border
+    // whole.
+    let mut right: Vec<Span<'static>> = roll_glyph(c, look).into_iter().collect();
+    let lead = if right.is_empty() { "" } else { " " };
+    right.extend(roll_word(c, look).map(|w| Span::styled(format!("{lead}{}", w.content), w.style)));
     let title = vec![Span::styled(printable(&c.name), bold())];
     let mut out = vec![fr.top(title, right, w)];
     // The frame, the mark and a column of air on the right.
@@ -1062,7 +1072,7 @@ fn list_row(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Spa
         } else {
             Span::raw(" ")
         },
-        roll_glyph(c, look),
+        roll_mark(c, look),
         Span::raw(" "),
         Span::styled(
             printable(&c.name),
@@ -1076,7 +1086,7 @@ fn list_row(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Spa
     // Who is on it, and what it holds when nothing in it rolls up.
     let held = match c.rollup() {
         r @ Rollup::Count(..) => r.count_text().map(|t| format!("{t} · ")),
-        Rollup::Needs(_) => None,
+        Rollup::Needs(_) | Rollup::Cached => None,
     };
     let mut right = vec![
         Span::styled(
@@ -1130,7 +1140,7 @@ fn grid_cell(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Sp
         } else {
             Span::raw(" ")
         },
-        roll_glyph(c, look),
+        roll_mark(c, look),
         Span::raw(" "),
         Span::styled(
             printable(&c.name),
@@ -1171,7 +1181,7 @@ fn phone_row(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Ve
             if focused { bold() } else { Style::new() },
         )],
         {
-            let mut right = vec![roll_glyph(c, look)];
+            let mut right = vec![roll_mark(c, look)];
             if let Some(w) = roll_word(c, look) {
                 right.push(Span::styled(format!(" {}", w.content), w.style));
             }

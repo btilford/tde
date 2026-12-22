@@ -7,9 +7,9 @@
 //! shows once. Build from a profile view ([`Graph::view`]); this module never widens
 //! one.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use tde_core::rollup::{Beneath, Rollup, lead_order, rollup};
+use tde_core::rollup::{Beneath, Rollup, beneath_session, lead_order, most_urgent, rollup};
 use tde_core::{Attention, Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, Said, State};
 
 use crate::mode::Mode;
@@ -73,6 +73,8 @@ pub struct Entry {
     /// More agents in the same session. Not shown: a collapsed row counts the level
     /// beneath it, never agents ([`tde_core::rollup`]).
     pub more_agents: usize,
+    /// The agents of a session row, with their states, for what it rolls up.
+    pub agents: Vec<(ItemId, Option<State>)>,
     /// What a session row counts when nothing in it rolls up: its windows (its
     /// panes where there are none).
     pub beneath: Option<(Beneath, usize)>,
@@ -126,9 +128,10 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// Whether the row comes from the cache of a host that is down.
+    /// Whether the row comes from the cache of a host that is down or still loading:
+    /// stale data never claims that something needs you (as in the nav).
     pub fn cached(&self) -> bool {
-        self.host_status == HostStatus::Down
+        matches!(self.host_status, HostStatus::Down | HostStatus::Loading)
     }
 
     /// The state to show: a cached row is quiet whatever it last reported.
@@ -140,25 +143,35 @@ impl Entry {
         }
     }
 
-    /// What a collapsed session row shows ([`tde_core::rollup`]); `viewed` is whether
-    /// its lead agent's finished result was seen. A done result seen needs nothing.
-    pub fn rollup(&self, viewed: bool) -> Rollup {
-        let attention = self.state.map(Attention::from_state).map(|a| {
-            if viewed && a == Attention::DoneUnseen {
+    /// What a collapsed session row shows ([`tde_core::rollup`]): the most urgent
+    /// attention of its agents (the session's own state when it has none), where a
+    /// done result in `viewed` needs nothing, as in the nav.
+    pub fn rollup(&self, viewed: &HashSet<ItemId>) -> Rollup {
+        let attention = |id: &ItemId, state: Option<State>| {
+            let a = state.map(Attention::from_state)?;
+            Some(if a == Attention::DoneUnseen && viewed.contains(id) {
                 Attention::Idle
             } else {
                 a
-            }
-        });
+            })
+        };
         let (unit, n) = self.beneath.unwrap_or((Beneath::Windows, 0));
-        rollup(attention, unit, n)
+        if self.cached() {
+            return rollup(Some(Attention::Cached), unit, n);
+        }
+        let urgent = if self.agents.is_empty() {
+            attention(self.viewed_key(), self.state)
+        } else {
+            most_urgent(self.agents.iter().filter_map(|(id, s)| attention(id, *s)))
+        };
+        rollup(urgent, unit, n)
     }
 
     /// The row as a surface draws it: a session row wears what it rolls up (its
     /// most urgent need, else a count of its windows), never a working or silent
     /// lead's state, and never an agent count. Other rows, and a cache, as they are.
     #[must_use]
-    pub fn collapsed(&self, viewed: bool) -> Self {
+    pub fn collapsed(&self, viewed: &HashSet<ItemId>) -> Self {
         let mut e = self.clone();
         if self.row != RowKind::Session || self.cached() {
             return e;
@@ -459,18 +472,9 @@ impl Entries {
                 })
                 .collect();
             list.sort_by_key(|p| p.window.as_ref().map_or(0, |w| w.0));
-            let n_windows = list
-                .iter()
-                .filter_map(|p| p.window.as_ref().map(|w| w.0))
-                .collect::<std::collections::BTreeSet<_>>()
-                .len();
             beneath_of.insert(
                 session.id.clone(),
-                if n_windows > 0 {
-                    (Beneath::Windows, n_windows)
-                } else {
-                    (Beneath::Panes, list.len())
-                },
+                beneath_session(list.iter().map(|p| p.window.as_ref().map(|w| w.0))),
             );
             if !list.is_empty() {
                 pane_lists.insert(session.id.clone(), list);
@@ -509,6 +513,7 @@ impl Entries {
                 name: item.name.clone(),
                 program: None,
                 more_agents: 0,
+                agents: Vec::new(),
                 beneath: None,
                 count: None,
                 state: item.state,
@@ -536,6 +541,7 @@ impl Entries {
                     let mut e = base(RowKind::Session, EntityKind::Session);
                     e.session = Some(item.id.clone());
                     e.beneath = beneath_of.get(&item.id).copied();
+                    e.agents = agents.iter().map(|a| (a.id.clone(), a.state)).collect();
                     e.path = cwd_of.get(&item.id).cloned();
                     if let Some(lead) = agents.first() {
                         e.kind = EntityKind::Agent;
@@ -689,6 +695,7 @@ impl Entries {
                         name: bm.name.clone(),
                         program: None,
                         more_agents: 0,
+                        agents: Vec::new(),
                         beneath: None,
                         count: None,
                         state: None,

@@ -1629,6 +1629,10 @@ fn a_folded_header_rolls_up_or_counts_its_sessions() {
         group_rollup(&counted(quiet)),
         Rollup::Needs(Attention::Error)
     );
+    // A header with no session says `empty`, not `0 sessions`.
+    let none = group_rollup(&counted(Vec::new()));
+    assert_eq!(none, Rollup::Count(Beneath::Sessions, 0));
+    assert_eq!(none.count_text(), None);
     let tools: Vec<Block> = all
         .iter()
         .filter(|b| b.nest.heading() == Some("tools"))

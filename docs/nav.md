@@ -30,13 +30,16 @@ row has the bar (`▌`) in the first column and is drawn bold.
 - **A collapsed row says one of two things**, the same in the nav, the portal and the
   dashboard. If anything under it needs you, the most urgent of that rolls up: blocked
   (which includes an agent whose hooks reported it is waiting on input), then error,
-  then done and not seen. A group header, a folded or condensed session and a card show
-  that state's glyph and word. Silent, working, idle and cached agents never roll up:
-  the row shows no state, but a count of the level directly beneath it in muted text:
-  a group counts its sessions (`3 sessions`), a session its windows (`2 windows`, or
-  `2 panes` where its multiplexer has no windows). Agents are not
-  counted apart, so there is no `+N` after a program. A silent agent says `silent` on
-  its own row, not on its session's.
+  then done and not seen. A folded group header and a card show that state's glyph and
+  word; a condensed session shows its glyph and its agent's program; a session folded
+  open-style shows its glyph and age. Silent, working and idle agents never roll up:
+  the row shows no state glyph, but a count of the level directly beneath it in muted
+  text: a group counts its sessions (`3 sessions`), a session its windows (`1 window`,
+  `2 windows`; tde's own panes do not count a window), or `2 panes` where its
+  multiplexer has no windows. The condensed nav keeps the agent after the count
+  (`1 pane · claude`). Agents are not counted apart, so there is no `+N`. A silent agent
+  says `silent` on its own row, not on its session's. A row whose host is down or still
+  loading shows the quiet glyph and `cached`, never what it last said, on every surface.
 - **Every other row is its one line**: its state, what it is blocked on and its
   age. No row shows an agent's output; that is the preview float's job. A silent
   agent under the cursor adds what to act on: `no output · ⏎ jump · p peek` (without
@@ -376,9 +379,10 @@ folds; a click on a fold glyph (`▾`, `▸`) does the same. A session folds to 
 A lens's **root groups** (the bold headers: hosts, statuses, projects) fold the same
 way. Every root row keeps the cursor's column, so a header never moves when the
 cursor lands on it, and a selected header has the bar and a bold label like any
-selected row. Folded, a header says what it hides in what it counts open: agents and
-sessions with no agent (`· 3 agents, 1 session`), or a host's sessions
-(`· 6 sessions`). Each lens keeps its own folds. `]a` unfolds a folded group to reach
+selected row. Folded, a header says what needs you under it (`· ? blocked`: the most
+urgent of blocked, error, done and not seen, as any collapsed row does), else how many
+sessions it holds (`· 6 sessions`; `· empty` for a header with none). Agents are not
+counted. Each lens keeps its own folds. `]a` unfolds a folded group to reach
 an agent that needs you, and while a filter is typed every group is open.
 
 In the `nerd` icon set a **host header** leads with its operating system's glyph:

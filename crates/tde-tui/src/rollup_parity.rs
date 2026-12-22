@@ -6,11 +6,23 @@ use std::collections::{BTreeMap, HashSet};
 use tde_adapters::fake::FakeWork;
 use tde_adapters::{Adapter, Fake};
 use tde_core::rollup::{Beneath, Rollup};
-use tde_core::{Attention, Detail, Graph, ItemId, State};
+use tde_core::{Attention, Detail, EntityKind, Graph, HostId, Item, ItemId, Profile, State};
 
 use crate::dash::DashModel;
 use crate::entry::{Entries, RowKind};
 use crate::nav::{self, NavData};
+
+const CLI: &str = "session:host-a:tmux/cli";
+
+fn data_of(items: Vec<Item>, viewed: HashSet<ItemId>) -> NavData {
+    NavData {
+        graph: Graph::build(items).expect("graph"),
+        viewed,
+        attention: BTreeMap::new(),
+        problem: None,
+        ..NavData::default()
+    }
+}
 
 /// The sample graph with every agent's state chosen by `pick(index)`.
 fn data_with(pick: impl Fn(usize) -> State) -> NavData {
@@ -22,13 +34,67 @@ fn data_with(pick: impl Fn(usize) -> State) -> NavData {
             n += 1;
         }
     }
-    NavData {
-        graph: Graph::build(items).expect("graph"),
-        viewed: HashSet::new(),
-        attention: BTreeMap::new(),
-        problem: None,
-        ..NavData::default()
+    data_of(items, HashSet::new())
+}
+
+/// cli's panes spread over `windows` (one entry per pane: its window's index), plus
+/// a window holding only tde's own chrome pane, which no surface counts.
+fn cli_in_windows(windows: &[u32]) -> NavData {
+    let mut items = Fake::sample().snapshot().expect("snapshot");
+    let session = ItemId::new(CLI);
+    let host = HostId::new("host-a");
+    let mut made = HashSet::new();
+    let mut extra = Vec::new();
+    let mut n = 0;
+    for i in &mut items {
+        let is_pane = i.kind() == EntityKind::Pane && i.parents.contains(&session);
+        if !is_pane {
+            continue;
+        }
+        let index = windows[n];
+        n += 1;
+        let id = ItemId::on_host(EntityKind::Window, &host, &format!("cli-w{index}"));
+        if made.insert(index) {
+            extra.push(
+                Item::new(
+                    id.clone(),
+                    format!("w{index}"),
+                    host.clone(),
+                    Profile::Personal,
+                    Detail::Window { index },
+                )
+                .child_of(&session),
+            );
+        }
+        i.parents = vec![id];
     }
+    assert_eq!(n, windows.len(), "cli has {n} panes");
+    // The chrome-only window.
+    let chrome_w = ItemId::on_host(EntityKind::Window, &host, "cli-chrome");
+    extra.push(
+        Item::new(
+            chrome_w.clone(),
+            "chrome",
+            host.clone(),
+            Profile::Personal,
+            Detail::Window { index: 99 },
+        )
+        .child_of(&session),
+    );
+    let mut chrome = Item::new(
+        ItemId::on_host(EntityKind::Pane, &host, "%cli-chrome"),
+        "%cli-chrome",
+        host,
+        Profile::Personal,
+        Detail::pane(Some("/path/to/src/cli"), Some("tde")),
+    )
+    .child_of(&chrome_w);
+    if let Detail::Pane { chrome: c, .. } = &mut chrome.detail {
+        *c = Some("dev/nav".to_owned());
+    }
+    extra.push(chrome);
+    items.extend(extra);
+    data_of(items, HashSet::new())
 }
 
 /// What each surface says of every session a work item tracks alone, by session id:
@@ -64,22 +130,25 @@ fn rollups(data: &NavData) -> Vec<(ItemId, Rollup, Rollup, Rollup)> {
             .iter()
             .find(|e| e.row == RowKind::Session && &e.id == session)
             .expect("entry");
-        // A host that is down or still loading shows its cache, never a roll-up (the
-        // nav and the portal differ on which hosts that is; story tde-nav-density).
-        if block.cached()
-            || entry.host_status != crate::entry::HostStatus::Local
-                && entry.host_status != crate::entry::HostStatus::Up
-        {
-            continue;
-        }
         out.push((
             session.clone(),
             block.rollup(),
-            entry.rollup(false),
+            entry.rollup(&data.viewed),
             card.rollup(),
         ));
     }
     out
+}
+
+fn agree(found: &[(ItemId, Rollup, Rollup, Rollup)], what: &str) {
+    assert!(
+        !found.is_empty(),
+        "{what}: the fixture has cards to compare"
+    );
+    for (id, nav, portal, dash) in found {
+        assert_eq!(nav, portal, "{what} {id}: nav vs portal");
+        assert_eq!(nav, dash, "{what} {id}: nav vs dash");
+    }
 }
 
 #[test]
@@ -93,14 +162,16 @@ fn the_nav_the_portal_and_the_dash_roll_the_same_fixture_up_the_same_way() {
         State::Silent,
         State::Idle,
     ];
-    let mut seen = HashSet::new();
+    let mut kinds = HashSet::new();
     for s in uniform {
         let found = rollups(&data_with(|_| s));
-        assert!(!found.is_empty(), "{s:?}: the fixture has cards to compare");
-        for (id, nav, portal, dash) in found {
-            assert_eq!(nav, portal, "{s:?} {id}: nav vs portal");
-            assert_eq!(nav, dash, "{s:?} {id}: nav vs dash");
-            seen.insert(std::mem::discriminant(&nav));
+        agree(&found, &format!("{s:?}"));
+        for (id, nav, ..) in found {
+            // A host that is down or still loading shows its cache, whatever it last said.
+            if nav == Rollup::Cached {
+                continue;
+            }
+            kinds.insert(std::mem::discriminant(&nav));
             let needs = matches!(s, State::Blocked | State::Error | State::Done);
             assert_eq!(
                 matches!(nav, Rollup::Needs(_)),
@@ -109,7 +180,7 @@ fn the_nav_the_portal_and_the_dash_roll_the_same_fixture_up_the_same_way() {
             );
         }
     }
-    assert_eq!(seen.len(), 2, "both a roll-up and a count were compared");
+    assert_eq!(kinds.len(), 2, "both a roll-up and a count were compared");
     let mixed = [
         State::Working,
         State::Silent,
@@ -118,40 +189,123 @@ fn the_nav_the_portal_and_the_dash_roll_the_same_fixture_up_the_same_way() {
         State::Idle,
     ];
     for shift in 0..mixed.len() {
-        for (id, nav, portal, dash) in rollups(&data_with(|i| mixed[(i + shift) % mixed.len()])) {
-            assert_eq!(nav, portal, "mixed {shift} {id}: nav vs portal");
-            assert_eq!(nav, dash, "mixed {shift} {id}: nav vs dash");
-        }
+        let found = rollups(&data_with(|i| mixed[(i + shift) % mixed.len()]));
+        agree(&found, &format!("mixed {shift}"));
+    }
+}
+
+#[test]
+fn a_down_or_loading_host_is_cached_on_every_surface() {
+    // Stale data never claims "needs you": blocked agents everywhere, and the sessions
+    // on host-c (loading) and host-d (down) still say cached on all three.
+    let found = rollups(&data_with(|_| State::Blocked));
+    agree(&found, "blocked");
+    let cached: Vec<&ItemId> = found
+        .iter()
+        .filter(|(_, nav, ..)| *nav == Rollup::Cached)
+        .map(|(id, ..)| id)
+        .collect();
+    assert!(
+        cached.iter().any(|id| id.as_str().contains("host-c")),
+        "a loading host is a cache: {cached:?}"
+    );
+    for (id, nav, portal, dash) in &found {
+        let live = !id.as_str().contains("host-c") && !id.as_str().contains("host-d");
+        assert_eq!(*nav == Rollup::Cached, !live, "{id}: {nav:?}");
+        assert_eq!(*portal == Rollup::Cached, !live, "{id}: {portal:?}");
+        assert_eq!(*dash == Rollup::Cached, !live, "{id}: {dash:?}");
     }
 }
 
 #[test]
 fn a_session_that_needs_nothing_counts_the_level_beneath_it_on_every_surface() {
     let found = rollups(&data_with(|_| State::Working));
-    assert!(found.len() >= 4, "{found:?}");
-    for (id, nav, portal, dash) in found {
-        for r in [nav, portal, dash] {
-            let Rollup::Count(unit, n) = r else {
-                panic!("{id}: working does not roll up: {r:?}");
-            };
-            assert!(matches!(unit, Beneath::Windows | Beneath::Panes), "{id}");
-            assert!(n > 0, "{id}: a session with agents has panes");
+    agree(&found, "working");
+    for (id, nav, ..) in &found {
+        if *nav == Rollup::Cached {
+            continue;
+        }
+        let Rollup::Count(unit, n) = nav else {
+            panic!("{id}: working does not roll up: {nav:?}");
+        };
+        assert!(matches!(unit, Beneath::Windows | Beneath::Panes), "{id}");
+        assert!(*n > 0, "{id}: a session with agents has panes");
+    }
+}
+
+#[test]
+fn windows_are_counted_the_same_on_every_surface() {
+    // cli: two panes in two windows, and a third window holding only tde's chrome.
+    let found = rollups(&cli_in_windows(&[1, 2]));
+    agree(&found, "two windows");
+    let cli = found
+        .iter()
+        .find(|(id, ..)| id.as_str() == CLI)
+        .expect("cli");
+    assert_eq!(cli.1, Rollup::Count(Beneath::Windows, 2), "{cli:?}");
+    assert_eq!(cli.1.count_text().as_deref(), Some("2 windows"));
+    // Both panes in one window: one window, and the chrome window still not counted.
+    let found = rollups(&cli_in_windows(&[1, 1]));
+    agree(&found, "one window");
+    let cli = found
+        .iter()
+        .find(|(id, ..)| id.as_str() == CLI)
+        .expect("cli");
+    assert_eq!(cli.1, Rollup::Count(Beneath::Windows, 1), "{cli:?}");
+    assert_eq!(cli.1.count_text().as_deref(), Some("1 window"));
+}
+
+#[test]
+fn a_seen_done_result_does_not_roll_up_on_any_surface() {
+    // Two done agents in cli: one seen, one not: still done. Both seen: a count.
+    let mut items = Fake::sample().snapshot().expect("snapshot");
+    let mut agents = Vec::new();
+    for i in &mut items {
+        if matches!(i.detail, Detail::Agent { .. }) && i.host.as_str() == "host-a" {
+            i.state = Some(State::Done);
         }
     }
+    for i in &items {
+        if matches!(i.detail, Detail::Agent { .. })
+            && i.host.as_str() == "host-a"
+            && items.iter().any(|p| {
+                p.links.iter().any(|l| l.to == i.id) && p.parents.contains(&ItemId::new(CLI))
+            })
+        {
+            agents.push(i.id.clone());
+        }
+    }
+    assert_eq!(agents.len(), 2, "cli runs two agents");
+    let one_seen = data_of(items.clone(), HashSet::from([agents[0].clone()]));
+    let found = rollups(&one_seen);
+    agree(&found, "one seen");
+    let cli = found
+        .iter()
+        .find(|(id, ..)| id.as_str() == CLI)
+        .expect("cli");
+    assert_eq!(cli.1, Rollup::Needs(Attention::DoneUnseen));
+    let both_seen = data_of(items, agents.into_iter().collect());
+    let found = rollups(&both_seen);
+    agree(&found, "both seen");
+    let cli = found
+        .iter()
+        .find(|(id, ..)| id.as_str() == CLI)
+        .expect("cli");
+    assert!(matches!(cli.1, Rollup::Count(..)), "{cli:?}");
 }
 
 #[test]
 fn the_most_urgent_of_the_agents_leads_on_every_surface() {
     // Blocked beats error beats done, whichever agent has it.
-    let order = [Attention::NeedsYou, Attention::Error, Attention::DoneUnseen];
     let data = data_with(|i| [State::Done, State::Error, State::Blocked][i % 3]);
     let found = rollups(&data);
-    assert!(!found.is_empty());
-    for (id, nav, portal, dash) in found {
-        assert_eq!(nav, portal, "{id}");
-        assert_eq!(nav, dash, "{id}");
+    agree(&found, "mixed urgency");
+    for (id, nav, ..) in found {
         if let Rollup::Needs(a) = nav {
-            assert!(order.contains(&a), "{id}: {a:?}");
+            assert!(
+                [Attention::NeedsYou, Attention::Error, Attention::DoneUnseen].contains(&a),
+                "{id}: {a:?}"
+            );
         }
     }
 }

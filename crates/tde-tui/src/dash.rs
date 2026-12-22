@@ -21,7 +21,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use tde_core::lens::{Row, Section};
-use tde_core::rollup::{Beneath, Rollup, most_urgent, rollup};
+use tde_core::rollup::{Beneath, Rollup, beneath_session, most_urgent, rollup};
 use tde_core::{
     Anchor, Attention, CheckState, Detail, EntityKind, Graph, HostId, Item, ItemId, Lenses,
     LinkKind, State, Target, WorkItem, WorkItemSource,
@@ -471,19 +471,21 @@ impl DashModel {
                     .filter(|i| i.kind() == EntityKind::Session)
                     .map(|s| (s.id.clone(), s.name.clone()))
                     .collect();
-                let windows = parts
-                    .iter()
-                    .filter(|i| i.kind() == EntityKind::Window)
-                    .count();
-                let beneath = if windows > 0 {
-                    (Beneath::Windows, windows)
-                } else {
-                    let panes = parts
+                // The same count as the nav's and the portal's: windows with a pane of
+                // the user's in them, else the panes.
+                let beneath = beneath_session(
+                    parts
                         .iter()
                         .filter(|i| i.kind() == EntityKind::Pane && !i.is_chrome())
-                        .count();
-                    (Beneath::Panes, panes)
-                };
+                        .map(|p| {
+                            p.parents
+                                .iter()
+                                .find(|w| {
+                                    graph.get(w).is_some_and(|w| w.kind() == EntityKind::Window)
+                                })
+                                .cloned()
+                        }),
+                );
                 // A work item in error needs you as much as an agent does; its working
                 // or done state is not something under it.
                 let own = (item.state == Some(State::Error)).then_some(Attention::Error);

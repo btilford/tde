@@ -47,6 +47,9 @@ pub enum Rollup {
     Needs(Attention),
     /// Nothing does: how many of the level beneath it holds. Zero shows nothing.
     Count(Beneath, usize),
+    /// Everything under it is a cache (its host is down or still loading): the quiet
+    /// glyph and `cached`. Stale data never claims that something needs you.
+    Cached,
 }
 
 impl Rollup {
@@ -54,6 +57,7 @@ impl Rollup {
     pub const fn state(self) -> Option<State> {
         match self {
             Self::Needs(a) => Some(state_of(a)),
+            Self::Cached => Some(State::Quiet),
             Self::Count(..) => None,
         }
     }
@@ -62,7 +66,7 @@ impl Rollup {
     pub fn count_text(self) -> Option<String> {
         match self {
             Self::Count(unit, n) if n > 0 => Some(unit.count(n)),
-            _ => None,
+            Self::Count(..) | Self::Needs(_) | Self::Cached => None,
         }
     }
 
@@ -70,6 +74,7 @@ impl Rollup {
     pub fn word(self) -> Option<String> {
         match self {
             Self::Needs(a) => Some(state_of(a).name().to_owned()),
+            Self::Cached => Some("cached".to_owned()),
             Self::Count(..) => self.count_text(),
         }
     }
@@ -89,11 +94,31 @@ pub const fn state_of(a: Attention) -> State {
 }
 
 /// The rule: `most_urgent` is the most urgent attention under the row (`None` when
-/// there is nothing under it); `unit` and `n` describe the level beneath.
+/// there is nothing under it); `unit` and `n` describe the level beneath. A row of
+/// nothing but cache ([`Attention::Cached`]) says so.
 pub fn rollup(most_urgent: Option<Attention>, unit: Beneath, n: usize) -> Rollup {
-    match most_urgent.filter(|a| a.rolls_up()) {
-        Some(a) => Rollup::Needs(a),
-        None => Rollup::Count(unit, n),
+    match most_urgent {
+        Some(Attention::Cached) => Rollup::Cached,
+        Some(a) if a.rolls_up() => Rollup::Needs(a),
+        _ => Rollup::Count(unit, n),
+    }
+}
+
+/// What a session counts: its windows, else its panes. One pane per item of
+/// `panes`, each with the key of its window (`None` for a pane straight under the
+/// session); tde's own chrome panes are left out by the caller. A window with no
+/// pane left is not counted. Every surface counts through this.
+pub fn beneath_session<K: Ord>(panes: impl IntoIterator<Item = Option<K>>) -> (Beneath, usize) {
+    let mut n = 0;
+    let mut windows = std::collections::BTreeSet::new();
+    for p in panes {
+        n += 1;
+        windows.extend(p);
+    }
+    if windows.is_empty() {
+        (Beneath::Panes, n)
+    } else {
+        (Beneath::Windows, windows.len())
     }
 }
 
@@ -145,6 +170,30 @@ mod tests {
             Rollup::Needs(Attention::Error)
         );
         assert_eq!(most_urgent([]), None);
+    }
+
+    #[test]
+    fn a_cache_says_cached_and_never_needs_you() {
+        let r = rollup(Some(Attention::Cached), Beneath::Windows, 3);
+        assert_eq!(r, Rollup::Cached);
+        assert_eq!(r.state(), Some(State::Quiet));
+        assert_eq!(r.word().as_deref(), Some("cached"));
+        assert_eq!(r.count_text(), None);
+    }
+
+    #[test]
+    fn a_session_counts_windows_else_panes() {
+        assert_eq!(
+            beneath_session([Some(1), Some(1), Some(2)]),
+            (Beneath::Windows, 2)
+        );
+        assert_eq!(beneath_session([None::<u32>, None]), (Beneath::Panes, 2));
+        assert_eq!(
+            beneath_session(Vec::<Option<u32>>::new()),
+            (Beneath::Panes, 0)
+        );
+        assert_eq!(Beneath::Windows.count(1), "1 window");
+        assert_eq!(Beneath::Windows.count(2), "2 windows");
     }
 
     #[test]

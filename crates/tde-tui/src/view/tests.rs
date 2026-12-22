@@ -870,9 +870,11 @@ fn agents_lists_the_live_and_just_ended_and_hides_old_conversations() {
     );
     assert!(!screen.contains("billing refactor plan"), "{screen}");
     assert!(!screen.contains("fix api rate limits"), "{screen}");
-    // The header counts what is running and what ended.
+    // The header counts what is running and what ended. Premise changed
+    // (tde-rollup-needs-input-only): a host still loading is a cache, as in the nav,
+    // so its working agent is not running.
     assert!(
-        s[0].contains("2 running, 1 done, 1 ended 12m ago"),
+        s[0].contains("1 running, 1 done, 1 ended 12m ago"),
         "{}",
         s[0]
     );
@@ -1493,8 +1495,9 @@ fn error_portal() -> Portal {
         .expect("snapshot")
         .into_iter()
         .map(|mut i| {
-            let agent = matches!(i.detail, tde_core::Detail::Agent { .. });
-            if !flipped && agent && matches!(i.state, Some(State::Working | State::Idle)) {
+            // The cli session's working agent. Not host-c's, which is still loading: its
+            // rows are a cache, and a cache never needs you (tde-rollup-needs-input-only).
+            if !flipped && i.id.as_str() == "agent:host-a:%11" {
                 i.state = Some(State::Error);
                 flipped = true;
             }

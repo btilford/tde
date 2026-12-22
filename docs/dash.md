@@ -241,8 +241,9 @@ something in the column.
 | Grid | one-line cards, as many across as fit (each at least 36 columns), the entries first |
 
 A grid cell is the card's rolled-up state or its count, its title, its lead agent
-(never a count of agents), and the time since it changed. The width rule still decides what fits: below 120 columns
-cards are the list, so `v` switches between the list and the grid only.
+(never a count of agents), and the time since it changed. The width rule still decides
+what fits: below 120 columns cards are the list, so `v` switches between the list and
+the grid only.
 
 In the list, the grid and the phone, the entries take up to two thirds of the height
 and the cards the rest. Cards that do not fit end in `+N more · jk scroll`, and the

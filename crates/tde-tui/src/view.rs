@@ -1535,7 +1535,7 @@ fn body(
     for (i, e) in rows.iter().enumerate() {
         let matches = portal.name_matches(&e.name, &e.haystack());
         // A session row wears what it rolls up, as the nav and the dash do.
-        let shown = e.collapsed(portal.viewed(e));
+        let shown = portal.collapsed(e);
         let e = &shown;
         let sel = Sel {
             cursor: i == cursor,
@@ -2769,7 +2769,13 @@ fn slim(
         word_style(e, look)
     };
     let right = vec![
-        Span::styled(pad(e.word().or(e.count.as_deref()).unwrap_or(""), 9), word),
+        Span::styled(
+            pad(
+                &crate::nav::cut(e.word().or(e.count.as_deref()).unwrap_or(""), 9),
+                9,
+            ),
+            word,
+        ),
         Span::styled(pad(e.host.as_str(), 9), look.muted()),
         Span::styled(
             pad_left(&age_s, 4),

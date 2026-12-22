@@ -3432,6 +3432,12 @@ impl Portal {
         self.viewed.contains(entry.viewed_key())
     }
 
+    /// The row as it is drawn: a session row wears what it rolls up
+    /// ([`Entry::collapsed`]), judged against the agents whose result was seen.
+    pub fn collapsed(&self, entry: &Entry) -> Entry {
+        entry.collapsed(&self.viewed)
+    }
+
     /// The char positions in `entry`'s name that the query matched.
     pub fn name_matches(&mut self, entry_name: &str, haystack: &str) -> Vec<usize> {
         if self.query.trim().is_empty() {
