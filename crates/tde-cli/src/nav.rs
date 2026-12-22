@@ -1823,6 +1823,16 @@ mod tests {
         fn undim(&self, _: &str) -> Result<()> {
             unreachable!()
         }
+        fn open_undimmed(
+            &self,
+            _: &str,
+            _: split::Split,
+            _: &[String],
+            _: &str,
+            _: &str,
+        ) -> Result<String> {
+            unreachable!()
+        }
         fn kill(&self, _: &str) -> Result<()> {
             unreachable!()
         }

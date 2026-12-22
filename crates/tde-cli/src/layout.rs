@@ -597,7 +597,13 @@ fn apply(
                 detached: true,
             };
             let value = format!("{name}/{}", p.surface.name());
-            let id = tmux.open(window, at, &argv(p.surface)?, MARK, &value)?;
+            // A follow pane this apply keeps undimmed (below) is opened marked so,
+            // and no other: its process leaves undimming to us.
+            let id = if undim && p.surface.follows() {
+                tmux.open_undimmed(window, at, &argv(p.surface)?, MARK, &value)?
+            } else {
+                tmux.open(window, at, &argv(p.surface)?, MARK, &value)?
+            };
             opened.push(id.clone());
             replaced.extend(ids[i].replace(id));
         }
@@ -903,6 +909,19 @@ mod tests {
             Ok(id)
         }
 
+        fn open_undimmed(
+            &self,
+            window: &str,
+            at: Split,
+            argv: &[String],
+            mark: &str,
+            value: &str,
+        ) -> Result<String> {
+            let id = self.open(window, at, argv, mark, value)?;
+            self.calls.borrow_mut().push(format!("mark-env {id}"));
+            Ok(id)
+        }
+
         fn keeps(&self, surface: Surface) -> bool {
             self.declines != Some(surface)
         }
@@ -990,6 +1009,16 @@ mod tests {
             ["%10 dev/nav", "%11 dev/context", "%12 dev/status"]
         );
         assert_eq!(undims(&f), ["undim %11", "undim %12"]);
+        // Only the panes undimmed here carry the mark in their environment.
+        let marked = |f: &FakePanes| -> Vec<String> {
+            f.calls
+                .borrow()
+                .iter()
+                .filter(|c| c.starts_with("mark-env"))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(marked(&f), ["mark-env %11", "mark-env %12"]);
         // Already whole: still kept undimmed (an older tde opened them).
         let f = FakePanes::with(&[
             ("%1", "dev/nav"),
@@ -1001,6 +1030,8 @@ mod tests {
         let f = FakePanes::with(&[]);
         apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
         assert!(undims(&f).is_empty());
+        // Off: nobody undims them, so their processes may: no mark.
+        assert!(marked(&f).is_empty());
     }
 
     #[test]

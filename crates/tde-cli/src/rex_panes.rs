@@ -495,6 +495,18 @@ impl Panes for RexPanes {
         self.call("session.resize_pane", &input).map(drop)
     }
 
+    /// [`Panes::open`]: Rex has no per-pane dim to switch off ([`Panes::undim`]).
+    fn open_undimmed(
+        &self,
+        window: &str,
+        split: Split,
+        argv: &[String],
+        mark: &str,
+        value: &str,
+    ) -> Result<String> {
+        self.open(window, split, argv, mark, value)
+    }
+
     /// Rex fades unfocused panes by an app setting (Inactive Panes opacity), not
     /// a remap tde could switch off per pane: nothing to do.
     fn undim(&self, _: &str) -> Result<()> {

@@ -51,7 +51,11 @@ a window manager) would grey them nearly all the time. So in tmux, when `apply` 
 (`set-option -p`), never the window's or the session's, and never an rc file. The nav
 and your own panes keep the window's style. `tde context` and
 `tde status --follow` do the same for their own pane when they start inside tmux, so
-a sidebar you opened by hand is covered too.
+a sidebar you opened by hand is covered too. When one of them stops (`q`, `C-c`, an
+error), it puts back the pane's own style as it found it. If it is killed by a signal
+instead (`kill`, `tmux respawn-pane -k`), a pane that outlives it stays undimmed; run
+`tmux set-option -pu window-style` and `-pu window-active-style` in that pane to undo
+it.
 
 `ui.undim_sidebars: false` turns this off:
 

@@ -632,7 +632,12 @@ fn toggle(args: &ContextArgs, config: &Config, config_path: &Path) -> Result<Exi
         // leaves focus there, as a layout opens it.
         detached: true,
     };
-    let id = tmux.open(&window, at, &argv, MARK, "1")?;
+    // Marked undimmed only when this keeps it so; else the sidebar undims itself.
+    let id = if config.ui.undim_sidebars {
+        tmux.open_undimmed(&window, at, &argv, MARK, "1")?
+    } else {
+        tmux.open(&window, at, &argv, MARK, "1")?
+    };
     if config.ui.undim_sidebars
         && let Err(e) = tmux.undim(&id)
     {
