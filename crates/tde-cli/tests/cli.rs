@@ -30,6 +30,9 @@ fn spawn(program: impl AsRef<std::ffi::OsStr>) -> Command {
     for v in MUX_VARS {
         cmd.env_remove(v);
     }
+    // The terminal's colors (`theme.background: auto` reads them): never the
+    // terminal the tests run in. A test that needs one sets it after this.
+    cmd.env_remove("COLORFGBG");
     // A daemon's socket, set in a pane a `nav.every_window` daemon opened: a test
     // that sets its own state directory must never reach that daemon.
     cmd.env_remove("TDE_SOCKET");
@@ -344,9 +347,13 @@ fn theme_check_uses_a_wallust_palette() {
     let json = flat_palette();
     let palette = dir.join("colors.json");
     fs::write(&palette, json).expect("write");
+    // The terminal's own foreground, the palette's: an explicit `text.body` would
+    // read on the grey, and the check is about the palette being read.
+    let config = dir.join("config.yaml");
+    fs::write(&config, FLAT_TEXT).expect("write");
     let o = tde(&[
         "--config",
-        dir.join("none.yaml").to_str().expect("utf-8"),
+        config.to_str().expect("utf-8"),
         "theme",
         "--check",
         "--palette",
@@ -368,6 +375,10 @@ fn theme_lists_icons_for_the_configured_set() {
     assert!(out.contains("  ? blocked"), "{out}");
 }
 
+/// Config that draws text in the palette's own foreground (`text.body: default`),
+/// so [`flat_palette`] makes every pair 1:1.
+const FLAT_TEXT: &str = "theme:\n  text:\n    body: default\n";
+
 /// A wallust colors.json where every color, foreground and background included, is
 /// the same mid grey, so everything is 1:1 and `tde theme --check` must fail with it.
 fn flat_palette() -> String {
@@ -380,13 +391,127 @@ fn flat_palette() -> String {
     )
 }
 
+/// A palette with `background` behind `foreground`, ANSI colors the xterm ones.
+fn palette_on(background: &str, foreground: &str) -> String {
+    let xterm = [
+        "#000000", "#cd0000", "#00cd00", "#cdcd00", "#0000ee", "#cd00cd", "#00cdcd", "#e5e5e5",
+        "#7f7f7f", "#ff0000", "#00ff00", "#ffff00", "#5c5cff", "#ff00ff", "#00ffff", "#ffffff",
+    ];
+    let colors: Vec<_> = xterm
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("\"color{i}\": \"{c}\""))
+        .collect();
+    format!(
+        r##"{{"special": {{"background": "{background}", "foreground": "{foreground}"}}, "colors": {{{}}}}}"##,
+        colors.join(",")
+    )
+}
+
+/// `tde theme --check` lints the background the surfaces draw for, found as they
+/// find it, and says which and why. Inside tmux with nothing to go by it is a
+/// guess (dark), and the check warns and names the fix; `COLORFGBG` saying light
+/// lints the light defaults, so a dark palette is not passed silently.
+#[test]
+fn theme_check_says_which_background_and_warns_on_the_tmux_guess() {
+    let dir = scratch("check-background");
+    let dark = dir.join("dark.json");
+    let light = dir.join("light.json");
+    fs::write(&dark, palette_on("#000000", "#e5e5e5")).expect("write");
+    fs::write(&light, palette_on("#ffffff", "#000000")).expect("write");
+    let check = |config: &str, palette: Option<&Path>, env: &[(&str, &str)]| {
+        let path = dir.join("config.yaml");
+        fs::write(&path, config).expect("write");
+        let mut cmd = bin();
+        cmd.args(["--config", path.to_str().expect("utf-8")])
+            .args(["theme", "--check"])
+            .env_remove("TDE_CONFIG");
+        if let Some(p) = palette {
+            cmd.arg("--palette").arg(p);
+        }
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let o = cmd.output().expect("run tde");
+        (o.status.success(), stderr(&o))
+    };
+    let tmux = ("TMUX", "/private/sock,1,0");
+    let guess = "warning: background dark, assumed (inside tmux, no COLORFGBG); \
+                 on a light terminal set `theme.background: light`";
+
+    // Inside tmux, no COLORFGBG, no setting: dark, a guess, in one line with the fix.
+    let (ok, err) = check("", Some(&dark), &[tmux]);
+    assert!(ok, "{err}");
+    assert!(err.contains(guess), "{err}");
+    assert_eq!(err.matches("assumed").count(), 1, "{err}");
+    // On a light terminal the guess is wrong: the palette says so too, and tde's
+    // dark defaults on white warn, but they are tde's, so the check still passes.
+    let (ok, err) = check("", Some(&light), &[tmux]);
+    assert!(ok, "{err}");
+    assert!(err.contains(guess), "{err}");
+    assert!(err.contains("drawing for a dark background"), "{err}");
+    assert!(err.contains("warning: text.body"), "{err}");
+    assert!(
+        !err.contains("\ntde theme: status.") && !err.contains("\ntde theme: text."),
+        "{err}"
+    );
+
+    // COLORFGBG says light: the light defaults, no guess. Fine on a light palette;
+    // on a dark one they read poorly and the check says so, as warnings.
+    let (ok, err) = check("", Some(&light), &[tmux, ("COLORFGBG", "0;15")]);
+    assert!(ok, "{err}");
+    assert!(err.contains("background light (COLORFGBG)"), "{err}");
+    assert!(
+        !err.contains("assumed") && !err.contains("drawing for"),
+        "{err}"
+    );
+    let (ok, err) = check("", Some(&dark), &[tmux, ("COLORFGBG", "0;15")]);
+    assert!(ok, "{err}");
+    assert!(err.contains("background light (COLORFGBG)"), "{err}");
+    assert!(!err.contains("assumed"), "{err}");
+    assert!(err.contains("drawing for a light background"), "{err}");
+    assert!(err.contains("warning: text.body"), "{err}");
+
+    // An explicit setting wins over both, and is no guess.
+    let light_cfg = "theme:\n  background: light\n";
+    let (ok, err) = check(light_cfg, Some(&light), &[tmux]);
+    assert!(ok, "{err}");
+    assert!(err.contains("background light (theme.background)"), "{err}");
+    assert!(
+        !err.contains("assumed") && !err.contains("drawing for"),
+        "{err}"
+    );
+
+    // No palette found: a stand-in on the background drawn for, named as one, and
+    // its defaults' advice does not send you to "your palette".
+    let (ok, err) = check(light_cfg, None, &[tmux]);
+    assert!(ok, "{err}");
+    assert!(err.contains("stand-in"), "{err}");
+    assert!(
+        !err.contains("drawing for") && !err.contains("your palette"),
+        "{err}"
+    );
+
+    // A color you set that reads poorly still fails, and names the token.
+    let (ok, err) = check(
+        "theme:\n  background: light\n  text:\n    muted: \"#f0f0f0\"\n",
+        Some(&light),
+        &[],
+    );
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("tde theme: text.muted on terminal background"),
+        "{err}"
+    );
+}
+
 #[test]
 fn theme_palette_is_relative_to_the_config_file_not_the_cwd() {
     let dir = scratch("palette-relative");
     fs::create_dir_all(dir.join("conf/wal")).expect("mkdir");
     fs::write(dir.join("conf/wal/colors.json"), flat_palette()).expect("write");
     let config = dir.join("conf/config.yaml");
-    fs::write(&config, "theme:\n  palette: wal/colors.json\n").expect("write");
+    fs::write(&config, format!("{FLAT_TEXT}  palette: wal/colors.json\n")).expect("write");
     let o = bin()
         .args([
             "--config",
@@ -409,7 +534,11 @@ fn theme_palette_expands_tilde() {
     fs::create_dir_all(dir.join("home/.cache/wal")).expect("mkdir");
     fs::write(dir.join("home/.cache/wal/colors.json"), flat_palette()).expect("write");
     let config = dir.join("config.yaml");
-    fs::write(&config, "theme:\n  palette: ~/.cache/wal/colors.json\n").expect("write");
+    fs::write(
+        &config,
+        format!("{FLAT_TEXT}  palette: ~/.cache/wal/colors.json\n"),
+    )
+    .expect("write");
     let o = bin()
         .args([
             "--config",
@@ -1942,8 +2071,12 @@ fn theme_check_finds_a_wallust_palette_in_the_xdg_cache() {
     let cache = dir.join("cache/wallust");
     fs::create_dir_all(&cache).expect("mkdir");
     fs::write(cache.join("colors.json"), flat_palette()).expect("write");
+    // A color of your own (the terminal's text, `default`), so the flat palette
+    // fails the check: tde's defaults alone only warn.
+    let config = dir.join("config.yaml");
+    fs::write(&config, FLAT_TEXT).expect("write");
     let o = bin()
-        .args(["--config", dir.join("none.yaml").to_str().expect("utf-8")])
+        .args(["--config", config.to_str().expect("utf-8")])
         .args(["theme", "--check"])
         .env_remove("TDE_CONFIG")
         .env("XDG_CACHE_HOME", dir.join("cache"))
@@ -11449,5 +11582,196 @@ fn one_shot_commands_never_start_a_daemon() {
             "tde {} started a daemon",
             args.join(" ")
         );
+    }
+}
+
+/// `tde layout apply dev` in a private tmux whose inactive panes are dimmed: the
+/// context sidebar and the status bar get their own `window-style` and
+/// `window-active-style` (`default`), so they keep full color unfocused. The nav
+/// keeps the window's style, and the window's, the session's and the global option
+/// are never changed. With `ui.undim_sidebars: false` no pane gets one.
+///
+/// The processes in those panes never set it themselves: tde opened their panes
+/// (`TDE_PANE_MARK` is in their environment from the split), so what is checked
+/// right after `apply` returns is `apply`'s own doing, with no race on them starting.
+#[cfg(unix)]
+#[test]
+fn layout_apply_keeps_the_follow_panes_undimmed_in_a_dim_tmux() {
+    for undim in [true, false] {
+        let name = if undim { "undim-on" } else { "undim-off" };
+        let dir = scratch(&format!("layout-{name}"));
+        let config = dir.join("config.yaml");
+        fs::write(&config, format!("ui:\n  undim_sidebars: {undim}\n")).expect("write");
+        let Some(t) = PrivateTmux::start_sized(name, "sleep 60", 200) else {
+            return;
+        };
+        t.tmux(&["set-option", "-w", "-t", "%0", "window-style", "fg=#585555"]);
+        let global = t.tmux(&["show-options", "-gw", "window-style"]);
+        let session = t.tmux(&["show-options", "-w", "window-style"]);
+        let o = bin()
+            .arg("--config")
+            .arg(&config)
+            .args(["layout", "apply", "dev"])
+            .env("HOME", &dir)
+            .env("TDE_STATE_DIR", dir.join("state"))
+            .env("TMUX", t.tmux_var())
+            .env("TMUX_PANE", "%0")
+            .output()
+            .expect("run tde");
+        assert!(o.status.success(), "{name}: {}", stderr(&o));
+        let panes = t.tmux(&["list-panes", "-F", "#{pane_id} #{@tde-layout}"]);
+        let id = |surface: &str| {
+            panes
+                .lines()
+                .find(|l| l.ends_with(&format!(" dev/{surface}")))
+                .and_then(|l| l.split_whitespace().next())
+                .unwrap_or_else(|| panic!("{name}: no {surface} pane in {panes}"))
+                .to_owned()
+        };
+        // The pane's own options, not what it inherits from the window.
+        let own = |pane: &str| t.tmux(&["show-options", "-p", "-t", pane]);
+        for surface in ["context", "status"] {
+            let options = own(&id(surface));
+            for option in ["window-style default", "window-active-style default"] {
+                assert_eq!(
+                    options.lines().any(|l| l.trim() == option),
+                    undim,
+                    "{name}: {surface} {option}: {options}"
+                );
+            }
+        }
+        let nav = own(&id("nav"));
+        assert!(!nav.contains("window-style"), "{name}: nav: {nav}");
+        // The mark is in the environment of the panes kept undimmed here, and only
+        // theirs: a nav (or a command's pane) does not have it, so `tde context`
+        // started in one still undims its own pane.
+        #[cfg(target_os = "linux")]
+        {
+            let marked = |surface: &str| {
+                let pid = t.tmux(&["display", "-p", "-t", &id(surface), "#{pane_pid}"]);
+                let env = fs::read(format!("/proc/{}/environ", pid.trim())).unwrap_or_default();
+                String::from_utf8_lossy(&env)
+                    .split('\0')
+                    .any(|v| v.starts_with("TDE_PANE_MARK="))
+            };
+            assert!(!marked("nav"), "{name}: nav");
+            assert_eq!(marked("context"), undim, "{name}: context");
+            assert_eq!(marked("status"), undim, "{name}: status");
+        }
+        let window = t.tmux(&["show-options", "-wv", "-t", "%0", "window-style"]);
+        assert_eq!(window.trim(), "fg=#585555", "{name}");
+        assert_eq!(
+            t.tmux(&["show-options", "-gw", "window-style"]),
+            global,
+            "{name}"
+        );
+        assert_eq!(
+            t.tmux(&["show-options", "-w", "window-style"]),
+            session,
+            "{name}"
+        );
+    }
+}
+
+/// `tde context --toggle` with no layout in the window opens the sidebar on its own
+/// and keeps that pane undimmed itself (the process in it does not: tde opened it).
+#[cfg(unix)]
+#[test]
+fn context_toggle_keeps_its_own_sidebar_undimmed() {
+    let dir = scratch("toggle-undim");
+    let config = dir.join("config.yaml");
+    fs::write(&config, "ui:\n  undim_sidebars: true\n").expect("write");
+    let Some(t) = PrivateTmux::start_sized("toggle-undim", "sleep 60", 200) else {
+        return;
+    };
+    t.tmux(&["set-option", "-w", "-t", "%0", "window-style", "fg=#585555"]);
+    let o = bin()
+        .arg("--config")
+        .arg(&config)
+        .args(["context", "--toggle"])
+        .env("HOME", &dir)
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .env("TMUX", t.tmux_var())
+        .env("TMUX_PANE", "%0")
+        .output()
+        .expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.tmux(&["list-panes", "-F", "#{pane_id} #{@tde-context}"]);
+    let sidebar = panes
+        .lines()
+        .find(|l| l.ends_with(" 1"))
+        .and_then(|l| l.split_whitespace().next())
+        .unwrap_or_else(|| panic!("no sidebar in {panes}"))
+        .to_owned();
+    let options = t.tmux(&["show-options", "-p", "-t", &sidebar]);
+    for option in ["window-style default", "window-active-style default"] {
+        assert!(
+            options.lines().any(|l| l.trim() == option),
+            "{option}: {options}"
+        );
+    }
+    assert!(
+        !t.tmux(&["show-options", "-p", "-t", "%0"])
+            .contains("window-style")
+    );
+}
+
+/// `tde status --line --follow` in a pane tde did not open undims it while it runs,
+/// and gives the pane its own style back when it stops, by `q` or `C-c`: unset
+/// when it had none, the user's own pane value when it had one.
+#[cfg(unix)]
+#[test]
+fn status_follow_in_a_hand_opened_pane_restores_its_style_on_exit() {
+    let dir = scratch("follow-restore");
+    let config = dir.join("config.yaml");
+    fs::write(&config, "ui:\n  undim_sidebars: true\n").expect("write");
+    let Some(t) = PrivateTmux::start_sized("follow-restore", "sleep 60", 120) else {
+        return;
+    };
+    let exe = fs::canonicalize(env!("CARGO_BIN_EXE_tde")).expect("tde");
+    // The shell waits for a line before it runs the bar, so a pane value can be set
+    // first, and stays after the bar stops, so the pane can be read then.
+    let cmd = format!(
+        "read go; {} --config {} status --line --follow --fake; echo stopped; sleep 60",
+        exe.display(),
+        config.display()
+    );
+    // `q`, and `C-c` (a key in raw mode, not a signal): both restore.
+    for (user, quit) in [(None, "q"), (Some("fg=red"), "q"), (Some("fg=red"), "C-c")] {
+        let pane = t
+            .tmux(&[
+                "split-window",
+                "-d",
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "-t",
+                "%0",
+                &cmd,
+            ])
+            .trim()
+            .to_owned();
+        if let Some(v) = user {
+            t.tmux(&["set-option", "-p", "-t", &pane, "window-style", v]);
+        }
+        let own = |option: &str| {
+            t.tmux(&["show-options", "-pqv", "-t", &pane, option])
+                .trim()
+                .to_owned()
+        };
+        t.tmux(&["send-keys", "-t", &pane, "go", "Enter"]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while own("window-style") != "default" || own("window-active-style") != "default" {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{user:?}: never undimmed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        t.tmux(&["send-keys", "-t", &pane, quit]);
+        t.wait_for(&pane, "stopped");
+        assert_eq!(own("window-style"), user.unwrap_or(""), "{user:?}");
+        assert_eq!(own("window-active-style"), "", "{user:?}");
+        t.tmux(&["kill-pane", "-t", &pane]);
     }
 }

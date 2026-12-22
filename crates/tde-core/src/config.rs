@@ -131,6 +131,12 @@ pub struct UiConfig {
     /// `false` draws a still glyph instead, and the surface redraws no more often
     /// than its data changes.
     pub motion: bool,
+    /// Whether tde's follow panes (the context sidebar and the `tde status --follow`
+    /// bar) keep their full colors when they lose focus (`true`, the default). Inside
+    /// tmux, tde sets those panes' own `window-style` and `window-active-style` to
+    /// `default` (pane options, at run time; no rc file is written), so a dim
+    /// inactive `window-style` leaves them alone. Every other pane keeps it.
+    pub undim_sidebars: bool,
 }
 
 impl Default for UiConfig {
@@ -138,6 +144,7 @@ impl Default for UiConfig {
         Self {
             week_start: WeekStart::default(),
             motion: true,
+            undim_sidebars: true,
         }
     }
 }

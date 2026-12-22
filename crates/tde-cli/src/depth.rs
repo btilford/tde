@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use tde_core::ColorDepth;
+use tde_core::{Background, BackgroundSetting, BackgroundSource, ColorDepth};
 
 use crate::ColorsArg;
 
@@ -23,6 +23,9 @@ const TMUX_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// What this run resolved, set by [`init`].
 static DEPTH: OnceLock<ColorDepth> = OnceLock::new();
+
+/// The background `auto` resolved to this run, set by [`background`].
+static BACKGROUND: OnceLock<(Option<Background>, BackgroundSource)> = OnceLock::new();
 
 /// Resolve the depth for this run, once, and warn about a bare `TERM`. Call it
 /// before a TUI starts. A second call changes nothing.
@@ -87,6 +90,34 @@ fn bare_term_warning(term: &str) -> String {
     )
 }
 
+/// The terminal's background for `setting` (`theme.background`): `dark` and
+/// `light` as they say, every call (a configure preview of a draft config may name
+/// another than the file); `auto` from the environment (`COLORFGBG`, else dark
+/// inside tmux and the terminal's own foreground outside it), read once a run
+/// ([`BackgroundSetting::resolve`]).
+pub(crate) fn background(setting: BackgroundSetting) -> Option<Background> {
+    background_why(setting).0
+}
+
+/// [`background`], with where it came from: what `tde theme --check` reports, so
+/// it lints the background the surfaces draw for, found the same way.
+pub(crate) fn background_why(setting: BackgroundSetting) -> (Option<Background>, BackgroundSource) {
+    background_with(setting, || {
+        *BACKGROUND.get_or_init(|| BackgroundSetting::Auto.resolve_why(|k| std::env::var(k).ok()))
+    })
+}
+
+/// [`background_why`], with `auto`'s answer from `auto`, asked only for `auto`.
+fn background_with(
+    setting: BackgroundSetting,
+    auto: impl FnOnce() -> (Option<Background>, BackgroundSource),
+) -> (Option<Background>, BackgroundSource) {
+    match setting {
+        BackgroundSetting::Auto => auto(),
+        explicit => explicit.resolve_why(|_| None),
+    }
+}
+
 /// `#{client_termfeatures}` of the tmux client this process runs in, or `None` when
 /// tmux cannot be asked: not installed, a dead server, no client, or too slow.
 fn tmux_client_features() -> Option<String> {
@@ -149,6 +180,34 @@ mod tests {
 
     fn never() -> Option<String> {
         panic!("tmux must not be asked");
+    }
+
+    /// An explicit `dark` or `light` is never cached: a later call with another
+    /// setting (a configure preview of a draft) gets its own answer, and only `auto`
+    /// reads the environment.
+    #[test]
+    fn only_auto_reads_the_cached_environment() {
+        let auto = || (Some(Background::Dark), BackgroundSource::TmuxFallback);
+        assert_eq!(
+            background_with(BackgroundSetting::Light, || panic!("not asked")),
+            (Some(Background::Light), BackgroundSource::Setting)
+        );
+        assert_eq!(
+            background_with(BackgroundSetting::Dark, || panic!("not asked")),
+            (Some(Background::Dark), BackgroundSource::Setting)
+        );
+        assert_eq!(
+            background_with(BackgroundSetting::Auto, auto),
+            (Some(Background::Dark), BackgroundSource::TmuxFallback)
+        );
+        // The process-wide one: after `auto` settled, `light` is still light.
+        let first = background(BackgroundSetting::Auto);
+        assert_eq!(
+            background(BackgroundSetting::Light),
+            Some(Background::Light)
+        );
+        assert_eq!(background(BackgroundSetting::Dark), Some(Background::Dark));
+        assert_eq!(background(BackgroundSetting::Auto), first);
     }
 
     #[test]
@@ -403,8 +462,10 @@ mod tests {
     /// longer matches fails the test: it is stale.
     #[test]
     fn no_surface_builds_a_theme_without_the_depth_rule() {
-        const EXCEPTIONS: [(&str, &str); 1] =
-            [("main.rs", "let theme = Theme::from_config(&config.theme);")];
+        const EXCEPTIONS: [(&str, &str); 1] = [(
+            "main.rs",
+            "let theme = Theme::from_config_on(&config.theme, Some(drawn.unwrap_or(own)));",
+        )];
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut bare = Vec::new();
         let mut used = [false; EXCEPTIONS.len()];
@@ -423,7 +484,9 @@ mod tests {
             let code = without_test_items(&text);
             let lines: Vec<&str> = code.lines().collect();
             for (n, line) in lines.iter().enumerate() {
-                if !line.contains("Theme::from_config(") {
+                // Both constructors: `from_config` knows no background, so a
+                // surface must take `from_config_on` through `terminal_theme`.
+                if !line.contains("Theme::from_config") {
                     continue;
                 }
                 let window = lines[n..lines.len().min(n + 3)].join(" ");
@@ -432,7 +495,9 @@ mod tests {
                     .position(|(f, l)| *f == name && line.trim() == *l);
                 if let Some(i) = exception {
                     used[i] = true;
-                } else if !window.contains(".for_depth(") {
+                } else if !window.contains(".for_depth(")
+                    || !line.contains("Theme::from_config_on(")
+                {
                     bare.push(format!("{name}:{}", n + 1));
                 }
             }

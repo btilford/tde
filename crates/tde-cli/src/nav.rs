@@ -1747,7 +1747,16 @@ fn open_nav(
     // A window since shrunk below the layout's minimum gets a nav of its own
     // instead, rather than an error and no nav.
     if let Some((name, layout)) = crate::layout::with_nav(&here, &config.layouts)
-        && crate::layout::try_apply(TOGGLE, tmux, window, &name, &layout, config_path)?.is_ok()
+        && crate::layout::try_apply(
+            TOGGLE,
+            tmux,
+            window,
+            &name,
+            &layout,
+            config_path,
+            config.ui.undim_sidebars,
+        )?
+        .is_ok()
     {
         for w in crate::layout::rex_settle_sizes(tmux, window, &[name], &config.layouts)? {
             eprintln!("{TOGGLE}: {w}");
@@ -1809,6 +1818,19 @@ mod tests {
             unreachable!()
         }
         fn resize(&self, _: &str, _: split::Split) -> Result<()> {
+            unreachable!()
+        }
+        fn undim(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn open_undimmed(
+            &self,
+            _: &str,
+            _: split::Split,
+            _: &[String],
+            _: &str,
+            _: &str,
+        ) -> Result<String> {
             unreachable!()
         }
         fn kill(&self, _: &str) -> Result<()> {

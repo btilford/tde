@@ -436,6 +436,11 @@ status:
 # theme:
 #   # `accent`
 #   accent:
+#   # Whether the terminal's background is `dark` or `light`, for tde's default
+#   # `text.body` and `text.muted`. `auto` (the default) reads `COLORFGBG`; when that
+#   # is unset, it is dark inside tmux and the terminal's own foreground outside it.
+#   # Values: auto, dark, light
+#   background:
 #   # `bg.*` tokens.
 #   bg:
 #     # The background of the focused section, inside its frame. Default `default`:
@@ -483,7 +488,8 @@ status:
 #   # `syntax.*` tokens: code in previews (a README, its code blocks). `default`
 #   # draws that kind as plain text.
 #   syntax:
-#     # Comments. Default `color247`, the muted grey.
+#     # Comments. Default the muted grey: `color247`, or `color240` on a light
+#     # background (as `text.muted`).
 #     comment:
 #     # Function names. Default magenta (ANSI 5).
 #     function:
@@ -497,6 +503,11 @@ status:
 #     type:
 #   # `text.*` tokens.
 #   text:
+#     # Body text, and every token set to `default` or `dim` as a foreground.
+#     # Default: `color252` on a dark background, `color235` on a light one (see
+#     # `theme.background`), an explicit color so tmux's inactive `window-style`
+#     # cannot grey it. `default` draws the terminal's own foreground.
+#     body:
 #     # Secondary text. Default `color247`, a grey (`text.selected` on the
 #     # selected row's fill).
 #     muted:
@@ -531,6 +542,12 @@ ui:
   # `false` draws a still glyph instead, and the surface redraws no more often
   # than its data changes.
   motion: true
+  # Whether tde's follow panes (the context sidebar and the `tde status --follow`
+  # bar) keep their full colors when they lose focus (`true`, the default). Inside
+  # tmux, tde sets those panes' own `window-style` and `window-active-style` to
+  # `default` (pane options, at run time; no rc file is written), so a dim
+  # inactive `window-style` leaves them alone. Every other pane keeps it.
+  undim_sidebars: true
   # The first day of the week in the date picker and in "this week": `monday`
   # (the default), `sunday` or `saturday`.
   # Values: monday, sunday, saturday

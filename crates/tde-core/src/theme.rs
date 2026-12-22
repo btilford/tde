@@ -27,6 +27,21 @@ pub const MIN_MUTED_CONTRAST: f64 = 4.5;
 /// wants `text.muted: color240` (7.1:1 on white).
 pub const DEFAULT_MUTED: Color = Color::Indexed(247);
 
+/// The default `text.body` on a dark background: 256-color slot 252, `#d0d0d0`, a
+/// near-white. 11:1 on Catppuccin Mocha's background and 13.6:1 on xterm's black.
+/// An explicit color, never the terminal's default foreground: tmux's inactive
+/// `window-style` remaps only the default, so text drawn in a slot stays as it is
+/// when the pane loses focus.
+pub const DARK_TEXT: Color = Color::Indexed(252);
+
+/// The default `text.body` on a light background: 256-color slot 235, `#262626`.
+/// 15:1 on white.
+pub const LIGHT_TEXT: Color = Color::Indexed(235);
+
+/// The default `text.muted` on a light background: 256-color slot 240, `#585858`,
+/// 7:1 on white. [`DEFAULT_MUTED`] is 2.7:1 there.
+pub const LIGHT_MUTED: Color = Color::Indexed(240);
+
 /// The default `status.silent`: 256-color slot 136, a dimmed yellow. Working is ANSI
 /// yellow; a silent agent is working that tde cannot see, so it is the same hue,
 /// darker. The glyph and the word tell them apart.
@@ -354,6 +369,125 @@ impl ColorDepth {
     }
 }
 
+/// Whether the terminal's background is dark or light: it decides tde's default
+/// `text.body` and `text.muted`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Background {
+    /// A dark background: near-white text ([`DARK_TEXT`]).
+    Dark,
+    /// A light background: near-black text ([`LIGHT_TEXT`]), a darker muted grey
+    /// ([`LIGHT_MUTED`]).
+    Light,
+}
+
+impl Background {
+    /// The background `COLORFGBG` names (`"15;0"`: foreground 15 on background 0),
+    /// as rxvt, Konsole and iTerm2 set it: the last field is the background's ANSI
+    /// index. 7 and 9 to 15 are light, the rest dark. `None` when it is unset or
+    /// does not read as a number.
+    pub fn from_colorfgbg(value: &str) -> Option<Self> {
+        let bg: u8 = value.rsplit(';').next()?.trim().parse().ok()?;
+        Some(if bg == 7 || (9..=15).contains(&bg) {
+            Self::Light
+        } else {
+            Self::Dark
+        })
+    }
+
+    /// The background a palette's own background color is: light when its relative
+    /// luminance is above the middle grey's, else dark. What `tde theme --check`
+    /// lints against when `theme.background` is `auto`.
+    pub fn of(background: Rgb) -> Self {
+        if background.luminance() > 0.18 {
+            Self::Light
+        } else {
+            Self::Dark
+        }
+    }
+}
+
+/// Where [`BackgroundSetting::resolve_why`] found the background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundSource {
+    /// `theme.background` names it.
+    Setting,
+    /// `COLORFGBG` says it.
+    Colorfgbg,
+    /// Nothing says it, and inside tmux an unknown background is taken as dark: a
+    /// guess, wrong on a light terminal.
+    TmuxFallback,
+    /// Nothing says it, outside tmux: surfaces keep the terminal's own foreground.
+    Unknown,
+}
+
+impl BackgroundSource {
+    /// Why, in a few words, for `tde theme --check`.
+    #[must_use]
+    pub const fn why(self) -> &'static str {
+        match self {
+            Self::Setting => "theme.background",
+            Self::Colorfgbg => "COLORFGBG",
+            Self::TmuxFallback => "inside tmux, no COLORFGBG: assumed",
+            Self::Unknown => "outside tmux, no COLORFGBG",
+        }
+    }
+}
+
+/// `theme.background`: `auto` (the default), `dark` or `light`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum BackgroundSetting {
+    /// Ask `COLORFGBG`. Otherwise, inside tmux, dark (as tmux itself treats an
+    /// unknown background); outside tmux, the terminal's own foreground. tmux's
+    /// `#{client_theme}` is not asked: it has been seen to say `light` for a dark
+    /// terminal.
+    #[default]
+    Auto,
+    /// A dark background.
+    Dark,
+    /// A light background.
+    Light,
+}
+
+impl BackgroundSetting {
+    /// Whether this is `auto`.
+    pub const fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    /// The background to draw for, from this setting and the environment `var`.
+    /// `None` means the terminal's own foreground: `auto` outside tmux, where
+    /// nothing remaps it and nothing said.
+    pub fn resolve(self, var: impl Fn(&str) -> Option<String>) -> Option<Background> {
+        self.resolve_why(var).0
+    }
+
+    /// [`BackgroundSetting::resolve`], with where the answer came from.
+    pub fn resolve_why(
+        self,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> (Option<Background>, BackgroundSource) {
+        match self {
+            Self::Dark => (Some(Background::Dark), BackgroundSource::Setting),
+            Self::Light => (Some(Background::Light), BackgroundSource::Setting),
+            Self::Auto => {
+                if let Some(bg) = var("COLORFGBG")
+                    .as_deref()
+                    .and_then(Background::from_colorfgbg)
+                {
+                    return (Some(bg), BackgroundSource::Colorfgbg);
+                }
+                // Inside tmux, tmux's own rule: an unknown background is dark.
+                if var("TMUX").is_some_and(|t| !t.is_empty()) {
+                    (Some(Background::Dark), BackgroundSource::TmuxFallback)
+                } else {
+                    (None, BackgroundSource::Unknown)
+                }
+            }
+        }
+    }
+}
+
 impl Color {
     /// The color as a terminal of `depth` draws it: an RGB color on a 256-color
     /// terminal is the nearest slot of its palette ([`Rgb::nearest_256`]); at
@@ -412,6 +546,21 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// What `tde theme --check` lints against when it finds no palette: xterm's
+    /// colors on `bg`, black text on white for a light one. A stand-in, not the
+    /// terminal's own palette.
+    #[must_use]
+    pub fn stand_in(bg: Background) -> Self {
+        match bg {
+            Background::Dark => Self::XTERM,
+            Background::Light => Self {
+                foreground: Self::XTERM.ansi[0],
+                background: Self::XTERM.ansi[15],
+                ..Self::XTERM
+            },
+        }
+    }
+
     /// xterm's stock palette: the reference `tde theme --check` uses when it is given
     /// no palette, so a theme is linted against something real rather than nothing.
     pub const XTERM: Self = Self {
@@ -585,6 +734,11 @@ pub struct Theme {
     /// `mark`: a bookmark's mark letter, in the bookmarks pane and on bookmarked
     /// rows (decision 31). Yellow by default.
     pub mark: Color,
+    /// `text.body`: body text, and every foreground a token draws as `default` or
+    /// `dim`. An explicit color by default ([`DARK_TEXT`], [`LIGHT_TEXT`]), so
+    /// tmux's inactive `window-style` cannot grey it; `default` draws the
+    /// terminal's own foreground.
+    pub text: Color,
     /// `text.muted`
     pub text_muted: Color,
     /// `bg.selected`: the selected row.
@@ -598,7 +752,8 @@ pub struct Theme {
     /// a palette-colored fill is the worst case for legibility; the state glyph
     /// still tells states apart. The default foreground by default.
     pub text_selected: Color,
-    /// `syntax.comment`: Comments. Default `color247`, the muted grey.
+    /// `syntax.comment`: Comments. Default the muted grey: `color247`, or `color240` on a
+    /// light background (as `text.muted`).
     pub syntax_comment: Color,
     /// `syntax.keyword`: Keywords and storage (`fn`, `let`, `if`). Default blue (ANSI 4).
     pub syntax_keyword: Color,
@@ -630,7 +785,23 @@ impl Default for Theme {
     /// not vanish into the fill. Status colors follow decision 50: blocked
     /// and error share red and differ by glyph, working is yellow, done is green.
     fn default() -> Self {
+        Self::on(None)
+    }
+}
+
+impl Theme {
+    /// The default theme for a terminal whose background is `bg`: `text.body` is
+    /// [`DARK_TEXT`] or [`LIGHT_TEXT`], and `text.muted` [`LIGHT_MUTED`] on a light
+    /// one. `None` (the background is unknown) draws `text.body` in the terminal's
+    /// own foreground, as [`Theme::default`] does.
+    pub fn on(bg: Option<Background>) -> Self {
+        let (text, text_muted) = match bg {
+            None => (Color::Default, DEFAULT_MUTED),
+            Some(Background::Dark) => (DARK_TEXT, DEFAULT_MUTED),
+            Some(Background::Light) => (LIGHT_TEXT, LIGHT_MUTED),
+        };
         Self {
+            text,
             status_blocked: Color::Ansi(1),
             status_done: Color::Ansi(2),
             status_working: Color::Ansi(3),
@@ -645,13 +816,14 @@ impl Default for Theme {
             accent: Color::Ansi(5),
             selection: Color::Default,
             mark: Color::Ansi(3),
-            text_muted: DEFAULT_MUTED,
+            text_muted,
             bg_selected: Color::Inverse,
             bg_focus: Color::Default,
             text_selected: Color::Default,
             // Syntax colors in previews: the palette's own, so they follow the
-            // terminal's light or dark scheme; comments in the muted grey.
-            syntax_comment: DEFAULT_MUTED,
+            // terminal's light or dark scheme; comments in the muted grey, the light
+            // one on a light background.
+            syntax_comment: text_muted,
             // Off the colors that mean something else here: magenta is the accent
             // (a Markdown heading), yellow is working and dirty. Numbers share cyan
             // with types; functions take magenta, never on a heading's line.
@@ -683,16 +855,25 @@ pub struct Finding {
     pub advisory: bool,
 }
 
-impl fmt::Display for Finding {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
+impl Finding {
+    /// What was measured, without the advice [`Display`](fmt::Display) adds to a
+    /// default: for a stand-in palette, where "your palette" would be wrong.
+    #[must_use]
+    pub fn measured(&self) -> String {
+        let mut s = format!(
             "{} on {} is {:.2}:1, needs at least {:.1}:1",
             self.fg, self.bg, self.ratio, self.min
-        )?;
+        );
         if self.estimate {
-            f.write_str(" (dim, estimated)")?;
+            s.push_str(" (dim, estimated)");
         }
+        s
+    }
+}
+
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.measured())?;
         if self.advisory {
             f.write_str(" (tde's default; set it to a color that reads on your palette)")?;
         }
@@ -715,7 +896,7 @@ impl Theme {
     }
 
     /// Every token with its color, in display order.
-    pub fn tokens(&self) -> [(&'static str, Color); 22] {
+    pub fn tokens(&self) -> [(&'static str, Color); 23] {
         [
             ("status.blocked", self.status_blocked),
             ("status.done", self.status_done),
@@ -729,6 +910,7 @@ impl Theme {
             ("accent", self.accent),
             ("selection", self.selection),
             ("mark", self.mark),
+            ("text.body", self.text),
             ("text.muted", self.text_muted),
             ("bg.selected", self.bg_selected),
             ("bg.focus", self.bg_focus),
@@ -742,9 +924,16 @@ impl Theme {
         ]
     }
 
-    /// The default theme with the config's overrides applied.
+    /// The default theme with the config's overrides applied, for an unknown
+    /// background ([`Theme::from_config_on`] with `None`).
     pub fn from_config(config: &ThemeConfig) -> Self {
-        let mut t = Self::default();
+        Self::from_config_on(config, None)
+    }
+
+    /// The default theme for background `bg` ([`Theme::on`]) with the config's
+    /// overrides applied.
+    pub fn from_config_on(config: &ThemeConfig, bg: Option<Background>) -> Self {
+        let mut t = Self::on(bg);
         let set = |slot: &mut Color, v: Option<Color>| {
             if let Some(c) = v {
                 *slot = c;
@@ -762,6 +951,7 @@ impl Theme {
         set(&mut t.accent, config.accent);
         set(&mut t.selection, config.selection);
         set(&mut t.mark, config.mark);
+        set(&mut t.text, config.text.body);
         set(&mut t.text_muted, config.text.muted);
         set(&mut t.bg_selected, config.bg.selected);
         set(&mut t.bg_focus, config.bg.focus);
@@ -803,8 +993,39 @@ impl Theme {
     /// [`ThemeConfig::set_names`] names them): a default 256-color token the user did
     /// not set is an advisory finding, and one they set is a failure.
     pub fn check_with(&self, palette: &Palette, set: &[&str]) -> Vec<Finding> {
+        // `default` and `dim` as a foreground are drawn in `text.body`.
+        let drawn = Palette {
+            foreground: self.text.resolve(palette, Layer::Foreground),
+            ..palette.clone()
+        };
+        let palette = &drawn;
         let selected = self.bg_selected.resolve(palette, Layer::Background);
+        // A finding is advisory (a warning, never a failure) when every color in it
+        // is tde's own default: only a color you set fails the check. `default` and
+        // `dim` are drawn in `text.body`, so they are yours when `text.body` is.
+        let tde_default =
+            |name: &str, color: Color| !set.contains(&name) && self_default_is(name, color);
+        let body_default = tde_default("text.body", self.text);
+        let drawn_default = |name: &str, color: Color| {
+            tde_default(name, color)
+                && (body_default || !matches!(color, Color::Default | Color::Dim))
+        };
         let mut out = Vec::new();
+        // Body text, when it is a color of its own: tde's default is fixed RGB, so a
+        // dark default on a light palette is a warning that names the fix.
+        if !matches!(self.text, Color::Default | Color::Dim | Color::Inverse) {
+            out.push(Finding {
+                fg: "text.body",
+                bg: "terminal background",
+                ratio: self
+                    .text
+                    .resolve(palette, Layer::Foreground)
+                    .contrast(palette.background),
+                min: MIN_MUTED_CONTRAST,
+                estimate: false,
+                advisory: body_default,
+            });
+        }
         for (name, color) in [
             ("text.muted", self.text_muted),
             ("status.quiet", self.status_quiet),
@@ -821,11 +1042,9 @@ impl Theme {
                     MIN_MUTED_CONTRAST
                 },
                 estimate: color.is_dim(),
-                // tde's own grey is fixed RGB: on a light palette it is a warning
-                // until you set a darker one.
-                advisory: !set.contains(&name)
-                    && matches!(color, Color::Indexed(_))
-                    && self_default_is(name, color),
+                // tde's own grey is fixed RGB, and its `dim` is the body text
+                // halved: on the wrong palette a warning until you set one.
+                advisory: drawn_default(name, color),
             });
         }
         for (name, color) in self.tokens() {
@@ -840,7 +1059,7 @@ impl Theme {
                         .contrast(palette.background),
                     min: MIN_DIM_CONTRAST,
                     estimate: false,
-                    advisory: !set.contains(&name) && self_default_is(name, color),
+                    advisory: tde_default(name, color),
                 });
             }
         }
@@ -859,7 +1078,8 @@ impl Theme {
                 .contrast(selected),
             min: MIN_MUTED_CONTRAST,
             estimate: false,
-            advisory: false,
+            advisory: drawn_default("text.selected", self.text_selected)
+                && tde_default("bg.selected", self.bg_selected),
         });
         out.push(Finding {
             fg: "bg.selected",
@@ -867,12 +1087,12 @@ impl Theme {
             ratio: selected.contrast(palette.background),
             min: MIN_SELECTED_FILL_CONTRAST,
             estimate: false,
-            advisory: false,
+            advisory: tde_default("bg.selected", self.bg_selected),
         });
         // Inside the focused section the text sits on `bg.focus`, when it fills.
         if self.has_focus_fill() {
             let fill = self.bg_focus.resolve(palette, Layer::Background);
-            for (name, color) in [("text", Color::Default), ("text.muted", self.text_muted)] {
+            for (name, color) in [("text.body", self.text), ("text.muted", self.text_muted)] {
                 out.push(Finding {
                     fg: name,
                     bg: "bg.focus",
@@ -911,6 +1131,7 @@ impl Theme {
             &mut self.accent,
             &mut self.selection,
             &mut self.mark,
+            &mut self.text,
             &mut self.text_muted,
             &mut self.bg_selected,
             &mut self.bg_focus,
@@ -940,6 +1161,24 @@ impl Theme {
     /// and `error` share a color on purpose (decision 50: they differ by glyph) and
     /// are not compared.
     pub fn similar(&self, palette: &Palette) -> Vec<Similar> {
+        self.similar_with(palette, &[])
+    }
+
+    /// [`Theme::similar`], knowing which tokens the config `set`: a pair of tde's
+    /// own defaults drawn in the body text (`status.idle` and `status.quiet`, the
+    /// text and its dim, told apart by the attribute on purpose) is marked
+    /// [`Similar::defaults`], a note rather than a warning. Default ANSI colors a
+    /// palette squeezes together stay a warning: that is the palette's to fix.
+    #[must_use]
+    pub fn similar_with(&self, palette: &Palette, set: &[&str]) -> Vec<Similar> {
+        // `default` and `dim` as a foreground are drawn in `text.body`.
+        let drawn = Palette {
+            foreground: self.text.resolve(palette, Layer::Foreground),
+            ..palette.clone()
+        };
+        let palette = &drawn;
+        let own = |n: &str, c: Color| !set.contains(&n) && self_default_is(n, c);
+        let body = own("text.body", self.text);
         let fg = |c: Color| c.resolve(palette, Layer::Foreground);
         let mut pairs: Vec<(&'static str, Color, &'static str, Color)> =
             vec![("selection", self.selection, "accent", self.accent)];
@@ -959,7 +1198,17 @@ impl Theme {
             .into_iter()
             .filter_map(|(a, ca, b, cb)| {
                 let distance = fg(ca).distance(fg(cb));
-                (distance < SIMILAR_DISTANCE).then_some(Similar { a, b, distance })
+                (distance < SIMILAR_DISTANCE).then_some(Similar {
+                    a,
+                    b,
+                    distance,
+                    defaults: body
+                        && own(a, ca)
+                        && own(b, cb)
+                        && [ca, cb]
+                            .iter()
+                            .all(|c| matches!(c, Color::Default | Color::Dim)),
+                })
             })
             .collect();
         if self.has_focus_fill() {
@@ -970,6 +1219,7 @@ impl Theme {
                     a: "bg.focus",
                     b: "bg.selected",
                     distance,
+                    defaults: false,
                 });
             }
         }
@@ -980,10 +1230,14 @@ impl Theme {
 /// Whether `color` is what tde's own default theme sets for `token`: the user did not
 /// choose it.
 fn self_default_is(token: &str, color: Color) -> bool {
-    Theme::default()
-        .tokens()
-        .iter()
-        .any(|(n, c)| *n == token && *c == color)
+    [None, Some(Background::Dark), Some(Background::Light)]
+        .into_iter()
+        .any(|bg| {
+            Theme::on(bg)
+                .tokens()
+                .iter()
+                .any(|(n, c)| *n == token && *c == color)
+        })
 }
 
 /// Two tokens that resolve to nearly the same color: a warning, not a failure.
@@ -995,6 +1249,9 @@ pub struct Similar {
     pub b: &'static str,
     /// Their distance in RGB.
     pub distance: f64,
+    /// Both are tde's defaults drawn in the body text (`default`, `dim`), told
+    /// apart by the dim attribute: a note, not a warning.
+    pub defaults: bool,
 }
 
 impl fmt::Display for Similar {
@@ -1018,6 +1275,11 @@ pub struct ThemeConfig {
     /// directory. Read only, never written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub palette: Option<String>,
+    /// Whether the terminal's background is `dark` or `light`, for tde's default
+    /// `text.body` and `text.muted`. `auto` (the default) reads `COLORFGBG`; when that
+    /// is unset, it is dark inside tmux and the terminal's own foreground outside it.
+    #[serde(skip_serializing_if = "BackgroundSetting::is_auto")]
+    pub background: BackgroundSetting,
     /// `status.*` tokens.
     pub status: StatusColors,
     /// `border.*` tokens.
@@ -1042,7 +1304,7 @@ pub struct ThemeConfig {
 
 impl ThemeConfig {
     /// Every token the config sets, with its key as written (`status.silent`).
-    fn set_tokens(&self) -> [(&'static str, Option<Color>); 22] {
+    fn set_tokens(&self) -> [(&'static str, Option<Color>); 23] {
         [
             ("status.blocked", self.status.blocked),
             ("status.done", self.status.done),
@@ -1056,6 +1318,7 @@ impl ThemeConfig {
             ("accent", self.accent),
             ("selection", self.selection),
             ("mark", self.mark),
+            ("text.body", self.text.body),
             ("text.muted", self.text.muted),
             ("bg.selected", self.bg.selected),
             ("bg.focus", self.bg.focus),
@@ -1153,6 +1416,12 @@ pub struct BorderColors {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextColors {
+    /// Body text, and every token set to `default` or `dim` as a foreground.
+    /// Default: `color252` on a dark background, `color235` on a light one (see
+    /// `theme.background`), an explicit color so tmux's inactive `window-style`
+    /// cannot grey it. `default` draws the terminal's own foreground.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<Color>,
     /// Secondary text. Default `color247`, a grey (`text.selected` on the
     /// selected row's fill).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1180,7 +1449,8 @@ pub struct BgColors {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct SyntaxColors {
-    /// Comments. Default `color247`, the muted grey.
+    /// Comments. Default the muted grey: `color247`, or `color240` on a light
+    /// background (as `text.muted`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<Color>,
     /// Keywords and storage (`fn`, `let`, `if`). Default blue (ANSI 4).
@@ -1203,6 +1473,130 @@ pub struct SyntaxColors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vars<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    #[test]
+    fn colorfgbg_names_the_background_by_its_last_field() {
+        assert_eq!(Background::from_colorfgbg("15;0"), Some(Background::Dark));
+        assert_eq!(Background::from_colorfgbg("0;15"), Some(Background::Light));
+        assert_eq!(
+            Background::from_colorfgbg("0;default;7"),
+            Some(Background::Light)
+        );
+        assert_eq!(Background::from_colorfgbg("7;8"), Some(Background::Dark));
+        assert_eq!(Background::from_colorfgbg("default"), None);
+        assert_eq!(Background::from_colorfgbg(""), None);
+        assert_eq!(Background::of(Rgb(0xff, 0xff, 0xff)), Background::Light);
+        assert_eq!(Background::of(Rgb(0x1e, 0x1e, 0x2e)), Background::Dark);
+    }
+
+    #[test]
+    fn auto_background_reads_colorfgbg_and_is_dark_only_inside_tmux() {
+        let tmux = ("TMUX", "/private/sock,1,0");
+        let auto = BackgroundSetting::Auto;
+        assert_eq!(
+            auto.resolve(vars(&[])),
+            None,
+            "outside tmux: the terminal's"
+        );
+        assert_eq!(
+            auto.resolve(vars(&[("COLORFGBG", "0;15"), tmux])),
+            Some(Background::Light),
+            "COLORFGBG first"
+        );
+        assert_eq!(
+            auto.resolve(vars(&[tmux])),
+            Some(Background::Dark),
+            "tmux's own rule: unknown is dark"
+        );
+        assert_eq!(
+            auto.resolve(vars(&[("TMUX", "")])),
+            None,
+            "an empty $TMUX is not tmux"
+        );
+        for (set, want) in [
+            (BackgroundSetting::Dark, Background::Dark),
+            (BackgroundSetting::Light, Background::Light),
+        ] {
+            assert_eq!(
+                set.resolve(vars(&[("COLORFGBG", "15;0"), tmux])),
+                Some(want)
+            );
+        }
+    }
+
+    #[test]
+    fn text_body_is_explicit_on_a_known_background_and_the_users_own_wins() {
+        assert_eq!(Theme::on(None).text, Color::Default);
+        let dark = Theme::on(Some(Background::Dark));
+        assert_eq!((dark.text, dark.text_muted), (DARK_TEXT, DEFAULT_MUTED));
+        let light = Theme::on(Some(Background::Light));
+        assert_eq!((light.text, light.text_muted), (LIGHT_TEXT, LIGHT_MUTED));
+        assert_eq!(light.syntax_comment, LIGHT_MUTED);
+        assert_eq!(dark.syntax_comment, DEFAULT_MUTED);
+        let config: ThemeConfig =
+            serde_saphyr::from_str("background: light\ntext:\n  body: default\n").expect("yaml");
+        assert_eq!(config.background, BackgroundSetting::Light);
+        let t = Theme::from_config_on(&config, Some(Background::Light));
+        assert_eq!((t.text, t.text_muted), (Color::Default, LIGHT_MUTED));
+        let hex: ThemeConfig =
+            serde_saphyr::from_str("text:\n  body: \"#e0e0e0\"\n").expect("yaml");
+        let t =
+            Theme::from_config_on(&hex, Some(Background::Dark)).for_depth(ColorDepth::Indexed256);
+        assert!(matches!(t.text, Color::Indexed(_)), "{:?}", t.text);
+    }
+
+    #[test]
+    fn the_light_defaults_read_on_white_and_the_dark_ones_warn_there() {
+        let white = Palette {
+            foreground: Rgb(0, 0, 0),
+            background: Rgb(0xff, 0xff, 0xff),
+            ..Palette::XTERM
+        };
+        let light = Theme::on(Some(Background::Light)).check(&white);
+        assert!(
+            !light
+                .iter()
+                .any(|f| matches!(f.fg, "text.body" | "text.muted" | "syntax.comment")),
+            "{light:?}"
+        );
+        // Dark defaults on a light terminal: a warning naming the token, not a failure.
+        let dark = Theme::on(Some(Background::Dark)).check(&white);
+        let body = dark
+            .iter()
+            .find(|f| f.fg == "text.body")
+            .expect("text.body");
+        assert!(body.advisory, "{body:?}");
+        // A body color you set that does not read fails.
+        let set = Theme {
+            text: Color::Indexed(255),
+            ..Theme::on(Some(Background::Dark))
+        }
+        .check_with(&white, &["text.body"]);
+        assert!(
+            set.iter().any(|f| f.fg == "text.body" && !f.advisory),
+            "{set:?}"
+        );
+        // Dark defaults on a dark palette: muted is not dimmed twice and reads.
+        let mocha = Palette {
+            background: Rgb(0x1e, 0x1e, 0x2e),
+            ..Palette::XTERM
+        };
+        let ok = Theme::on(Some(Background::Dark)).check(&mocha);
+        assert!(
+            !ok.iter()
+                .any(|f| f.fg == "text.body" || f.fg == "text.muted"),
+            "{ok:?}"
+        );
+    }
 
     #[test]
     fn default_theme_uses_only_terminal_colors_and_the_dim_yellow() {
@@ -1494,7 +1888,7 @@ mod tests {
         let config = ThemeConfig {
             text: TextColors {
                 muted: Some(Color::Ansi(7)),
-                selected: None,
+                ..TextColors::default()
             },
             status: StatusColors {
                 quiet: Some(Color::Ansi(8)),
@@ -1578,6 +1972,61 @@ mod tests {
             .expect("reported");
         assert_eq!(m.min, MIN_MUTED_CONTRAST);
         assert!(!m.estimate);
+    }
+
+    /// Only a color you set fails: a finding made of tde's defaults alone is
+    /// advisory, `text.selected` on `bg.selected` and the dim `status.quiet`
+    /// included, until you set one of its colors (`text.body` counts for `default`
+    /// and `dim`).
+    #[test]
+    fn a_finding_of_defaults_only_is_advisory() {
+        // tde's dark defaults on white: poor, but tde's.
+        let white = Palette::stand_in(Background::Light);
+        let dark = Theme::on(Some(Background::Dark));
+        let findings = dark.check_with(&white, &[]);
+        assert!(!findings.is_empty());
+        assert!(findings.iter().all(|f| f.advisory), "{findings:?}");
+        // `text.body` set: what is drawn in it is yours.
+        let findings = dark.check_with(&white, &["text.body"]);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.fg == "status.quiet" && !f.advisory),
+            "{findings:?}"
+        );
+        // A selected-row color set: that pair is yours.
+        let findings = dark.check_with(&white, &["text.selected"]);
+        let selected = findings.iter().find(|f| f.fg == "text.selected");
+        assert!(selected.is_none_or(|f| !f.advisory), "{findings:?}");
+    }
+
+    /// `status.idle` and `status.quiet` are the body text and its dim on purpose:
+    /// close in color, a note. Default ANSI colors a palette squeezes together stay
+    /// a warning.
+    #[test]
+    fn body_text_and_its_dim_are_a_note_not_a_warning() {
+        let flat = Palette {
+            ansi: [Rgb(0x80, 0x80, 0x80); 16],
+            foreground: Rgb(0x80, 0x80, 0x80),
+            background: Rgb(0x80, 0x80, 0x80),
+        };
+        let all = Theme::on(None).similar_with(&flat, &[]);
+        let pair = |a: &str, b: &str| all.iter().find(|w| (w.a, w.b) == (a, b));
+        assert!(
+            pair("status.idle", "status.quiet").is_some_and(|w| w.defaults),
+            "{all:?}"
+        );
+        assert!(
+            pair("status.blocked", "status.done").is_some_and(|w| !w.defaults),
+            "{all:?}"
+        );
+        // Set one of them: a warning again.
+        let set = Theme::on(None).similar_with(&flat, &["status.quiet"]);
+        assert!(
+            set.iter()
+                .any(|w| (w.a, w.b) == ("status.idle", "status.quiet") && !w.defaults),
+            "{set:?}"
+        );
     }
 
     #[test]
@@ -1822,7 +2271,7 @@ mod tests {
             bg_focus: Color::Indexed(252),
             ..Theme::default()
         };
-        assert_eq!(on_focus(&light), vec!["text", "text.muted"]);
+        assert_eq!(on_focus(&light), vec!["text.body", "text.muted"]);
         // A dim muted is held to the dim floor, as an estimate.
         let dim = Theme {
             text_muted: Color::Dim,

@@ -41,6 +41,38 @@ The status bar runs in [follow mode](status.md#follow-mode): it stays, redraws i
 place and follows the pane focused in its window. tde never sets the tmux or Rex
 status line (decision 45). The bar is always a pane of its own.
 
+## Unfocused panes
+
+The sidebar and the status bar follow another pane, so they are read while focus is
+elsewhere. A tmux `window-style` that dims inactive panes (`fg=#585555`, say, to match
+a window manager) would grey them nearly all the time. So in tmux, when `apply` (or
+`tde context --toggle`) opens either, or finds it open, tde sets that pane's own
+`window-style` and `window-active-style` to `default`: pane options set at run time
+(`set-option -p`), never the window's or the session's, and never an rc file. The nav
+and your own panes keep the window's style. `tde context` and
+`tde status --follow` do the same for their own pane when they start inside tmux, so
+a sidebar you opened by hand is covered too. When one of them stops (`q`, `C-c`, an
+error), it puts back the pane's own style as it found it. If it is killed by a signal
+instead (`kill`, `tmux respawn-pane -k`), a pane that outlives it stays undimmed; run
+`tmux set-option -pu window-style` and `-pu window-active-style` in that pane to undo
+it.
+
+`ui.undim_sidebars: false` turns this off:
+
+```yaml
+ui:
+  undim_sidebars: false
+```
+
+Inside tmux, text in every tde pane, the nav included, is drawn in an explicit color
+(`theme.text.body`, [config.md](config.md#theme)), which tmux's inactive style does not
+remap, so an unfocused nav or portal keeps its text readable either way. Outside tmux
+that holds when the background is known (`theme.background`, or `COLORFGBG`);
+otherwise tde keeps the terminal's own foreground, which nothing there remaps.
+
+Rex fades unfocused panes by opacity, a setting of the app (Settings, Interface,
+Inactive Panes), not a remap of the default color: tde neither sets nor overrides it.
+
 ## Applying twice, and closing
 
 Each pane a layout opens carries a mark (the tmux pane option `@tde-layout`, set to

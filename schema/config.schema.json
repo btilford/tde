@@ -164,6 +164,26 @@
         }
       ]
     },
+    "BackgroundSetting": {
+      "description": "`theme.background`: `auto` (the default), `dark` or `light`.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Ask `COLORFGBG`. Otherwise, inside tmux, dark (as tmux itself treats an\nunknown background); outside tmux, the terminal's own foreground. tmux's\n`#{client_theme}` is not asked: it has been seen to say `light` for a dark\nterminal.",
+          "type": "string"
+        },
+        {
+          "const": "dark",
+          "description": "A dark background.",
+          "type": "string"
+        },
+        {
+          "const": "light",
+          "description": "A light background.",
+          "type": "string"
+        }
+      ]
+    },
     "BgColors": {
       "additionalProperties": false,
       "description": "`theme.bg`",
@@ -2339,7 +2359,7 @@
               "type": "null"
             }
           ],
-          "description": "Comments. Default `color247`, the muted grey."
+          "description": "Comments. Default the muted grey: `color247`, or `color240` on a light\nbackground (as `text.muted`)."
         },
         "function": {
           "anyOf": [
@@ -2403,6 +2423,17 @@
       "additionalProperties": false,
       "description": "`theme.text`",
       "properties": {
+        "body": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Body text, and every token set to `default` or `dim` as a foreground.\nDefault: `color252` on a dark background, `color235` on a light one (see\n`theme.background`), an explicit color so tmux's inactive `window-style`\ncannot grey it. `default` draws the terminal's own foreground."
+        },
         "muted": {
           "anyOf": [
             {
@@ -2442,6 +2473,10 @@
             }
           ],
           "description": "`accent`"
+        },
+        "background": {
+          "$ref": "#/$defs/BackgroundSetting",
+          "description": "Whether the terminal's background is `dark` or `light`, for tde's default\n`text.body` and `text.muted`. `auto` (the default) reads `COLORFGBG`; when that\nis unset, it is dark inside tmux and the terminal's own foreground outside it."
         },
         "bg": {
           "$ref": "#/$defs/BgColors",
@@ -2528,6 +2563,11 @@
         "motion": {
           "default": true,
           "description": "Whether a section still loading turns its spinner (`true`, the default).\n`false` draws a still glyph instead, and the surface redraws no more often\nthan its data changes.",
+          "type": "boolean"
+        },
+        "undim_sidebars": {
+          "default": true,
+          "description": "Whether tde's follow panes (the context sidebar and the `tde status --follow`\nbar) keep their full colors when they lose focus (`true`, the default). Inside\ntmux, tde sets those panes' own `window-style` and `window-active-style` to\n`default` (pane options, at run time; no rc file is written), so a dim\ninactive `window-style` leaves them alone. Every other pane keeps it.",
           "type": "boolean"
         },
         "week_start": {
@@ -2918,6 +2958,7 @@
       "$ref": "#/$defs/UiConfig",
       "default": {
         "motion": true,
+        "undim_sidebars": true,
         "week_start": "monday"
       },
       "description": "Display settings shared by every surface: `ui.week_start`, `ui.motion`."

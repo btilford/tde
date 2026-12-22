@@ -150,6 +150,13 @@ fn follow(
         // Wake on the daemon's `changed` lines, instead of the interval alone.
         crate::feed::start(config_path);
     }
+    // The bar is read while focus is elsewhere: keep it out of a dim inactive
+    // `window-style`, whoever opened its pane. A failure is not shown: stderr is
+    // this same row, and the bar still draws (dimmed).
+    // Its pane's own style comes back when the bar stops.
+    let _undimmed = crate::split::undim_own_pane(config.ui.undim_sidebars)
+        .ok()
+        .flatten();
     let color = std::env::var_os("NO_COLOR").is_none();
     // One process for the whole follow, so tmux is asked once, not per refresh.
     let depth = crate::depth::init_quiet(args.colors);
@@ -509,6 +516,17 @@ fn sgr(color: Color) -> String {
     }
 }
 
+/// The SGR sequence that draws a foreground token: `default` and `dim` are
+/// `text.body` (dim with its attribute), an explicit color unless `text.body` is
+/// `default`, so tmux's inactive `window-style` cannot grey the bar.
+fn fg_sgr(theme: &Theme, color: Color) -> String {
+    match color {
+        Color::Default => sgr(theme.text),
+        Color::Dim => format!("{}\x1b[2m", sgr(theme.text)),
+        c => sgr(c),
+    }
+}
+
 const fn tone_color(theme: &Theme, tone: Tone) -> Color {
     match tone {
         Tone::Plain => Color::Default,
@@ -524,7 +542,7 @@ const fn tone_color(theme: &Theme, tone: Tone) -> Color {
 /// The SGR sequence for a tone: its color, and reverse video for the chip, so the
 /// `status.blocked` color is the chip's fill (as `inverse` draws `bg.selected`).
 fn tone_sgr(theme: &Theme, tone: Tone) -> String {
-    let on = sgr(tone_color(theme, tone));
+    let on = fg_sgr(theme, tone_color(theme, tone));
     if tone == Tone::Chip {
         format!("{on}\x1b[7m")
     } else {
@@ -705,6 +723,28 @@ mod tests {
         );
         assert_eq!(followed(None, own.clone(), &mut last), Some(pane("%1")));
         assert_eq!(followed(Some(pane("%2")), own, &mut last), Some(pane("%2")));
+    }
+
+    /// With an explicit `text.body`, plain and dim text carry it, so tmux's inactive
+    /// `window-style` (which remaps only the default foreground) cannot grey the bar.
+    #[test]
+    fn plain_and_dim_text_take_text_body() {
+        let theme = Theme::on(Some(tde_core::Background::Dark));
+        assert_eq!(fg_sgr(&theme, Color::Default), "\x1b[38;5;252m");
+        assert_eq!(fg_sgr(&theme, Color::Dim), "\x1b[38;5;252m\x1b[2m");
+        assert_eq!(fg_sgr(&theme, Color::Ansi(1)), "\x1b[31m");
+        let spans = status_bar::fit(&Bar::default(), 40, tde_core::IconSet::Unicode);
+        let got = styled(&spans, &theme);
+        assert!(!got.is_empty());
+        // Every visible span is drawn in a color of its own.
+        for s in spans.iter().filter(|s| !s.text.trim().is_empty()) {
+            assert!(
+                !fg_sgr(&theme, tone_color(&theme, s.tone)).is_empty(),
+                "{s:?}"
+            );
+        }
+        // `text.body: default` keeps the terminal's own foreground.
+        assert_eq!(fg_sgr(&Theme::default(), Color::Default), "");
     }
 
     #[test]

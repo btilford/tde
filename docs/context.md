@@ -161,6 +161,10 @@ closes that one; with a layout applied and its sidebar closed it runs the whole 
 the layout you closed (the nav, say) comes back too; and `tde layout apply` takes a sidebar the toggle opened for its own.
 `tde layout apply dev` opens it with the nav and the status bar.
 
+In tmux the sidebar keeps its full colors when unfocused, whatever the window's
+inactive `window-style` (`ui.undim_sidebars`, on by default: see
+[layouts.md](layouts.md#unfocused-panes)).
+
 `--toggle` works in tmux and Rex ([layouts.md](layouts.md#multiplexers) says how Rex
 sizes it). In Rex the export binds the action `tde_context`, which your `keys.lua`
 defines beside `tde_nav`.

@@ -100,6 +100,7 @@ pub fn run(config_path: &Path, args: &LayoutArgs) -> Result<ExitCode> {
                 name,
                 &layout,
                 config_path,
+                config.ui.undim_sidebars,
             )?;
             // Rex keeps a split's ratio: the panes that were there get their own size
             // back after the splits (RexPanes keeps what each one had).
@@ -164,9 +165,10 @@ pub(crate) fn apply_here(
     name: &str,
     layout: &Layout,
     config_path: &Path,
+    undim: bool,
 ) -> Result<ExitCode> {
     Ok(
-        match try_apply(what, tmux, window, name, layout, config_path)? {
+        match try_apply(what, tmux, window, name, layout, config_path, undim)? {
             Ok(()) => ExitCode::SUCCESS,
             Err(why) => {
                 eprintln!("{what}: {why}");
@@ -178,6 +180,8 @@ pub(crate) fn apply_here(
 
 /// [`apply`] `layout` to `window`, what went wrong after the splits on stderr as
 /// `what`. `Err` with the reason when the window is too small and nothing opened.
+/// `undim` is `ui.undim_sidebars`: the layout's follow panes keep their colors
+/// unfocused.
 pub(crate) fn try_apply(
     what: &str,
     tmux: &impl Panes,
@@ -185,9 +189,10 @@ pub(crate) fn try_apply(
     name: &str,
     layout: &Layout,
     config_path: &Path,
+    undim: bool,
 ) -> Result<Result<(), String>> {
     Ok(
-        match apply(tmux, window, name, layout, |s| {
+        match apply(tmux, window, name, layout, undim, |s| {
             split::tde_argv(config_path, s.args())
         })? {
             Applied::NoRoom(why) => Err(why),
@@ -487,11 +492,16 @@ const TOGGLED: [(Surface, &str, &str); 2] = [
 /// panes this call opened and leaves the ones that were there, and the error is
 /// returned. A pane opened again closes its old one only after every split is up,
 /// and past that point a failure is a warning: nothing this call opened is closed.
+///
+/// With `undim` (`ui.undim_sidebars`), each follow pane of the layout (the context
+/// sidebar and the status bar, [`Surface::follows`]) keeps its colors when it loses
+/// focus ([`Panes::undim`]), opened now or there already; a failure is a warning.
 fn apply(
     tmux: &impl Panes,
     window: &str,
     name: &str,
     layout: &Layout,
+    undim: bool,
     argv: impl Fn(Surface) -> Result<Vec<String>>,
 ) -> Result<Applied> {
     let have = open_surfaces(tmux, window, name)?;
@@ -543,6 +553,7 @@ fn apply(
     if missing.is_empty() && adopt.is_empty() {
         let mut warnings = Vec::new();
         close_declined(tmux, &declined, &mut warnings);
+        undim_follows(tmux, layout, &ids, undim, &mut warnings);
         return Ok(Applied::Opened {
             ids: Vec::new(),
             warnings,
@@ -586,7 +597,13 @@ fn apply(
                 detached: true,
             };
             let value = format!("{name}/{}", p.surface.name());
-            let id = tmux.open(window, at, &argv(p.surface)?, MARK, &value)?;
+            // A follow pane this apply keeps undimmed (below) is opened marked so,
+            // and no other: its process leaves undimming to us.
+            let id = if undim && p.surface.follows() {
+                tmux.open_undimmed(window, at, &argv(p.surface)?, MARK, &value)?
+            } else {
+                tmux.open(window, at, &argv(p.surface)?, MARK, &value)?
+            };
             opened.push(id.clone());
             replaced.extend(ids[i].replace(id));
         }
@@ -622,10 +639,36 @@ fn apply(
             }
         }
     }
+    undim_follows(tmux, layout, &ids, undim, &mut warnings);
     Ok(Applied::Opened {
         ids: opened,
         warnings,
     })
+}
+
+/// With `undim`, keep the colors of each follow pane in `ids` (the layout's panes, in
+/// order) when it loses focus. A failure is a warning: the pane is up either way.
+fn undim_follows(
+    tmux: &impl Panes,
+    layout: &Layout,
+    ids: &[Option<String>],
+    undim: bool,
+    warnings: &mut Vec<String>,
+) {
+    if !undim {
+        return;
+    }
+    for (p, id) in layout.panes.iter().zip(ids) {
+        if let Some(id) = id
+            && p.surface.follows()
+            && let Err(e) = tmux.undim(id)
+        {
+            warnings.push(format!(
+                "could not keep {} ({id}) undimmed: {e:#}",
+                p.surface.name()
+            ));
+        }
+    }
 }
 
 /// Close the panes of surfaces the multiplexer declines, a failure a warning.
@@ -703,7 +746,7 @@ fn sample(config_path: &Path, name: &str, layout: &Layout) -> Result<ExitCode> {
         // is never touched (decision 45).
         tmux.run(&["set-option", "-g", "status", "off"])?;
         let window = tmux.window(None, Some("sample:"))?;
-        let done = apply(&tmux, &window, name, layout, |s| {
+        let done = apply(&tmux, &window, name, layout, true, |s| {
             let mut a: Vec<&str> = s.args().to_vec();
             a.push("--fake");
             // The sample's nav opens condensed: one row per session fits the window,
@@ -866,8 +909,26 @@ mod tests {
             Ok(id)
         }
 
+        fn open_undimmed(
+            &self,
+            window: &str,
+            at: Split,
+            argv: &[String],
+            mark: &str,
+            value: &str,
+        ) -> Result<String> {
+            let id = self.open(window, at, argv, mark, value)?;
+            self.calls.borrow_mut().push(format!("mark-env {id}"));
+            Ok(id)
+        }
+
         fn keeps(&self, surface: Surface) -> bool {
             self.declines != Some(surface)
+        }
+
+        fn undim(&self, pane: &str) -> Result<()> {
+            self.calls.borrow_mut().push(format!("undim {pane}"));
+            Ok(())
         }
 
         fn resize(&self, pane: &str, _: Split) -> Result<()> {
@@ -929,11 +990,55 @@ mod tests {
         Ok(vec!["tde".to_owned()])
     }
 
+    /// `ui.undim_sidebars`: the context sidebar and the status bar, opened now or
+    /// there already, keep their colors unfocused; the nav does not.
+    #[test]
+    fn undim_reaches_the_follow_panes_only_and_off_reaches_none() {
+        let undims = |f: &FakePanes| -> Vec<String> {
+            f.calls
+                .borrow()
+                .iter()
+                .filter(|c| c.starts_with("undim"))
+                .cloned()
+                .collect()
+        };
+        let f = FakePanes::with(&[]);
+        apply(&f, "@1", "dev", &dev(), true, argv).expect("applies");
+        assert_eq!(
+            f.marks(),
+            ["%10 dev/nav", "%11 dev/context", "%12 dev/status"]
+        );
+        assert_eq!(undims(&f), ["undim %11", "undim %12"]);
+        // Only the panes undimmed here carry the mark in their environment.
+        let marked = |f: &FakePanes| -> Vec<String> {
+            f.calls
+                .borrow()
+                .iter()
+                .filter(|c| c.starts_with("mark-env"))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(marked(&f), ["mark-env %11", "mark-env %12"]);
+        // Already whole: still kept undimmed (an older tde opened them).
+        let f = FakePanes::with(&[
+            ("%1", "dev/nav"),
+            ("%2", "dev/context"),
+            ("%3", "dev/status"),
+        ]);
+        apply(&f, "@1", "dev", &dev(), true, argv).expect("applies");
+        assert_eq!(undims(&f), ["undim %2", "undim %3"]);
+        let f = FakePanes::with(&[]);
+        apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
+        assert!(undims(&f).is_empty());
+        // Off: nobody undims them, so their processes may: no mark.
+        assert!(marked(&f).is_empty());
+    }
+
     #[test]
     fn a_split_that_fails_part_way_closes_only_what_this_apply_opened() {
         let mut f = FakePanes::with(&[]);
         f.fail_open = Some(1);
-        let err = apply(&f, "@1", "dev", &dev(), argv).expect_err("fails");
+        let err = apply(&f, "@1", "dev", &dev(), false, argv).expect_err("fails");
         assert!(err.to_string().contains("no space"), "{err}");
         assert!(f.marks().is_empty(), "{:?}", f.marks());
         assert_eq!(
@@ -946,7 +1051,7 @@ mod tests {
     fn a_bar_opened_again_replaces_the_old_one_only_once_every_split_is_up() {
         // The nav was closed: it comes back, and the bar opens again after it.
         let f = FakePanes::with(&[("%2", "dev/context"), ("%3", "dev/status")]);
-        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        let done = apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
         assert_eq!(
             done,
             Applied::Opened {
@@ -966,7 +1071,7 @@ mod tests {
     fn a_bar_that_cannot_open_again_leaves_the_old_bar() {
         let mut f = FakePanes::with(&[("%2", "dev/context"), ("%3", "dev/status")]);
         f.fail_open = Some(1);
-        apply(&f, "@1", "dev", &dev(), argv).expect_err("fails");
+        apply(&f, "@1", "dev", &dev(), false, argv).expect_err("fails");
         assert_eq!(
             f.marks(),
             ["%2 dev/context", "%3 dev/status"],
@@ -985,7 +1090,7 @@ mod tests {
         let mut f = FakePanes::with(&[("%2", "dev/context"), ("%3", "dev/status")]);
         f.fail_kill = Some("%3");
         f.fail_resize = true;
-        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        let done = apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
         let Applied::Opened { ids, warnings } = done else {
             panic!("refused");
         };
@@ -1011,7 +1116,7 @@ mod tests {
     fn a_window_size_tmux_did_not_give_is_an_error_not_a_skipped_check() {
         let mut f = FakePanes::with(&[]);
         f.size = None;
-        assert!(apply(&f, "@1", "dev", &dev(), argv).is_err());
+        assert!(apply(&f, "@1", "dev", &dev(), false, argv).is_err());
         assert!(f.calls.borrow().is_empty(), "nothing opened");
     }
 
@@ -1020,7 +1125,7 @@ mod tests {
         // Rex: no 1-row bar. dev opens the nav and the sidebar only.
         let mut f = FakePanes::with(&[]);
         f.declines = Some(Surface::Status);
-        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        let done = apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
         assert_eq!(
             done,
             Applied::Opened {
@@ -1036,7 +1141,7 @@ mod tests {
             ("%3", "dev/status"),
         ]);
         f.declines = Some(Surface::Status);
-        apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
         assert_eq!(*f.calls.borrow(), ["kill %3"]);
         assert_eq!(f.marks(), ["%1 dev/nav", "%2 dev/context"]);
     }
@@ -1049,7 +1154,7 @@ mod tests {
             ("%3", "dev/status"),
         ]);
         assert_eq!(
-            apply(&f, "@1", "dev", &dev(), argv).expect("applies"),
+            apply(&f, "@1", "dev", &dev(), false, argv).expect("applies"),
             Applied::Opened {
                 ids: Vec::new(),
                 warnings: Vec::new(),
@@ -1069,7 +1174,7 @@ mod tests {
             },
         ));
         let f = f.toggled("%5");
-        apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
         let calls = f.calls.borrow();
         assert_eq!(calls[0], "mark %5 @tde-layout=dev/nav", "{calls:?}");
         assert!(
@@ -1081,7 +1186,7 @@ mod tests {
     #[test]
     fn a_toggled_nav_on_the_navs_edge_becomes_the_layouts_nav() {
         let f = FakePanes::with(&[]).toggled("%5");
-        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        let done = apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
         assert_eq!(
             done,
             Applied::Opened {
@@ -1111,7 +1216,7 @@ mod tests {
     #[test]
     fn a_toggled_sidebar_on_the_right_becomes_the_layouts_sidebar() {
         let f = FakePanes::with(&[]).toggled_context("%6");
-        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        let done = apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
         assert_eq!(
             done,
             Applied::Opened {
@@ -1140,7 +1245,7 @@ mod tests {
     #[test]
     fn a_toggled_nav_and_sidebar_are_both_taken_over() {
         let f = FakePanes::with(&[]).toggled("%5").toggled_context("%6");
-        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        let done = apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
         assert_eq!(
             done,
             Applied::Opened {
@@ -1159,7 +1264,7 @@ mod tests {
         let mut f =
             FakePanes::with(&[("%1", "dev/nav"), ("%3", "dev/status")]).toggled_context("%6");
         f.spans = false;
-        apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
         let calls = f.calls.borrow();
         assert!(calls.contains(&"open dev/context".to_owned()), "{calls:?}");
         assert!(calls.contains(&"kill %6".to_owned()), "{calls:?}");
@@ -1169,7 +1274,7 @@ mod tests {
     #[test]
     fn a_toggled_nav_alone_missing_is_taken_over_and_the_bar_opened_again_under_it() {
         let f = FakePanes::with(&[("%2", "dev/context"), ("%3", "dev/status")]).toggled("%5");
-        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        let done = apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
         // The nav is never split again; the bar it cut short is, to run under it.
         assert_eq!(
             done,
@@ -1198,7 +1303,7 @@ mod tests {
     fn a_toggled_nav_on_another_edge_is_replaced_once_the_layouts_is_up() {
         let mut f = FakePanes::with(&[]).toggled("%5");
         f.spans = false;
-        apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
         let calls = f.calls.borrow();
         assert_eq!(
             &calls[..4],
@@ -1220,7 +1325,7 @@ mod tests {
     fn a_toggled_nav_is_left_alone_when_the_window_is_too_small() {
         let mut f = FakePanes::with(&[]).toggled("%5");
         f.size = Some((100, 48));
-        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        let done = apply(&f, "@1", "dev", &dev(), false, argv).expect("applies");
         assert!(matches!(done, Applied::NoRoom(_)), "{done:?}");
         assert!(f.calls.borrow().is_empty(), "{:?}", f.calls.borrow());
         assert_eq!(f.marks(), ["%5 @tde-nav=1"]);
@@ -1266,7 +1371,7 @@ mod tests {
         .expect("t");
         let mut f = FakePanes::with(&[("%3", "t/status")]);
         f.size = Some((180, 10));
-        let done = apply(&f, "@1", "t", &tall, argv).expect("applies");
+        let done = apply(&f, "@1", "t", &tall, false, argv).expect("applies");
         assert!(matches!(done, Applied::NoRoom(_)), "{done:?}");
         assert!(f.calls.borrow().is_empty(), "{:?}", f.calls.borrow());
     }

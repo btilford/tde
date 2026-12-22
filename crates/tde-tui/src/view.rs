@@ -72,6 +72,12 @@ pub fn tui_color(c: Color) -> TuiColor {
     }
 }
 
+/// Paint `area` of `buf` with the look's ground ([`Look::ground`]): every surface's
+/// frame starts here, so no cell is left in the terminal's default foreground.
+pub fn paint_ground(look: &Look, area: Rect, buf: &mut Buffer) {
+    buf.set_style(area, look.ground());
+}
+
 /// A logo plan being read on a thread: set once it is read, and seen by every
 /// surface drawn with the look, one that closed before it was ready included.
 #[derive(Debug, Clone, Default)]
@@ -204,14 +210,31 @@ impl Look {
         }
     }
 
-    /// Foreground `c`. `dim` is the default foreground plus the dim attribute, so it
-    /// needs no palette slot.
+    /// Foreground `c`. `default` sets no foreground, so the cell keeps the ground's
+    /// `text.body` ([`Look::ground`]); `dim` is that plus the dim attribute, so it
+    /// needs no palette slot, and tmux's inactive `window-style` (which remaps only
+    /// the terminal's default foreground) never dims it a second time.
     pub(crate) fn fg(c: Color) -> Style {
-        let style = Style::new().fg(tui_color(c));
-        if c.is_dim() {
-            style.add_modifier(Modifier::DIM)
-        } else {
-            style
+        match c {
+            Color::Default => Style::new(),
+            Color::Dim => Style::new().add_modifier(Modifier::DIM),
+            c => Style::new().fg(tui_color(c)),
+        }
+    }
+
+    /// The style every frame starts from: `text.body` as the foreground of every
+    /// cell, so text drawn with no color of its own is in an explicit color. With
+    /// `text.body: default` it is the terminal's own foreground, as before.
+    pub fn ground(&self) -> Style {
+        Style::new().fg(tui_color(self.theme.text))
+    }
+
+    /// A foreground token as drawn on a fill: `default` and `dim` are `text.body`
+    /// (dim gives way on a fill, see [`Look::selected`]).
+    fn on_fill(&self, c: Color) -> TuiColor {
+        match c {
+            Color::Default | Color::Dim => tui_color(self.theme.text),
+            c => tui_color(c),
         }
     }
 
@@ -285,14 +308,15 @@ impl Look {
     /// default, or `text.selected`) the text.
     pub(crate) fn selected(&self) -> Style {
         if self.theme.bg_selected == Color::Inverse {
+            // The fill is `text.body`, explicit: tmux's inactive remap cannot grey it.
             return Style::new()
-                .fg(TuiColor::Reset)
+                .fg(tui_color(self.theme.text))
                 .bg(tui_color(self.theme.text_selected))
                 .add_modifier(Modifier::REVERSED)
                 .remove_modifier(Modifier::DIM);
         }
         Style::new()
-            .fg(tui_color(self.theme.text_selected))
+            .fg(self.on_fill(self.theme.text_selected))
             .bg(tui_color(self.theme.bg_selected))
             .remove_modifier(Modifier::DIM)
     }
@@ -695,7 +719,9 @@ pub fn render(
         let py = area.y + (area.height - ph) / 2;
         for y in py..py + ph {
             for x in px..px + pw {
-                buf[(x, y)].reset();
+                let cell = &mut buf[(x, y)];
+                cell.reset();
+                cell.set_style(look.ground());
             }
         }
         crate::datepicker_view::render_date_picker(picker, look, area, buf);

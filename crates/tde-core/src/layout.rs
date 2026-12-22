@@ -26,6 +26,13 @@ impl Surface {
     /// Every surface, in the order they are documented.
     pub const ALL: [Self; 3] = [Self::Nav, Self::Context, Self::Status];
 
+    /// Whether it follows another pane and is read while focus is elsewhere: the
+    /// context sidebar and the status bar. `ui.undim_sidebars` keeps these at full
+    /// color when unfocused.
+    pub const fn follows(self) -> bool {
+        matches!(self, Self::Context | Self::Status)
+    }
+
     /// Its name, as the config writes it.
     pub const fn name(self) -> &'static str {
         match self {

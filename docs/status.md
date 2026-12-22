@@ -34,6 +34,8 @@ silent agent may go before it shows as silent (a dim yellow, not attention).
 - it follows the pane that is focused in its window and never its own: when you click
   into the bar, it keeps showing the pane you came from, as the context sidebar does;
 - a read that fails shows its error on the row instead, and the next read tries again.
+- inside tmux it keeps full color when unfocused, whatever the window's inactive
+  `window-style` (`ui.undim_sidebars`, see [layouts.md](layouts.md#unfocused-panes)).
 
 `q`, Esc or C-c stops it and gives the cursor back. `--width` fixes the width, and
 `--fake` follows the sample data. It needs a terminal: without one it says so and

@@ -155,21 +155,22 @@ impl Tmux {
         mark: &str,
         value: &str,
     ) -> Result<String> {
-        let size = split.size.to_string();
-        let mut a: Vec<String> = ["split-window"].map(str::to_owned).into();
-        a.push(if split.side.beside() { "-h" } else { "-v" }.to_owned());
-        if matches!(split.side, Side::Left | Side::Top) {
-            a.push("-b".to_owned());
-        }
-        if split.detached {
-            a.push("-d".to_owned());
-        }
-        a.extend(["-f", "-l", &size, "-P", "-F", "#{pane_id}", "-t", window].map(str::to_owned));
-        // This process's home, state and daemon, not the tmux server's: a nav the
-        // daemon opens must reach that daemon (Rex's blocks get the same). The
-        // daemon only to a pane that runs tde.
-        a.extend(crate::peek::passed_on_args(argv));
-        a.extend(place::tmux_argv(argv));
+        self.open_with(window, split, argv, mark, value, false)
+    }
+
+    /// [`Tmux::open`], and with `undimmed` the new pane gets [`PANE_MARK_VAR`] in
+    /// its environment from the split: its opener keeps it undimmed
+    /// ([`Panes::open_undimmed`]), so the process in it does not.
+    fn open_with(
+        &self,
+        window: &str,
+        split: Split,
+        argv: &[String],
+        mark: &str,
+        value: &str,
+        undimmed: bool,
+    ) -> Result<String> {
+        let a = split_args(window, split, argv, value, undimmed);
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
         let id = self.run(&a)?.trim().to_owned();
         self.run(&["set-option", "-p", "-t", &id, mark, value])?;
@@ -183,6 +184,39 @@ impl Tmux {
         let size = split.size.to_string();
         self.run(&["resize-pane", "-t", pane, axis, &size])
             .map(drop)
+    }
+
+    /// `pane`'s own value of `option`, `None` when it has none of its own (it
+    /// inherits the window's).
+    pub(crate) fn pane_option(&self, pane: &str, option: &str) -> Result<Option<String>> {
+        let got = self.run(&["show-options", "-pqv", "-t", pane, option])?;
+        let v = got.trim_end_matches('\n');
+        Ok((!v.is_empty()).then(|| v.to_owned()))
+    }
+
+    /// [`Tmux::undim`], having read `pane`'s own values first: the guard puts them
+    /// back when dropped.
+    pub(crate) fn undim_restoring(&self, pane: &str) -> Result<Undimmed> {
+        let prior = UNDIM_OPTIONS
+            .into_iter()
+            .map(|o| Ok((o, self.pane_option(pane, o)?)))
+            .collect::<Result<Vec<_>>>()?;
+        let guard = Undimmed {
+            tmux: self.clone(),
+            pane: pane.to_owned(),
+            prior,
+        };
+        self.undim(pane)?;
+        Ok(guard)
+    }
+
+    /// [`Panes::undim`]: `pane`'s own `window-style` and `window-active-style`, both
+    /// `default`. Pane options only: the window's and the session's are left alone.
+    pub(crate) fn undim(&self, pane: &str) -> Result<()> {
+        for option in UNDIM_OPTIONS {
+            self.run(&["set-option", "-p", "-t", pane, option, "default"])?;
+        }
+        Ok(())
     }
 
     /// Close a pane.
@@ -309,6 +343,20 @@ pub(crate) trait Panes {
         mark: &str,
         value: &str,
     ) -> Result<String>;
+    /// [`Panes::open`] for a pane the caller then keeps undimmed ([`Panes::undim`],
+    /// a failure the caller's warning): opened with [`PANE_MARK_VAR`] in its
+    /// environment, so the process in it leaves undimming to its opener. Only a
+    /// caller that undims the pane itself takes this: any other pane, a command's
+    /// or the nav's, is opened without the mark, so a `tde context` run in it still
+    /// keeps its own pane undimmed. Required, so a dispatcher cannot drop it.
+    fn open_undimmed(
+        &self,
+        window: &str,
+        split: Split,
+        argv: &[String],
+        mark: &str,
+        value: &str,
+    ) -> Result<String>;
     /// [`Tmux::resize`].
     fn resize(&self, pane: &str, split: Split) -> Result<()>;
     /// [`Tmux::kill`].
@@ -324,6 +372,12 @@ pub(crate) trait Panes {
         let _ = window;
         Ok(Vec::new())
     }
+    /// Keep `pane`'s colors when it loses focus: its own `window-style` and
+    /// `window-active-style` set to `default`, so the window's (a dim inactive style)
+    /// does not apply to it. A pane option, set at run time: nothing is written to
+    /// an rc file. A multiplexer with no such remap does nothing, said in its own
+    /// impl: no default, so a dispatcher cannot drop it silently.
+    fn undim(&self, pane: &str) -> Result<()>;
     /// Whether a layout opens `surface` here. A multiplexer can decline one it
     /// cannot show well: Rex, the 1-row status bar.
     fn keeps(&self, _surface: Surface) -> bool {
@@ -361,6 +415,113 @@ pub(crate) trait Panes {
         Ok(())
     }
 }
+
+/// The `split-window` arguments of [`Tmux::open`]: with `undimmed`, the pane's
+/// environment carries [`PANE_MARK_VAR`] (`value`), and only then.
+fn split_args(
+    window: &str,
+    split: Split,
+    argv: &[String],
+    value: &str,
+    undimmed: bool,
+) -> Vec<String> {
+    let size = split.size.to_string();
+    let mut a: Vec<String> = ["split-window"].map(str::to_owned).into();
+    a.push(if split.side.beside() { "-h" } else { "-v" }.to_owned());
+    if matches!(split.side, Side::Left | Side::Top) {
+        a.push("-b".to_owned());
+    }
+    if split.detached {
+        a.push("-d".to_owned());
+    }
+    a.extend(["-f", "-l", &size, "-P", "-F", "#{pane_id}", "-t", window].map(str::to_owned));
+    // This process's home, state and daemon, not the tmux server's: a nav the
+    // daemon opens must reach that daemon (Rex's blocks get the same). The
+    // daemon only to a pane that runs tde.
+    a.extend(crate::peek::passed_on_args(argv));
+    if undimmed {
+        a.extend(["-e".to_owned(), format!("{PANE_MARK_VAR}={value}")]);
+    }
+    a.extend(place::tmux_argv(argv));
+    a
+}
+
+/// Set in the environment of a pane [`Panes::open_undimmed`] starts (its mark's
+/// value): tde opened that pane and keeps it undimmed itself, so the process in it
+/// does not ([`own_pane_to_undim`]). No other pane gets it. Given at the split
+/// (`-e`), so the process has it from its first instruction: no race with a pane
+/// option set after the split.
+pub(crate) const PANE_MARK_VAR: &str = "TDE_PANE_MARK";
+
+/// The tmux pane this process runs in, when `enabled` (`ui.undim_sidebars`), it
+/// runs inside tmux (`$TMUX` set, `$TMUX_PANE` a pane id) and tde did not open the
+/// pane ([`PANE_MARK_VAR`] unset), read through `var`.
+pub(crate) fn own_pane_to_undim(
+    enabled: bool,
+    var: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if !enabled
+        || var("TMUX").is_none_or(|t| t.is_empty())
+        || var(PANE_MARK_VAR).is_some_and(|m| !m.is_empty())
+    {
+        return None;
+    }
+    var("TMUX_PANE").filter(|p| p.starts_with('%'))
+}
+
+/// What [`undim_own_pane`] changed: the pane's own values of [`UNDIM_OPTIONS`]
+/// before it (`None`: unset, inherited from the window), put back when this is
+/// dropped, so a pane that outlives the process (a shell the bar ran in) gets its
+/// own style back, a value the user set on it included. Dropped on return, on an
+/// error and on a key that quits (`q`, and `C-c`, a key in raw mode). Not on a
+/// signal: SIGTERM or SIGHUP (`kill`, `tmux respawn-pane -k`) end the process
+/// without unwinding, and a pane that outlives it stays undimmed until the window's
+/// style is set again or the pane closes. A known gap; no signal handling here.
+#[must_use = "dropping it restores the pane's style at once"]
+pub(crate) struct Undimmed {
+    tmux: Tmux,
+    pane: String,
+    prior: Vec<(&'static str, Option<String>)>,
+}
+
+impl Undimmed {
+    /// Put the pane's own values back: set the ones it had, unset the others.
+    fn restore(&self) -> Result<()> {
+        for (option, value) in &self.prior {
+            match value {
+                Some(v) => self
+                    .tmux
+                    .run(&["set-option", "-p", "-t", &self.pane, option, v]),
+                None => self
+                    .tmux
+                    .run(&["set-option", "-pu", "-t", &self.pane, option]),
+            }?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Undimmed {
+    fn drop(&mut self) {
+        // Nowhere to report it: the surface has closed. The pane keeps `default`.
+        let _ = self.restore();
+    }
+}
+
+/// Keep this process's own tmux pane at full color while it runs ([`Tmux::undim`]):
+/// for `tde context` and `tde status --follow` started in a pane tde did not open.
+/// The pane's own values are read first and put back when the returned guard is
+/// dropped. `None` outside tmux, with `enabled` false, or in a pane tde opened.
+pub(crate) fn undim_own_pane(enabled: bool) -> Result<Option<Undimmed>> {
+    match own_pane_to_undim(enabled, |k| std::env::var(k).ok()) {
+        Some(pane) => Tmux::current().undim_restoring(&pane).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The pane options [`Tmux::undim`] sets to `default`: what tmux draws an inactive
+/// and an active pane with.
+pub(crate) const UNDIM_OPTIONS: [&str; 2] = ["window-style", "window-active-style"];
 
 /// The tmux window option that marks a window seen ([`Panes::windows_seen`]).
 pub(crate) const SEEN: &str = "@tde-nav-seen";
@@ -462,8 +623,23 @@ impl Panes for Tmux {
         Tmux::open(self, window, split, argv, mark, value)
     }
 
+    fn open_undimmed(
+        &self,
+        window: &str,
+        split: Split,
+        argv: &[String],
+        mark: &str,
+        value: &str,
+    ) -> Result<String> {
+        self.open_with(window, split, argv, mark, value, true)
+    }
+
     fn resize(&self, pane: &str, split: Split) -> Result<()> {
         Tmux::resize(self, pane, split)
+    }
+
+    fn undim(&self, pane: &str) -> Result<()> {
+        Tmux::undim(self, pane)
     }
 
     fn kill(&self, pane: &str) -> Result<()> {
@@ -541,10 +717,31 @@ impl Panes for Here {
         }
     }
 
+    fn open_undimmed(
+        &self,
+        window: &str,
+        split: Split,
+        argv: &[String],
+        mark: &str,
+        value: &str,
+    ) -> Result<String> {
+        match self {
+            Self::Tmux(t) => Panes::open_undimmed(t, window, split, argv, mark, value),
+            Self::Rex(r) => r.open_undimmed(window, split, argv, mark, value),
+        }
+    }
+
     fn resize(&self, pane: &str, split: Split) -> Result<()> {
         match self {
             Self::Tmux(t) => t.resize(pane, split),
             Self::Rex(r) => r.resize(pane, split),
+        }
+    }
+
+    fn undim(&self, pane: &str) -> Result<()> {
+        match self {
+            Self::Tmux(t) => Tmux::undim(t, pane),
+            Self::Rex(r) => r.undim(pane),
         }
     }
 
@@ -794,6 +991,70 @@ fn marked_of<'a>(
 
 #[cfg(test)]
 mod tests {
+    /// `tde context` and `tde status --follow` undim their own pane only inside
+    /// tmux and only with `ui.undim_sidebars` on.
+    /// Only a pane opened to be kept undimmed carries the mark: a command's pane,
+    /// the pager or the nav does not, so `tde context` run in one undims itself.
+    #[test]
+    fn only_an_undimmed_open_carries_the_pane_mark() {
+        let at = super::Split {
+            side: tde_core::layout::Side::Right,
+            size: 40,
+            detached: true,
+        };
+        let argv = vec!["sh".to_owned()];
+        let has_mark = |undimmed| {
+            super::split_args("@1", at, &argv, "dev/context", undimmed)
+                .iter()
+                .any(|a| a.starts_with("TDE_PANE_MARK="))
+        };
+        assert!(has_mark(true));
+        assert!(!has_mark(false));
+        let a = super::split_args("@1", at, &argv, "dev/context", true);
+        let i = a
+            .iter()
+            .position(|x| x == "TDE_PANE_MARK=dev/context")
+            .expect("mark");
+        assert_eq!(a[i - 1], "-e");
+    }
+
+    #[test]
+    fn the_own_pane_is_undimmed_only_inside_tmux_and_when_on() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        let inside: &[(&str, &str)] = &[("TMUX", "/private/sock,1,0"), ("TMUX_PANE", "%4")];
+        assert_eq!(
+            super::own_pane_to_undim(true, env(inside)),
+            Some("%4".to_owned())
+        );
+        assert_eq!(super::own_pane_to_undim(false, env(inside)), None);
+        // A pane tde opened: the opener keeps it undimmed, not the process in it.
+        let opened: &[(&str, &str)] = &[
+            ("TMUX", "/private/sock,1,0"),
+            ("TMUX_PANE", "%4"),
+            ("TDE_PANE_MARK", "dev/context"),
+        ];
+        assert_eq!(super::own_pane_to_undim(true, env(opened)), None);
+        assert_eq!(
+            super::own_pane_to_undim(true, env(&[("TMUX_PANE", "%4")])),
+            None
+        );
+        assert_eq!(
+            super::own_pane_to_undim(true, env(&[("TMUX", ""), ("TMUX_PANE", "%4")])),
+            None
+        );
+        assert_eq!(
+            super::own_pane_to_undim(true, env(&[("TMUX", "/s,1,0"), ("TMUX_PANE", "x")])),
+            None
+        );
+    }
+
     #[test]
     fn the_other_sessions_active_windows_each_once() {
         // $1 holds @1 (inactive) and @2 (active); $2 holds @3; $3 is grouped
