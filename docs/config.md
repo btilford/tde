@@ -337,8 +337,10 @@ pairs that are close by design as notes. At 256 colors the same tokens use hand-
 slots (body 252 or 235, muted 247 or 240, blocked 204 or 161, done 43 or 29, working
 221 or 94, accent 183 or 98, border.focus 147 or 62, mark 117 or 25). At truecolor the
 selected row is a tint, `bg.selected` `#2e3250` (dark) or `#d5dcf6` (light), and the
-focused section a fainter panel, `bg.focus` `#25273a` or `#f2f3f8`; at 256 colors the
-selected row stays a reverse-video fill of the body text and there is no panel.
+focused section a fainter panel, `bg.focus` `#25273a` or `#f2f3f8`, and what needs you
+(blocked or in error) a rose wash, `bg.attention` `#3b2233` or `#fbe3ea`; at 256 colors
+the selected row stays a reverse-video fill of the body text and there is no panel and
+no wash.
 Claude's brand color stays on its glyph.
 
 **Text color and the background.** Body text is `text.body`, an explicit color, not
@@ -445,6 +447,17 @@ see [layouts.md](layouts.md#unfocused-panes).
   it; it skips those checks, and says so, when this terminal draws no fill for
   `bg.focus`. `tde configure theme` shows a focused and an unfocused frame in its
   swatch.
+- `bg.attention` (default: the preset's wash at truecolor, else `default`, no fill) is the
+  background under a row or card that needs you: a blocked or errored agent or work item
+  in the portal, the nav and the dashboard, each entry of the dashboard's decision
+  column, and the destructive button of a kill or overwrite confirm. It adds a cue that does not depend on hue, for the viewer who cannot tell
+  `blocked` from `done` by color. The word and the glyph still say the state. Under the
+  cursor, and on the dashboard's focused card, the selected row's fill replaces the wash,
+  and the row keeps `▌` and bold. A 256-color slot or an RGB color is drawn as set.
+  `tde theme --check` fails when `text.body`, `text.muted`, `accent`, `status.blocked` or
+  `status.error` does not reach 4.5:1 on it, and holds the other state colors to the 3:1
+  of glyphs (light `done` is 4.2:1 on the wash); the preset's wash is close to
+  `bg.selected` and `bg.focus` on purpose, and those pairs are notes.
 - `selection` (default: foreground, bold) is the `●` on rows in the selection. Selected
   rows also draw their name bold and underlined, so the mark never depends on telling
   two palette colors apart. A row that is both the cursor's and selected keeps `▌` and

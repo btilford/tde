@@ -1585,3 +1585,65 @@ fn on_a_tint_the_focused_list_and_phone_rows_are_on_the_selected_fill() {
         );
     }
 }
+
+#[test]
+fn a_card_and_rows_that_need_you_are_on_the_wash() {
+    use tde_core::{Background, ColorDepth};
+    for bg in [Background::Dark, Background::Light] {
+        let theme = tde_core::Theme::tde(bg, ColorDepth::TrueColor);
+        let (wash, fill) = (
+            crate::view::tui_color(theme.bg_attention),
+            crate::view::tui_color(theme.bg_selected),
+        );
+        let look = crate::view::Look::new(theme.clone(), tde_core::IconSet::Unicode);
+        let m = model_of(&sample(), None);
+        // A card: its body lines and the blank under them are on the wash when it
+        // needs you, never when it does not, and the selected fill replaces the wash
+        // under the cursor.
+        for (name, focused, want) in [
+            ("api v2 routes", false, Some(wash)),
+            ("api v2 routes", true, Some(fill)),
+            ("api: docs sync", false, None),
+        ] {
+            let lines = crate::dash_view::card(card(&m, name), focused, FAKE_NOW, &look, 40);
+            for (i, l) in lines.iter().enumerate().skip(1).take(5) {
+                let on = want.is_some_and(|c| l.iter().any(|s| s.style.bg == Some(c)));
+                assert_eq!(
+                    on,
+                    want.is_some(),
+                    "{bg:?} {name} focused={focused} line {i}: {l:?}"
+                );
+                assert!(
+                    want != Some(fill) || l.iter().all(|s| s.style.bg != Some(wash)),
+                    "{bg:?} the fill replaces the wash: {l:?}"
+                );
+            }
+        }
+        // The narrow list: the focused row has the selected fill, the unfocused one in
+        // error is on the wash, and the done one is on neither.
+        for w in [50u16, 90] {
+            let mut d = dash_of(&sample());
+            let (buf, text) = drawn_in(&mut d, theme.clone(), w, 40);
+            let count = |needle: &str, c| {
+                let y = text.iter().position(|l| l.contains(needle)).expect(needle);
+                (1..w - 1).filter(|x| buf[(*x, y as u16)].bg == c).count()
+            };
+            let half = usize::from(w) / 2;
+            assert!(
+                count("no agent", wash) >= half,
+                "{bg:?} {w}: {}",
+                text.join("\n")
+            );
+            // The decision entries are on the wash too: an approval, and an error.
+            assert!(count("approval 2m", wash) >= half, "{bg:?} {w}");
+            assert!(count("work item 3m", wash) >= half, "{bg:?} {w}");
+            assert!(count("api v2 routes", fill) >= half, "{bg:?} {w}");
+            assert_eq!(count("api v2 routes", wash), 0, "{bg:?} {w}");
+            assert_eq!(
+                count("api: docs sync", wash) + count("api: docs sync", fill),
+                0,
+                "{bg:?} {w}"
+            );
+        }
+    }
+}

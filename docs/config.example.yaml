@@ -443,6 +443,10 @@ status:
 #   background:
 #   # `bg.*` tokens.
 #   bg:
+#     # The wash under a row or card that needs you (blocked or in error). Default
+#     # `default`: none; at truecolor the `tde` preset sets a rose tint. The selected
+#     # row's fill wins under the cursor.
+#     attention:
 #     # The background of the focused section, inside its frame. Default `default`:
 #     # no fill. A dark grey such as `color236` or `"#1e2030"` suits a dark palette.
 #     focus:

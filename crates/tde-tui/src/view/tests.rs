@@ -1385,6 +1385,75 @@ fn a_tint_fill_keeps_the_state_colors_on_the_selected_row() {
 }
 
 #[test]
+fn a_row_that_needs_you_is_on_the_wash_and_the_cursors_fill_wins() {
+    use tde_core::{Background, ColorDepth};
+    for bg in [Background::Dark, Background::Light] {
+        let theme = Theme::tde(bg, ColorDepth::TrueColor);
+        let (wash, sel) = (tui_color(theme.bg_attention), tui_color(theme.bg_selected));
+        let blocked = tui_color(theme.status_blocked);
+        let look = Look::new(theme, IconSet::Unicode);
+        let mut p = personal();
+        // The cursor is on the blocked row: the selected fill is under it, not the wash.
+        let buf = draw_with(&mut p, &look, 50, 30);
+        let s = lines(&buf);
+        let (y, _) = line_with(&s, "cl · host-b · blocked");
+        assert_eq!(cell_at(&buf, &s, y, "blocked").bg, sel, "{bg:?}");
+        // Off the cursor it is on the wash: the whole line, the state word keeping its
+        // color, and what does not need you stays unfilled.
+        p.handle(Key::Down);
+        let buf = draw_with(&mut p, &look, 50, 30);
+        let s = lines(&buf);
+        let (y, line) = line_with(&s, "cl · host-b · blocked");
+        let word = cell_at(&buf, &s, y, "blocked");
+        assert_eq!(
+            (word.fg, word.bg),
+            (blocked, wash),
+            "{bg:?}\n{}",
+            s.join("\n")
+        );
+        // The row's width on the wash: from its first cell to the frame's.
+        let first = line.chars().position(|c| c == '▌').map_or(2, |c| c + 1);
+        for x in first..first + 40 {
+            let x = u16::try_from(x).expect("col");
+            assert_eq!(
+                buf[(x, u16::try_from(y).expect("row"))].bg,
+                wash,
+                "{bg:?} x={x}"
+            );
+        }
+        let (y, _) = line_with(&s, "cl · host-a · done");
+        assert_ne!(cell_at(&buf, &s, y, "done").bg, wash, "{bg:?}");
+    }
+}
+
+#[test]
+fn no_wash_at_256_colors_or_when_bg_attention_is_default() {
+    use tde_core::{Background, ColorDepth};
+    for theme in [
+        Theme::tde(Background::Dark, ColorDepth::Indexed256),
+        Theme {
+            bg_attention: Color::Default,
+            ..Theme::tde(Background::Dark, ColorDepth::TrueColor)
+        },
+    ] {
+        assert!(!theme.has_attention_fill());
+        let look = Look::new(theme, IconSet::Unicode);
+        let mut p = personal();
+        p.handle(Key::Down);
+        let buf = draw_with(&mut p, &look, 50, 30);
+        let s = lines(&buf);
+        let (y, _) = line_with(&s, "cl · host-b · blocked");
+        let bg = cell_at(&buf, &s, y, "blocked").bg;
+        assert!(
+            !matches!(bg, ratatui::style::Color::Rgb(0x3b, 0x22, 0x33)),
+            "{bg:?}"
+        );
+        let (y2, _) = line_with(&s, "cl · host-a · done");
+        assert_eq!(bg, cell_at(&buf, &s, y2, "done").bg);
+    }
+}
+
+#[test]
 fn a_tint_gives_one_button_the_fill_and_the_bar() {
     use tde_core::{Background, ColorDepth};
     let theme = Theme::tde(Background::Dark, ColorDepth::TrueColor);
@@ -1455,6 +1524,10 @@ fn the_kill_confirm_marks_the_destructive_choice_and_says_how_to_cancel() {
             assert!(!line.contains('▌'), "{tag}: {line}");
             if look.theme.has_focus_fill() {
                 assert_eq!(cancel.bg, panel, "{tag}");
+            }
+            // The destructive button is on the wash when there is one.
+            if look.theme.has_attention_fill() {
+                assert_eq!(kill.bg, tui_color(look.theme.bg_attention), "{tag}");
             }
             // The footer names every way out.
             let (_, foot) = line_with(&s, "esc cancel");

@@ -397,6 +397,12 @@ impl Block {
         self.rollup().state()
     }
 
+    /// Whether the row rolls up something that needs you (blocked or in error), and
+    /// is not a cache: it is drawn on the `bg.attention` wash.
+    pub fn needs_you(&self) -> bool {
+        !self.cached() && matches!(self.rollup(), Rollup::Needs(a) if a.needs_you())
+    }
+
     /// The state to show: `·` (quiet) for a cached block, else the lead agent's or
     /// its own.
     pub fn shown_state(&self) -> Option<State> {
@@ -4149,6 +4155,9 @@ pub struct NavLine {
     /// project's heading, its session. The breadcrumb shows them when they are
     /// scrolled off ([`crumb`]).
     pub parents: Vec<String>,
+    /// Whether the row needs you (blocked or in error): it is drawn on the
+    /// `bg.attention` wash, under the cursor's fill.
+    pub wash: bool,
 }
 
 impl NavLine {
@@ -4593,6 +4602,7 @@ fn group_lines(
                 .map(|id| (0, 2, Hit::Fold(id.clone())))
                 .collect(),
             parents: Vec::new(),
+            wash: !open && matches!(group_rollup(group), Rollup::Needs(a) if a.needs_you()),
         });
         if !open {
             return;
@@ -4861,6 +4871,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
                 spots: Vec::new(),
                 label: Some((1, 0)),
                 parents: Vec::new(),
+                wash: false,
             });
             return;
         }
@@ -4950,6 +4961,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             spots: Vec::new(),
             label: Some((1, 0)),
             parents: Vec::new(),
+            wash: b.needs_you(),
         });
         return;
     }
@@ -4984,6 +4996,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             spots: Vec::new(),
             label: Some((1, 0)),
             parents: Vec::new(),
+            wash: b.needs_you(),
         });
         if phone {
             let what = b
@@ -5049,6 +5062,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         spots: vec![(0, 2, Hit::Fold(b.id.clone()))],
         label: Some((1, 0)),
         parents: Vec::new(),
+        wash: !open && b.needs_you(),
     });
     if phone {
         // The second line of the tap target: who is in it and how it is.
@@ -5122,6 +5136,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             spots: Vec::new(),
             label: Some((2, 1)),
             parents: Vec::new(),
+            wash: false,
         });
     }
     if phone {
@@ -5164,6 +5179,8 @@ fn host_mark(nav: &Nav, g: Glyphs, b: &Block) -> Option<String> {
 }
 
 fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut Vec<NavLine>) {
+    // The agent that needs you (blocked or in error) is on the wash, its card too.
+    let needs = a.needs_you() && !b.cached() && !a.gone;
     let now = nav.now();
     let key = LineKey::Agent(b.id.clone(), a.id.clone());
     let st = a.state;
@@ -5228,6 +5245,7 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
         spots: Vec::new(),
         label: Some((1, 1)),
         parents: Vec::new(),
+        wash: needs,
     });
     // The card is indented four columns past the cursor's bar.
     let inner = w.saturating_sub(5);
@@ -5235,6 +5253,7 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
         left: vec![seg("    ", Tone::Plain), seg(text, tone)],
         key: Some(key.clone()),
         hit: Some(Hit::Line(key.clone())),
+        wash: needs,
         ..NavLine::default()
     };
     // In the default 34-column nav the icon, the state word and the age leave a
@@ -5295,6 +5314,7 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
                 right: vec![seg(hint.clone(), Tone::Muted)],
                 key: Some(key.clone()),
                 hit: Some(Hit::Line(key.clone())),
+                wash: needs,
                 ..NavLine::default()
             });
         } else {
