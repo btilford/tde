@@ -2284,6 +2284,9 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
             let kind = if w.defaults { "note" } else { "warning" };
             eprintln!("tde theme: {kind}: {w} (palette {palette_name})");
         }
+        for c in theme.icon_clashes(&palette, &config.icons.colors()) {
+            eprintln!("tde theme: warning: {c} (palette {palette_name})");
+        }
         // tde's own defaults that read poorly here are warnings: only a color you
         // set fails the check.
         let (advisory, failed): (Vec<_>, Vec<_>) = findings.iter().partition(|f| f.advisory);
