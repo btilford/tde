@@ -684,6 +684,11 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
                     }
                 })
                 .collect();
+            // On a tint the row wears the fill the portal's rows do (at 256 colors
+            // the nav has none: its `▌` and bold are the mark).
+            if look.keeps_state_on_selected() {
+                body = crate::view::select(body, look, bw);
+            }
         }
         out.extend(body);
         if framed {

@@ -1087,6 +1087,13 @@ impl Theme {
             syntax_type: rgb(0x7d_d3_e4, 0x00_6f_87),
             ..Self::on(Some(bg))
         };
+        if depth == ColorDepth::TrueColor {
+            // The selected row is a tint that keeps its state colors, and the focused
+            // section a fainter panel. At 256 colors the nearest slot would be a
+            // guess at a subtle fill: `inverse` and no fill stay.
+            t.bg_selected = rgb(0x2e_32_50, 0xd5_dc_f6);
+            t.bg_focus = rgb(0x25_27_3a, 0xf2_f3_f8);
+        }
         if depth == ColorDepth::Indexed256 {
             t = t.for_depth(depth);
             let slot = |d: u8, l: u8| Color::Indexed(if dark { d } else { l });
@@ -1350,6 +1357,37 @@ impl Theme {
             advisory: drawn_default("text.selected", self.text_selected)
                 && tde_default("bg.selected", self.bg_selected),
         });
+        // On a `#rrggbb` fill with no `text.selected` of its own the row keeps its state
+        // colors and its muted text (`Look::keeps_state_on_selected`): they are measured
+        // on the fill, state colors at the 3:1 of glyphs and parts (the word says the
+        // state too), muted text at 4.5:1.
+        if matches!(self.bg_selected, Color::Rgb(_))
+            && matches!(self.text_selected, Color::Default | Color::Dim)
+        {
+            for (name, color, min) in [
+                ("text.muted", self.text_muted, MIN_MUTED_CONTRAST),
+                ("status.blocked", self.status_blocked, MIN_DIM_CONTRAST),
+                ("status.done", self.status_done, MIN_DIM_CONTRAST),
+                ("status.working", self.status_working, MIN_DIM_CONTRAST),
+                ("status.silent", self.status_silent, MIN_DIM_CONTRAST),
+                ("status.warn", self.status_warn, MIN_DIM_CONTRAST),
+            ] {
+                if color.is_dim() {
+                    continue;
+                }
+                out.push(Finding {
+                    fg: name,
+                    bg: "bg.selected",
+                    ratio: color
+                        .resolve_on(palette, Layer::Foreground, selected)
+                        .contrast(selected),
+                    min,
+                    estimate: false,
+                    advisory: tde_default(name, color)
+                        && tde_default("bg.selected", self.bg_selected),
+                });
+            }
+        }
         out.push(Finding {
             fg: "bg.selected",
             bg: "terminal background",
@@ -1506,7 +1544,9 @@ impl Theme {
                     b: "bg.selected",
                     distance,
                     vision: None,
-                    defaults: false,
+                    // The preset's own panel and tint are close on purpose: the row
+                    // is told by its `▌`, bold and fill, which a panel does not have.
+                    defaults: by_design("bg.focus", self.bg_focus, "bg.selected", self.bg_selected),
                 });
             }
         }
@@ -3209,9 +3249,17 @@ mod tests {
         assert_eq!(d.status_error, d.status_blocked);
         assert_eq!(d.syntax_function, d.accent);
         assert_eq!(d.syntax_comment, d.text_muted);
-        // The selected row stays a reverse-video fill of the body text.
+        // At truecolor the selected row is a tint and the focused section a faint
+        // panel; the state colors stay on it (`Look::keeps_state_on_selected`).
+        assert_eq!(d.bg_selected.to_string(), "#2e3250");
+        assert_eq!(d.bg_focus.to_string(), "#25273a");
+        assert_eq!(l.bg_selected.to_string(), "#d5dcf6");
+        assert_eq!(l.bg_focus.to_string(), "#f2f3f8");
+        assert_eq!(d.text_selected, Color::Default);
+        // At 256 colors the fill is reverse video and there is no panel.
+        let d256 = Theme::tde(Background::Dark, ColorDepth::Indexed256);
         assert_eq!(
-            (d.bg_selected, d.text_selected),
+            (d256.bg_selected, d256.bg_focus),
             (Color::Inverse, Color::Default)
         );
     }
@@ -3312,6 +3360,52 @@ mod tests {
         assert!(
             w.iter()
                 .any(|s| s.a == "status.blocked" && s.b == "status.done" && !s.defaults)
+        );
+    }
+
+    #[test]
+    fn the_tint_keeps_state_colors_readable_on_it() {
+        // Dark: every state color is 4.5:1 on the tint (the story asks 4.6).
+        let d = Theme::tde(Background::Dark, ColorDepth::TrueColor);
+        let fill = d.bg_selected.resolve(&Palette::XTERM, Layer::Background);
+        for (name, c) in [
+            ("blocked", d.status_blocked),
+            ("done", d.status_done),
+            ("working", d.status_working),
+            ("silent", d.status_silent),
+            ("warn", d.status_warn),
+            ("muted", d.text_muted),
+            ("text", d.text),
+        ] {
+            let ratio = c.resolve(&Palette::XTERM, Layer::Foreground).contrast(fill);
+            assert!(ratio >= 4.5, "{name} on the dark tint: {ratio:.2}");
+        }
+        // Light: the tint is visible, so the glyph colors are measured at 3:1.
+        let l = Theme::tde(Background::Light, ColorDepth::TrueColor);
+        let fill = l.bg_selected.resolve(&Palette::XTERM, Layer::Background);
+        for (name, c) in [
+            ("blocked", l.status_blocked),
+            ("done", l.status_done),
+            ("working", l.status_working),
+            ("silent", l.status_silent),
+            ("warn", l.status_warn),
+        ] {
+            let ratio = c.resolve(&Palette::XTERM, Layer::Foreground).contrast(fill);
+            assert!(
+                ratio >= MIN_DIM_CONTRAST,
+                "{name} on the light tint: {ratio:.2}"
+            );
+        }
+        // And `check` measures them, so a color you set that does not is a failure.
+        let mut bad = d.clone();
+        bad.status_working = Color::Rgb(Rgb(0x30, 0x30, 0x48));
+        let hits = bad.check_with(&mocha(), &["status.working"]);
+        assert!(
+            hits.iter()
+                .any(|f| (f.fg, f.bg) == ("status.working", "bg.selected")
+                    && f.ratio < f.min
+                    && !f.advisory),
+            "{hits:?}"
         );
     }
 }

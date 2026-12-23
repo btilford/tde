@@ -306,6 +306,29 @@ impl Look {
     /// The default fill, `inverse`, is reverse video of the terminal's own colors:
     /// the cell's foreground (the default) becomes the fill and its background (the
     /// default, or `text.selected`) the text.
+    /// The selected row keeps each span's own colors (state, muted, accent) on a fill
+    /// of its own, instead of drawing every text in `text.selected`: the fill is a
+    /// `#rrggbb` tint (tde's truecolor preset) and `text.selected` is not set. A fill
+    /// you pick, or `inverse`, still draws every text in `text.selected`.
+    pub(crate) fn keeps_state_on_selected(&self) -> bool {
+        matches!(self.theme.bg_selected, Color::Rgb(_))
+            && matches!(self.theme.text_selected, Color::Default | Color::Dim)
+    }
+
+    /// A button that is not the current one: `text.body` on the faint `bg.focus`
+    /// panel where there is one, plain text where there is not (256 colors, where the
+    /// current one is reverse video).
+    pub(crate) fn button(&self, current: bool) -> Style {
+        if current {
+            return self.selected().add_modifier(Modifier::BOLD);
+        }
+        let mut s = Style::new().fg(tui_color(self.theme.text));
+        if self.theme.has_focus_fill() {
+            s = s.bg(tui_color(self.theme.bg_focus));
+        }
+        s
+    }
+
     pub(crate) fn selected(&self) -> Style {
         if self.theme.bg_selected == Color::Inverse {
             // The fill is `text.body`, explicit: tmux's inactive remap cannot grey it.
@@ -1646,6 +1669,19 @@ pub(crate) fn select(mut l: Vec<Span<'static>>, look: &Look, iw: usize) -> Vec<S
                 || s.style.add_modifier.contains(Modifier::REVERSED)
             {
                 s.style
+            } else if look.keeps_state_on_selected() {
+                // A tint: the span keeps its own color (state, muted, accent), and
+                // text with none is the body text.
+                let fill = look.selected();
+                let own = s
+                    .style
+                    .remove_modifier(Modifier::DIM)
+                    .bg(fill.bg.unwrap_or_default());
+                if own.fg.is_some() {
+                    own
+                } else {
+                    own.fg(fill.fg.unwrap_or_default())
+                }
             } else {
                 s.style.patch(look.selected())
             };
@@ -2295,8 +2331,8 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
             let (line, spots) = buttons(
                 look,
                 &[
-                    ("y", "overwrite", Hit::Confirm(true)),
-                    ("n", "cancel", Hit::Confirm(false)),
+                    ("y", "overwrite", Hit::Confirm(true), true),
+                    ("n", "cancel", Hit::Confirm(false), false),
                 ],
                 14,
             );
@@ -2324,8 +2360,8 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
             let (line, spots) = buttons(
                 look,
                 &[
-                    ("y", "kill", Hit::Confirm(true)),
-                    ("n", "cancel", Hit::Confirm(false)),
+                    ("y", "kill", Hit::Confirm(true), true),
+                    ("n", "cancel", Hit::Confirm(false), false),
                 ],
                 12,
             );
@@ -2409,18 +2445,18 @@ fn wrap_path(path: &str, w: usize) -> Vec<String> {
 
 fn buttons(
     look: &Look,
-    items: &[(&str, &str, Hit)],
+    items: &[(&str, &str, Hit, bool)],
     bw: usize,
 ) -> (Vec<Span<'static>>, Vec<(usize, usize, Hit)>) {
     let mut out = Vec::new();
     let mut spots = Vec::new();
-    for (i, (key, label, hit)) in items.iter().enumerate() {
+    for (i, (key, label, hit, current)) in items.iter().enumerate() {
         if i > 0 {
             out.push(Span::raw(" "));
         }
         let x = width(&out);
         let text = pad(&format!(" {key}  {label}"), bw);
-        out.push(Span::styled(text, look.selected()));
+        out.push(Span::styled(text, look.button(*current)));
         spots.push((x, bw, *hit));
     }
     (out, spots)
@@ -2463,11 +2499,11 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
             })
             .collect(),
         Some(Overlay::Confirm(_)) => vec![
-            ("y".to_owned(), "kill", Hit::Confirm(true), false),
+            ("y".to_owned(), "kill", Hit::Confirm(true), true),
             ("n".to_owned(), "cancel", Hit::Confirm(false), false),
         ],
         Some(Overlay::Overwrite { .. }) => vec![
-            ("y".to_owned(), "overwrite", Hit::Confirm(true), false),
+            ("y".to_owned(), "overwrite", Hit::Confirm(true), true),
             ("n".to_owned(), "cancel", Hit::Confirm(false), false),
         ],
         _ => Vec::new(),
@@ -2482,11 +2518,7 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
                 line.push(Span::raw(" "));
             }
             let x = width(&line);
-            let style = if *on {
-                look.selected().add_modifier(Modifier::BOLD)
-            } else {
-                look.selected()
-            };
+            let style = look.button(*on);
             // A label too long for its button takes its short form, then is cut:
             // a button never runs into the next one or past the border.
             let text = format!(" {key}  {label}");
@@ -2496,7 +2528,15 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
                 text
             };
             let text: String = text.chars().take(bw).collect();
-            line.push(Span::styled(pad(&text, bw), style));
+            let text = pad(&text, bw);
+            if *on && look.keeps_state_on_selected() {
+                // The current one carries the row's `▌`, as every selected row does.
+                let rest: String = text.chars().skip(1).collect();
+                line.push(Span::styled("▌", style.fg(tui_color(look.theme.accent))));
+                line.push(Span::styled(rest, style));
+            } else {
+                line.push(Span::styled(text, style));
+            }
             p.hits.push((x, y, bw, 2, *hit));
         }
         p.lines.push(line);
@@ -2694,7 +2734,7 @@ fn lead(e: &Entry, matches: &[usize], sel: Sel, now: i64, look: &Look) -> Vec<Sp
         Some(_) if e.note.is_some() && !dim => Span::styled("·", on(look.muted())),
         // On the selected row the glyph is a chip of its own state color, kept by
         // `select` (reverse video of its color): bold alone does not show on a glyph.
-        Some(s) if sel.cursor => Span::styled(
+        Some(s) if sel.cursor && !look.keeps_state_on_selected() => Span::styled(
             look.icons.state(s),
             on(look.state(s)).add_modifier(Modifier::REVERSED),
         ),
