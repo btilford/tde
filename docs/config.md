@@ -335,8 +335,11 @@ percent darker than the first mock-up for Latte. `done` and `working` stay at le
 glyph, the word, bold and the wash say the rest. `tde theme --check` lists the
 pairs that are close by design as notes. At 256 colors the same tokens use hand-picked
 slots (body 252 or 235, muted 247 or 240, blocked 204 or 161, done 43 or 29, working
-221 or 94, accent 183 or 98, border.focus 147 or 62, mark 117 or 25). The selected
-row stays a reverse-video fill of the body text; Claude's brand color stays on its glyph.
+221 or 94, accent 183 or 98, border.focus 147 or 62, mark 117 or 25). At truecolor the
+selected row is a tint, `bg.selected` `#2e3250` (dark) or `#d5dcf6` (light), and the
+focused section a fainter panel, `bg.focus` `#25273a` or `#f2f3f8`; at 256 colors the
+selected row stays a reverse-video fill of the body text and there is no panel.
+Claude's brand color stays on its glyph.
 
 **Text color and the background.** Body text is `text.body`, an explicit color, not
 the terminal's default foreground: tmux's inactive `window-style` (a dim `fg=` for
@@ -394,14 +397,26 @@ see [layouts.md](layouts.md#unfocused-panes).
 - `status.quiet` defaults to `dim`: `text.body` with the dim attribute (SGR 2). It needs no palette slot, so it stays readable on a palette that
   shifts ANSI 7 and 8 (some invert them), and the cached and quiet rows it colors
   say their state in a word as well.
-- `bg.selected` (default: `inverse`) is the selected row's fill, also used by the
-  active mode tab, buttons and chips. `inverse` is reverse video: the fill is the
+- `bg.selected` (default: the preset's tint at truecolor, else `inverse`) is the
+  selected row's fill, also used by the active mode tab, the current button of a
+  sheet and the armed chip of the dashboard. One style everywhere: the portal's and
+  history's rows, the actions sheet, the nav's rows and the dashboard's focused
+  card are on it, with `▌` in `accent` at the left edge. On the tint the row keeps
+  its own colors (state words and glyphs, muted text, the accent bar), bold, instead
+  of one `text.selected`; a sheet's other buttons are the faint `bg.focus` panel.
+  The tint reads like this on the dark `#1e1e2e` terminal: every state color 4.5:1
+  or better. On the light tint the state colors are 3.8 to 4.8:1 (Latte `#eff1f5`
+  with a visible tint cannot hold 4.5:1 for all of them), so `tde theme --check`
+  measures them there at 3:1, the floor for glyphs; the word says the state too.
+  `inverse` is the default at 256 colors, and what a `bg.selected` you set that is
+  not `#rrggbb` draws. `inverse` is reverse video: the fill is the
   terminal's foreground and the text on it is the terminal's background, the
   palette's own main pair, so it reads in every palette without tde knowing one RGB
   value. A palette color as the fill cannot promise that: the default foreground
   nearly vanishes on a pastel blue (most modern dark themes), the background on
   xterm's dark blue. Set a color to get a colored fill.
-- `text.selected` (default: `default`) is every text on that fill: muted text,
+- `text.selected` (default: `default`) is every text on an `inverse` or a palette
+  fill you set (on the preset's tint text keeps its own colors, see above): muted text,
   status words and glyphs, match highlights, the selection bar. No palette color is
   drawn on the fill (a red `blocked` on blue nearly vanished) and nothing there is
   dim. The state glyph is the exception: on the selected row it is a chip of its own
@@ -420,7 +435,7 @@ see [layouts.md](layouts.md#unfocused-panes).
   the focus). The dashboard below 120 columns marks the focused section's heading
   the same way. The configure preview is never
   focused. It also colors the portal's rule under its tabs and the `NORMAL` badge.
-- `bg.focus` (default: `default`, no fill) is the background of the focused section,
+- `bg.focus` (default: the preset's panel at truecolor, else `default`, no fill) is the background of the focused section,
   inside its frame (never the frame itself). A 256-color slot (`color236`) or an RGB
   color is drawn as set. No fill is right for a light or a dark palette; on a dark
   palette, `color236` or `"#1e2030"` gives the focused section a faint panel. The selected row keeps its

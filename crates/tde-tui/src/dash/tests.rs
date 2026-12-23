@@ -1538,3 +1538,50 @@ fn a_cached_card_says_cached_and_an_empty_one_leaves_its_border_whole() {
         "the border is unbroken: {none}"
     );
 }
+
+#[test]
+fn on_a_tint_the_focused_card_is_on_the_selected_fill() {
+    use tde_core::{Background, ColorDepth};
+    let theme = tde_core::Theme::tde(Background::Dark, ColorDepth::TrueColor);
+    let fill = crate::view::tui_color(theme.bg_selected);
+    let look = crate::view::Look::new(theme, tde_core::IconSet::Unicode);
+    let m = model_of(&sample(), None);
+    let c = card(&m, "api v2 routes");
+    for focused in [true, false] {
+        let lines = crate::dash_view::card(c, focused, FAKE_NOW, &look, 40);
+        // The four body lines and the blank under them, inside the frame.
+        for (i, l) in lines.iter().enumerate().skip(1).take(5) {
+            let on = l.iter().any(|s| s.style.bg == Some(fill));
+            assert_eq!(on, focused, "line {i}: {l:?}");
+        }
+    }
+}
+
+#[test]
+fn on_a_tint_the_focused_list_and_phone_rows_are_on_the_selected_fill() {
+    use tde_core::{Background, ColorDepth};
+    let theme = tde_core::Theme::tde(Background::Dark, ColorDepth::TrueColor);
+    let fill = crate::view::tui_color(theme.bg_selected);
+    // 50 columns is the phone's list: two lines a card; 90 is the narrow list.
+    for w in [50u16, 90] {
+        let mut d = dash_of(&sample());
+        let (buf, text) = drawn_in(&mut d, theme.clone(), w, 40);
+        let y = text
+            .iter()
+            .position(|l| l.contains("api v2 routes"))
+            .expect("row");
+        assert!(
+            (0..w).filter(|x| buf[(*x, y as u16)].bg == fill).count() >= usize::from(w) / 2,
+            "{w}: {}",
+            text.join("\n")
+        );
+        let other = text
+            .iter()
+            .position(|l| l.contains("api: docs sync"))
+            .expect("row");
+        assert!(
+            (0..w).all(|x| buf[(x, other as u16)].bg != fill),
+            "{w}: only the focused row"
+        );
+    }
+}

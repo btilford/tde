@@ -1348,6 +1348,75 @@ fn the_selected_row_draws_muted_and_status_text_in_text_selected() {
 }
 
 #[test]
+fn a_tint_fill_keeps_the_state_colors_on_the_selected_row() {
+    use tde_core::{Background, ColorDepth};
+    let theme = Theme::tde(Background::Dark, ColorDepth::TrueColor);
+    let (fill, blocked, muted, accent) = (
+        tui_color(theme.bg_selected),
+        tui_color(theme.status_blocked),
+        tui_color(theme.text_muted),
+        tui_color(theme.accent),
+    );
+    let look = Look::new(theme, IconSet::Unicode);
+    let mut p = personal();
+    let buf = draw_with(&mut p, &look, 50, 30);
+    let s = lines(&buf);
+    let (y, _) = line_with(&s, "cl · host-b · blocked");
+    // The row is on the tint, the state word keeps its color (bold, not reduced to
+    // the body text), the muted text keeps its own, and the cursor's `▌` its accent.
+    let word = cell_at(&buf, &s, y, "blocked");
+    assert_eq!((word.fg, word.bg), (blocked, fill));
+    assert!(word.modifier.contains(Modifier::BOLD));
+    let host = cell_at(&buf, &s, y, "host-b");
+    assert_eq!((host.fg, host.bg), (muted, fill));
+    assert!(!host.modifier.contains(Modifier::DIM));
+    let (y, _) = line_with(&s, "api-refactor");
+    let bar = cell_at(&buf, &s, y, "▌");
+    assert_eq!((bar.fg, bar.bg), (accent, fill));
+    // No reverse video anywhere on the row: the fill is the tint.
+    assert!(
+        (0..buf.area.width).all(|x| !buf[(x, y as u16)].modifier.contains(Modifier::REVERSED)),
+        "{}",
+        s.join("\n")
+    );
+    // Off the cursor's row nothing is filled.
+    let (y, _) = line_with(&s, "cl · host-a · done");
+    assert_ne!(cell_at(&buf, &s, y, "done").bg, fill);
+}
+
+#[test]
+fn a_tint_gives_one_button_the_fill_and_the_bar() {
+    use tde_core::{Background, ColorDepth};
+    let theme = Theme::tde(Background::Dark, ColorDepth::TrueColor);
+    let (sel, panel) = (tui_color(theme.bg_selected), tui_color(theme.bg_focus));
+    let look = Look::new(theme, IconSet::Unicode);
+    let mut p = personal();
+    p.handle(Key::Tab);
+    let buf = draw_with(&mut p, &look, 50, 40);
+    let s = lines(&buf);
+    let (y, _) = line_with(&s, "switch");
+    let cursor = cell_at(&buf, &s, y, "switch");
+    assert_eq!(cursor.bg, sel);
+    assert!(cursor.modifier.contains(Modifier::BOLD));
+    assert_eq!(cell_at(&buf, &s, y, "▌").fg, tui_color(look.theme.accent));
+    // Every other button is the faint panel, never the selected fill, and has no bar.
+    let others: Vec<_> = ["rename", "$EDITOR", "bookmark", "command line"]
+        .iter()
+        .map(|n| {
+            let (y, _) = line_with(&s, n);
+            cell_at(&buf, &s, y, n)
+        })
+        .collect();
+    assert!(others.iter().all(|c| c.bg == panel), "{others:?}");
+    // One `▌` on the sheet's first line of buttons, none on the next: the other
+    // buttons of that line have no bar either.
+    let (_, line) = line_with(&s, "▌s  switch");
+    assert_eq!(line.matches('▌').count(), 1, "{line}");
+    let (_, line) = line_with(&s, "r  rename");
+    assert!(!line.contains('▌'), "{line}");
+}
+
+#[test]
 fn chips_and_esc_survive_with_a_preview_at_80_and_50() {
     for w in [80, 50] {
         let mut p = previewing(tde_core::PreviewConfig::default());

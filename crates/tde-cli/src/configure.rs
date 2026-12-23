@@ -2211,7 +2211,15 @@ mod tests {
         assert_eq!(glyphs, tde_core::IconSet::Ascii);
         // No file: the default look.
         let none = sample_look(&dir.join("missing.yaml")).expect("look");
-        assert_eq!(none.0.bg_focus, tde_core::Color::Default);
+        // What no file draws is the preset's: a faint panel at truecolor, none at 256.
+        let depth = crate::depth::init_quiet(None);
+        let preset = Theme::resolve(
+            &tde_core::ThemeConfig::default(),
+            crate::depth::background(tde_core::BackgroundSetting::Auto),
+            depth,
+        )
+        .0;
+        assert_eq!(none.0.bg_focus, preset.bg_focus);
         assert_eq!(
             std::fs::read_dir(&dir).expect("dir").count(),
             1,

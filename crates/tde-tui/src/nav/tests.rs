@@ -5582,3 +5582,43 @@ fn a_folded_header_says_empty_or_counts_its_caches() {
         "{line}"
     );
 }
+
+#[test]
+fn on_a_tint_the_cursors_rows_wear_the_selected_fill_and_keep_their_colors() {
+    use tde_core::{Background, ColorDepth};
+    let theme = Theme::tde(Background::Dark, ColorDepth::TrueColor);
+    let (fill, accent) = (
+        crate::view::tui_color(theme.bg_selected),
+        crate::view::tui_color(theme.accent),
+    );
+    let look = Look::new(theme, IconSet::Unicode);
+    let mut n = nav();
+    let area = Rect::new(0, 0, 60, 30);
+    let mut buf = Buffer::empty(area);
+    render_nav(&mut n, &look, area, &mut buf);
+    let row = |y: u16| -> String { (0..60).map(|x| buf[(x, y)].symbol()).collect() };
+    let bars: Vec<u16> = (0..30).filter(|y| row(*y).contains('▌')).collect();
+    assert!(!bars.is_empty());
+    for y in &bars {
+        let x = (0..60)
+            .find(|x| buf[(*x, *y)].symbol() == "▌")
+            .expect("bar");
+        assert_eq!(
+            (buf[(x, *y)].fg, buf[(x, *y)].bg),
+            (accent, fill),
+            "{}",
+            row(*y)
+        );
+        // The fill runs to the frame.
+        assert_eq!(buf[(57, *y)].bg, fill, "{}", row(*y));
+    }
+    // A row off the cursor is not filled.
+    let other = (0..30)
+        .find(|y| row(*y).contains("api-docs-sync"))
+        .expect("a row");
+    assert_ne!(buf[(10, other)].bg, fill);
+    // Every cell of the body is on the fill, not only the text.
+    for y in &bars {
+        assert!((2..58).all(|x| buf[(x, *y)].bg == fill), "{}", row(*y));
+    }
+}

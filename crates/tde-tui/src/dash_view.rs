@@ -490,10 +490,16 @@ pub fn card(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Vec
             Span::raw(" ")
         }
     };
+    // On a tint the focused card is on the selected row's fill, as a portal row is.
+    let tinted = focused && look.keeps_state_on_selected();
     let with_mark = |line: Spans| {
         let mut l = vec![mark()];
         l.extend(fit(line, inner));
-        l
+        if tinted {
+            crate::view::select(l, look, inner + 1)
+        } else {
+            l
+        }
     };
     let meta = c
         .meta
@@ -514,7 +520,14 @@ pub fn card(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Vec
         with_mark(spread(Vec::new(), time_line(c, now, look), inner)),
         w,
     ));
-    out.push(fr.side(Vec::new(), w));
+    out.push(fr.side(
+        if tinted {
+            with_mark(Vec::new())
+        } else {
+            Vec::new()
+        },
+        w,
+    ));
     out.push(fr.bottom(w));
     out
 }
@@ -615,7 +628,16 @@ fn choice_rows(
         let extra = again.width().saturating_sub(plain.width());
         let text = if on { again } else { plain };
         let text = if phone { format!(" {text} ") } else { text };
-        let style = if on {
+        let style = if look.keeps_state_on_selected() && (on || phone) {
+            // On a tint the armed chip is the selected fill, bold, in the accent; the
+            // others are the faint button.
+            if on {
+                look.button(true)
+                    .fg(crate::view::tui_color(look.theme.accent))
+            } else {
+                look.button(false)
+            }
+        } else if on {
             look.accent()
                 .add_modifier(Modifier::BOLD | Modifier::REVERSED)
         } else if phone {
@@ -889,7 +911,16 @@ fn decision_lines(
         }
         let drawn: Vec<Drawn> = entries
             .iter()
-            .map(|d| entry(dash, d, look, w, phone))
+            .map(|d| {
+                let mut drawn = entry(dash, d, look, w, phone);
+                let on = picked.as_ref() == Some(&d.id);
+                drawn.lines = drawn
+                    .lines
+                    .into_iter()
+                    .map(|l| tinted(l, on, look, w))
+                    .collect();
+                drawn
+            })
             .collect();
         let hs: Vec<usize> = drawn.iter().map(|d| d.lines.len()).collect();
         let at = picked
@@ -1062,6 +1093,16 @@ fn no_cards(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Opt
     }
     out.lines.extend(empty);
     Some(out)
+}
+
+/// `l`, `w` wide, on the selected fill when it is the focused one's and the fill is
+/// a tint (the state colors stay; see [`Look::keeps_state_on_selected`]).
+fn tinted(l: Spans, focused: bool, look: &Look, w: usize) -> Spans {
+    if focused && look.keeps_state_on_selected() {
+        crate::view::select(l, look, w)
+    } else {
+        l
+    }
 }
 
 /// One list row (SurfNarrow): mark, state, name, then who is on it, progress and age.
@@ -1392,7 +1433,7 @@ fn card_rows(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Dr
             for l in phone_row(c, focus == Some(r), now, look, w) {
                 let y = out.lines.len();
                 out.hits.push((y, 0, w, DashHit::Card(c.id.clone())));
-                out.push(l);
+                out.push(tinted(l, focus == Some(r), look, w));
             }
             continue;
         }
@@ -1403,9 +1444,11 @@ fn card_rows(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Dr
             let x = j * cell;
             out.hits.push((y, x, x + cell, DashHit::Card(c.id.clone())));
             if across == 1 {
-                line.extend(list_row(c, focus == Some(i), now, look, w));
+                let l = list_row(c, focus == Some(i), now, look, w);
+                line.extend(tinted(l, focus == Some(i), look, w));
             } else {
-                line.extend(grid_cell(c, focus == Some(i), now, look, cell));
+                let l = grid_cell(c, focus == Some(i), now, look, cell);
+                line.extend(tinted(l, focus == Some(i), look, cell));
             }
         }
         out.push(line);
