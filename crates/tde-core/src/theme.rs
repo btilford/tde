@@ -65,9 +65,10 @@ pub const MIN_SELECTED_FILL_CONTRAST: f64 = 1.2;
 /// [`Theme::check`]), so it is held to [`MIN_MUTED_CONTRAST`] there.
 pub const MIN_DIM_CONTRAST: f64 = 3.0;
 
-/// Two tokens that must differ but resolve to colors closer than this (Euclidean
-/// distance in RGB, out of about 441) draw a warning.
-pub const SIMILAR_DISTANCE: f64 = 48.0;
+/// Two tokens that must differ but resolve to colors closer than this draw a warning.
+/// The distance is OKLab ΔE × 100, a perceptual one: black to white is 100, and about
+/// 10 is where two colors stop reading as separate at a glance.
+pub const SIMILAR_DELTA_E: f64 = 10.0;
 
 /// The config spellings of the 16 ANSI colors, by index.
 pub const ANSI_NAMES: [&str; 16] = [
@@ -88,6 +89,45 @@ pub const ANSI_NAMES: [&str; 16] = [
     "bright-cyan",
     "bright-white",
 ];
+
+/// A kind of color-vision deficiency `tde theme --check` simulates. Tritan is rare
+/// and left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vision {
+    /// No red cones: reds darken and blur into greens.
+    Protan,
+    /// No green cones: greens and reds blur together.
+    Deutan,
+}
+
+impl Vision {
+    /// Both, in the order the lint reports them.
+    pub const ALL: [Self; 2] = [Self::Protan, Self::Deutan];
+
+    /// The name the lint prints.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Protan => "protan",
+            Self::Deutan => "deutan",
+        }
+    }
+
+    /// Machado 2009, severity 1.0, for linear RGB.
+    const fn matrix(self) -> [[f64; 3]; 3] {
+        match self {
+            Self::Protan => [
+                [0.152_286, 1.052_583, -0.204_868],
+                [0.114_503, 0.786_281, 0.099_216],
+                [-0.003_882, -0.048_116, 1.051_998],
+            ],
+            Self::Deutan => [
+                [0.367_322, 0.860_646, -0.227_968],
+                [0.280_085, 0.672_501, 0.047_413],
+                [-0.011_820, 0.042_940, 0.968_881],
+            ],
+        }
+    }
+}
 
 /// An 8-bit-per-channel color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -148,6 +188,65 @@ impl Rgb {
         } else {
             cube
         }
+    }
+
+    /// Perceptual distance: Euclidean distance in OKLab, times 100 (black to white
+    /// is 100). Unlike RGB distance it does not call a pair of greens far apart and a
+    /// pair of blues near.
+    pub fn delta_e(self, other: Self) -> f64 {
+        let (a, b) = (self.oklab(), other.oklab());
+        100.0 * ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    }
+
+    fn linear(self) -> [f64; 3] {
+        let ch = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        [ch(self.0), ch(self.1), ch(self.2)]
+    }
+
+    fn from_linear(l: [f64; 3]) -> Self {
+        let ch = |c: f64| {
+            let c = c.clamp(0.0, 1.0);
+            let c = if c <= 0.003_130_8 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            };
+            // In 0 to 255 after the clamp: the cast cannot truncate or wrap.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let v = (c * 255.0).round() as u8;
+            v
+        };
+        Self(ch(l[0]), ch(l[1]), ch(l[2]))
+    }
+
+    /// OKLab (Ottosson, 2020): lightness, then green-red and blue-yellow.
+    fn oklab(self) -> [f64; 3] {
+        let [r, g, b] = self.linear();
+        let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+        let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+        let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+        [
+            0.210_454_255_3 * l + 0.793_617_785_0 * m - 0.004_072_046_8 * s,
+            1.977_998_495_1 * l - 2.428_592_205_0 * m + 0.450_593_709_9 * s,
+            0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766_0 * s,
+        ]
+    }
+
+    /// How a viewer with `vision` sees this color (Machado, Oliveira and Fernandes,
+    /// 2009, severity 1.0, applied in linear RGB).
+    #[must_use]
+    pub fn simulate(self, vision: Vision) -> Self {
+        let m = vision.matrix();
+        let c = self.linear();
+        let row = |r: [f64; 3]| r[0] * c[0] + r[1] * c[1] + r[2] * c[2];
+        Self::from_linear([row(m[0]), row(m[1]), row(m[2])])
     }
 
     /// Euclidean distance in RGB.
@@ -1047,10 +1146,34 @@ impl Theme {
                 advisory: drawn_default(name, color),
             });
         }
+        // Every color that carries a state, an accent or a mark is measured on the
+        // background, ANSI and `default` ones included: a palette's own green or yellow
+        // can vanish on its own background. The words and letters they color are text
+        // (4.5:1); a border is a part of the UI (3:1).
         for (name, color) in self.tokens() {
-            if (name.starts_with("status.") || name.starts_with("syntax."))
-                && matches!(color, Color::Indexed(_))
-            {
+            let min = match name {
+                "border.focus" => MIN_DIM_CONTRAST,
+                "status.quiet" => continue, // measured above, with `text.muted`
+                n if n.starts_with("status.") || n == "accent" || n == "mark" => MIN_MUTED_CONTRAST,
+                _ => continue,
+            };
+            out.push(Finding {
+                fg: name,
+                bg: "terminal background",
+                ratio: color
+                    .resolve_on(palette, Layer::Foreground, palette.background)
+                    .contrast(palette.background),
+                min: if color.is_dim() {
+                    MIN_DIM_CONTRAST
+                } else {
+                    min
+                },
+                estimate: color.is_dim(),
+                advisory: drawn_default(name, color),
+            });
+        }
+        for (name, color) in self.tokens() {
+            if name.starts_with("syntax.") && matches!(color, Color::Indexed(_)) {
                 out.push(Finding {
                     fg: name,
                     bg: "terminal background",
@@ -1155,7 +1278,7 @@ impl Theme {
     }
 
     /// Token pairs that must be told apart but resolve, under `palette`, to colors
-    /// closer than [`SIMILAR_DISTANCE`]: `selection` against `accent`, the status
+    /// closer than [`SIMILAR_DELTA_E`]: `selection` against `accent`, the status
     /// colors against each other, and (when it fills) `bg.focus` against
     /// `bg.selected`, or the selected row vanishes in the focused section. `blocked`
     /// and `error` share a color on purpose (decision 50: they differ by glyph) and
@@ -1180,8 +1303,19 @@ impl Theme {
         let own = |n: &str, c: Color| !set.contains(&n) && self_default_is(n, c);
         let body = own("text.body", self.text);
         let fg = |c: Color| c.resolve(palette, Layer::Foreground);
-        let mut pairs: Vec<(&'static str, Color, &'static str, Color)> =
-            vec![("selection", self.selection, "accent", self.accent)];
+        let token = |n: &str| {
+            self.tokens()
+                .into_iter()
+                .find(|(t, _)| *t == n)
+                .map_or(Color::Default, |(_, c)| c)
+        };
+        // `mark` is a yellow letter, `working` a yellow word, and a bookmarked row
+        // must not read as a working one; the focus border is not the accent.
+        let mut pairs: Vec<(&'static str, Color, &'static str, Color)> = vec![
+            ("selection", self.selection, "accent", self.accent),
+            ("mark", self.mark, "status.working", self.status_working),
+            ("accent", self.accent, "border.focus", self.border_focus),
+        ];
         let states: Vec<(&'static str, Color)> = self
             .tokens()
             .into_iter()
@@ -1197,11 +1331,12 @@ impl Theme {
         let mut out: Vec<Similar> = pairs
             .into_iter()
             .filter_map(|(a, ca, b, cb)| {
-                let distance = fg(ca).distance(fg(cb));
-                (distance < SIMILAR_DISTANCE).then_some(Similar {
+                let distance = fg(ca).delta_e(fg(cb));
+                (distance < SIMILAR_DELTA_E).then_some(Similar {
                     a,
                     b,
                     distance,
+                    vision: None,
                     defaults: body
                         && own(a, ca)
                         && own(b, cb)
@@ -1213,19 +1348,82 @@ impl Theme {
             .collect();
         if self.has_focus_fill() {
             let bg = |c: Color| c.resolve(palette, Layer::Background);
-            let distance = bg(self.bg_focus).distance(bg(self.bg_selected));
-            if distance < SIMILAR_DISTANCE {
+            let distance = bg(self.bg_focus).delta_e(bg(self.bg_selected));
+            if distance < SIMILAR_DELTA_E {
                 out.push(Similar {
                     a: "bg.focus",
                     b: "bg.selected",
                     distance,
+                    vision: None,
                     defaults: false,
                 });
+            }
+        }
+        // The five states are told apart by color, so told apart as a viewer with
+        // protan or deutan vision sees them. `error` is blocked's color on purpose,
+        // and `idle` and `quiet` are the body text and its dim.
+        let seen: Vec<(&'static str, Color)> =
+            STATE_COLORS.iter().map(|n| (*n, token(n))).collect();
+        for vision in Vision::ALL {
+            for (i, &(a, ca)) in seen.iter().enumerate() {
+                for &(b, cb) in &seen[i + 1..] {
+                    let distance = fg(ca).simulate(vision).delta_e(fg(cb).simulate(vision));
+                    if distance < SIMILAR_DELTA_E {
+                        out.push(Similar {
+                            a,
+                            b,
+                            distance,
+                            vision: Some(vision),
+                            defaults: false,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The colors the config gives icons (`icons.kinds`, `icons.programs`) and the
+    /// brand colors of the agents tde knows (`extra`: a name and a color each),
+    /// against the state colors: an icon the color of `working` says "working".
+    /// Pairs closer than [`SIMILAR_DELTA_E`] draw a warning.
+    #[must_use]
+    pub fn icon_clashes(&self, palette: &Palette, extra: &[(String, Color)]) -> Vec<IconClash> {
+        let drawn = Palette {
+            foreground: self.text.resolve(palette, Layer::Foreground),
+            ..palette.clone()
+        };
+        let fg = |c: Color| c.resolve(&drawn, Layer::Foreground);
+        let mut out = Vec::new();
+        for (icon, ic) in extra {
+            for name in STATE_COLORS {
+                let sc = self
+                    .tokens()
+                    .into_iter()
+                    .find(|(t, _)| t == &name)
+                    .map_or(Color::Default, |(_, c)| c);
+                let distance = fg(*ic).delta_e(fg(sc));
+                if distance < SIMILAR_DELTA_E {
+                    out.push(IconClash {
+                        icon: icon.clone(),
+                        state: name,
+                        distance,
+                    });
+                }
             }
         }
         out
     }
 }
+
+/// The tokens the five states are drawn in, told apart by color.
+const STATE_COLORS: [&str; 5] = [
+    "status.blocked",
+    "status.done",
+    "status.working",
+    "status.silent",
+    "status.warn",
+];
 
 /// Whether `color` is what tde's own default theme sets for `token`: the user did not
 /// choose it.
@@ -1247,8 +1445,11 @@ pub struct Similar {
     pub a: &'static str,
     /// The other.
     pub b: &'static str,
-    /// Their distance in RGB.
+    /// Their distance: OKLab ΔE × 100, as `vision` sees them when it is set.
     pub distance: f64,
+    /// The color-vision deficiency under which the two are close, or `None` for
+    /// normal vision.
+    pub vision: Option<Vision>,
     /// Both are tde's defaults drawn in the body text (`default`, `dim`), told
     /// apart by the dim attribute: a note, not a warning.
     pub defaults: bool,
@@ -1256,10 +1457,42 @@ pub struct Similar {
 
 impl fmt::Display for Similar {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.vision {
+            None => write!(
+                f,
+                "{} and {} are nearly the same color (ΔE {:.1}, needs at least {:.0})",
+                self.a, self.b, self.distance, SIMILAR_DELTA_E
+            ),
+            Some(v) => write!(
+                f,
+                "{} and {} look nearly the same with {} vision (ΔE {:.1}, needs at least {:.0})",
+                self.a,
+                self.b,
+                v.name(),
+                self.distance,
+                SIMILAR_DELTA_E
+            ),
+        }
+    }
+}
+
+/// An icon or brand color close to a state's color: the icon reads as the state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IconClash {
+    /// The icon's name (`icons.kinds.project`, `icons.programs.claude`).
+    pub icon: String,
+    /// The state token it is close to.
+    pub state: &'static str,
+    /// OKLab ΔE × 100.
+    pub distance: f64,
+}
+
+impl fmt::Display for IconClash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} and {} are nearly the same color (distance {:.0}, needs at least {:.0})",
-            self.a, self.b, self.distance, SIMILAR_DISTANCE
+            "{} and {} are nearly the same color (ΔE {:.1}, needs at least {:.0})",
+            self.icon, self.state, self.distance, SIMILAR_DELTA_E
         )
     }
 }
@@ -1644,9 +1877,35 @@ mod tests {
         }
     }
 
+    /// The findings that fail the check: tde's own defaults are advisory, so only a
+    /// color the user set is in this list.
+    fn hard_findings(theme: &Theme, palette: &Palette) -> Vec<Finding> {
+        theme
+            .check(palette)
+            .into_iter()
+            .filter(|f| !f.advisory)
+            .collect()
+    }
+
+    /// The pairs that look alike to a viewer with normal vision.
+    fn alike(similar: Vec<Similar>) -> Vec<Similar> {
+        similar.into_iter().filter(|s| s.vision.is_none()).collect()
+    }
+
     #[test]
     fn default_theme_passes_check_under_xterm() {
-        assert_eq!(Theme::default().check(&Palette::XTERM), vec![]);
+        assert_eq!(hard_findings(&Theme::default(), &Palette::XTERM), vec![]);
+        // xterm's own red, blue and magenta are weak on its black: named, as warnings.
+        let mut weak: Vec<_> = Theme::default()
+            .check(&Palette::XTERM)
+            .into_iter()
+            .map(|f| f.fg)
+            .collect();
+        weak.sort_unstable();
+        assert_eq!(
+            weak,
+            ["accent", "border.focus", "status.blocked", "status.error"]
+        );
     }
 
     #[test]
@@ -1711,7 +1970,7 @@ mod tests {
     #[test]
     fn the_inverse_fill_reads_in_every_palette_and_a_blue_one_does_not() {
         for p in [Palette::XTERM, inverted(), pastel()] {
-            assert_eq!(Theme::default().check(&p), vec![], "{p:?}");
+            assert_eq!(hard_findings(&Theme::default(), &p), vec![], "{p:?}");
         }
         // The old blue fill with the default foreground: fine on xterm, gone on a
         // pastel blue (the 2026-11-21 screenshots).
@@ -1719,7 +1978,7 @@ mod tests {
             bg_selected: Color::Ansi(4),
             ..Theme::default()
         };
-        assert!(blue.check(&Palette::XTERM).is_empty());
+        assert!(hard_findings(&blue, &Palette::XTERM).is_empty());
         let f = blue.check(&pastel());
         assert!(
             f.iter()
@@ -1823,8 +2082,8 @@ mod tests {
         let failing: Vec<_> = old.check(&inverted()).into_iter().map(|f| f.fg).collect();
         assert!(failing.contains(&"text.muted"), "{failing:?}");
         assert!(failing.contains(&"status.quiet"), "{failing:?}");
-        assert_eq!(Theme::default().check(&inverted()), vec![]);
-        assert_eq!(Theme::default().check(&Palette::XTERM), vec![]);
+        assert_eq!(hard_findings(&Theme::default(), &inverted()), vec![]);
+        assert_eq!(hard_findings(&Theme::default(), &Palette::XTERM), vec![]);
     }
 
     #[test]
@@ -2031,7 +2290,7 @@ mod tests {
 
     #[test]
     fn similar_colors_warn_naming_both_tokens() {
-        let warnings = Theme::default().similar(&inverted());
+        let warnings = alike(Theme::default().similar(&inverted()));
         assert!(
             warnings
                 .iter()
@@ -2048,10 +2307,17 @@ mod tests {
             selection: Color::Ansi(5),
             ..Theme::default()
         };
-        let w = theme.similar(&Palette::XTERM);
-        assert_eq!(w.len(), 1, "{w:?}");
+        let w = alike(theme.similar(&Palette::XTERM));
+        // `mark` is `working`'s yellow by default: that pair is named too.
+        assert_eq!(w.len(), 2, "{w:?}");
         assert!(w[0].to_string().contains("selection and accent"));
-        assert_eq!(Theme::default().similar(&Palette::XTERM), vec![]);
+        assert_eq!(
+            alike(Theme::default().similar(&Palette::XTERM))
+                .iter()
+                .map(|s| (s.a, s.b))
+                .collect::<Vec<_>>(),
+            [("mark", "status.working")]
+        );
     }
 
     fn flat_json(extra: &str) -> String {
@@ -2383,25 +2649,33 @@ mod tests {
 
     #[test]
     fn check_covers_indexed_status_colors() {
-        assert_eq!(Theme::default().check(&Palette::XTERM), vec![]);
+        assert_eq!(hard_findings(&Theme::default(), &Palette::XTERM), vec![]);
         // Slot 232 (near black) is unreadable on a dark background, and the lint
         // needs no palette entry for it.
         let theme = Theme {
             status_silent: Color::Indexed(233),
             ..Theme::default()
         };
-        let findings = theme.check(&Palette::XTERM);
+        let findings: Vec<_> = theme
+            .check(&Palette::XTERM)
+            .into_iter()
+            .filter(|f| f.fg == "status.silent")
+            .collect();
         assert_eq!(findings.len(), 1, "{findings:?}");
-        assert_eq!(findings[0].fg, "status.silent");
         assert!(findings[0].ratio < MIN_DIM_CONTRAST);
-        // The dim yellow reads on a white background too: tde's default raises nothing.
+        // The dim yellow is 3.4:1 on white: short of the 4.5:1 a state's word needs, so
+        // tde's default is a warning there (never a failure), until the preset moves it.
         let light = Palette {
             background: Rgb(0xff, 0xff, 0xff),
             foreground: Rgb(0x10, 0x10, 0x10),
             ..Palette::XTERM
         };
         let f = Theme::default().check(&light);
-        assert!(f.iter().all(|f| f.fg != "status.silent"), "{f:?}");
+        assert!(
+            f.iter().any(|f| f.fg == "status.silent" && f.advisory),
+            "{f:?}"
+        );
+        assert!(hard_findings(&Theme::default(), &light).is_empty());
         // A pale yellow set by the user does not: that is a failure, not an advisory.
         let mine = Theme {
             status_silent: Color::Indexed(229),
@@ -2458,12 +2732,222 @@ mod tests {
         // fixed slot and stays clear of red and green. It may sit near working: the
         // same hue by design, told apart by glyph and word.
         for p in [Palette::XTERM, inverted()] {
-            let near: Vec<_> = Theme::default()
-                .similar(&p)
+            let near: Vec<_> = alike(Theme::default().similar(&p))
                 .into_iter()
                 .filter(|s| s.a == "status.silent" || s.b == "status.silent")
                 .collect();
             assert_eq!(near, vec![], "{p:?}");
+        }
+    }
+
+    fn hex(h: u32) -> Rgb {
+        Rgb((h >> 16) as u8, (h >> 8) as u8, h as u8)
+    }
+
+    /// Catppuccin Latte, a light palette: `#eff1f5` behind its own ANSI colors.
+    fn latte() -> Palette {
+        let ansi = [
+            0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xacb0be,
+            0x6c6f85, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xbcc0cc,
+        ];
+        Palette {
+            ansi: ansi.map(hex),
+            foreground: hex(0x4c4f69),
+            background: hex(0xeff1f5),
+        }
+    }
+
+    /// Catppuccin Mocha, the screenshots' dark palette: `#1e1e2e`.
+    fn mocha() -> Palette {
+        let ansi = [
+            0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xbac2de,
+            0x585b70, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xa6adc8,
+        ];
+        Palette {
+            ansi: ansi.map(hex),
+            foreground: hex(0xcdd6f4),
+            background: hex(0x1e1e2e),
+        }
+    }
+
+    fn finding<'a>(f: &'a [Finding], token: &str) -> &'a Finding {
+        f.iter()
+            .find(|f| f.fg == token)
+            .unwrap_or_else(|| panic!("{token} not flagged: {f:?}"))
+    }
+
+    #[test]
+    fn latte_names_the_state_tokens_that_do_not_read() {
+        let f = Theme::on(Some(Background::Light)).check(&latte());
+        for (token, ratio) in [
+            ("status.done", 3.0),
+            ("status.working", 2.3),
+            ("accent", 2.3),
+            ("status.warn", 2.1),
+        ] {
+            let found = finding(&f, token);
+            assert!((found.ratio - ratio).abs() < 0.15, "{token}: {found:?}");
+            assert_eq!(found.min, MIN_MUTED_CONTRAST);
+            assert!(found.advisory, "tde's own default: a warning");
+        }
+        // Set, the same color fails.
+        let set = Theme::on(Some(Background::Light)).check_with(&latte(), &["status.working"]);
+        assert!(!finding(&set, "status.working").advisory);
+    }
+
+    #[test]
+    fn the_xterm_stand_in_on_white_is_named_for_its_failures() {
+        let f = Theme::on(Some(Background::Light)).check(&Palette::stand_in(Background::Light));
+        assert!(
+            (finding(&f, "status.working").ratio - 1.7).abs() < 0.1,
+            "{f:?}"
+        );
+        assert!(
+            (finding(&f, "status.done").ratio - 2.2).abs() < 0.1,
+            "{f:?}"
+        );
+    }
+
+    #[test]
+    fn the_xterm_blue_border_on_black_is_flagged() {
+        let f = Theme::default().check(&Palette::XTERM);
+        let b = finding(&f, "border.focus");
+        assert!((b.ratio - 2.2).abs() < 0.1, "{b:?}");
+        assert_eq!(b.min, MIN_DIM_CONTRAST);
+    }
+
+    #[test]
+    fn mocha_defaults_stay_clean() {
+        let t = Theme::on(Some(Background::Dark));
+        assert_eq!(t.check(&mocha()), vec![]);
+    }
+
+    #[test]
+    fn a_default_valued_state_is_measured_too() {
+        // `idle` is the body text: on a palette whose foreground is its background it
+        // cannot be read, and the check says so under its own name.
+        let flat = Palette {
+            foreground: Rgb(0x80, 0x80, 0x80),
+            background: Rgb(0x80, 0x80, 0x80),
+            ..Palette::XTERM
+        };
+        let f = Theme::default().check(&flat);
+        assert!(f.iter().any(|f| f.fg == "status.idle"), "{f:?}");
+    }
+
+    #[test]
+    fn delta_e_is_perceptual() {
+        let black = Rgb(0, 0, 0);
+        let white = Rgb(255, 255, 255);
+        assert!((black.delta_e(white) - 100.0).abs() < 0.5);
+        assert_eq!(white.delta_e(white), 0.0);
+        // The same 20-step RGB gap is a larger step in the dark than in the light.
+        let dark = Rgb(10, 10, 10).delta_e(Rgb(30, 30, 30));
+        let light = Rgb(220, 220, 220).delta_e(Rgb(240, 240, 240));
+        assert!(dark > light, "{dark} {light}");
+    }
+
+    #[test]
+    fn protan_and_deutan_close_done_and_working_on_mocha() {
+        let t = Theme::on(Some(Background::Dark));
+        let p = mocha();
+        let near = |v: Vision| {
+            t.similar(&p)
+                .into_iter()
+                .find(|s| s.vision == Some(v) && (s.a, s.b) == ("status.done", "status.working"))
+        };
+        let protan = near(Vision::Protan).expect("protan");
+        let deutan = near(Vision::Deutan).expect("deutan");
+        assert!((protan.distance - 2.9).abs() < 0.6, "{protan:?}");
+        assert!((deutan.distance - 6.6).abs() < 0.6, "{deutan:?}");
+        assert!(deutan.to_string().contains("deutan vision"));
+        // Normal vision tells them apart.
+        assert!(
+            !alike(t.similar(&p))
+                .iter()
+                .any(|s| (s.a, s.b) == ("status.done", "status.working"))
+        );
+    }
+
+    #[test]
+    fn mark_and_working_are_the_same_yellow_by_default() {
+        let w = alike(Theme::default().similar(&Palette::XTERM));
+        assert!(
+            w.iter().any(|s| (s.a, s.b) == ("mark", "status.working")),
+            "{w:?}"
+        );
+        let moved = Theme {
+            mark: Color::Ansi(6),
+            ..Theme::default()
+        };
+        assert!(alike(moved.similar(&Palette::XTERM)).is_empty());
+    }
+
+    #[test]
+    fn accent_and_border_focus_are_compared() {
+        let same = Theme {
+            accent: Color::Ansi(4),
+            ..Theme::default()
+        };
+        let w = alike(same.similar(&Palette::XTERM));
+        assert!(
+            w.iter().any(|s| (s.a, s.b) == ("accent", "border.focus")),
+            "{w:?}"
+        );
+    }
+
+    #[test]
+    fn an_icon_the_color_of_a_state_is_a_clash() {
+        let t = Theme::default();
+        let extra = [
+            (
+                "icons.programs.claude".to_owned(),
+                Color::Rgb(Rgb(0xd9, 0x77, 0x57)),
+            ),
+            ("icons.kinds.project".to_owned(), Color::Ansi(3)),
+        ];
+        let clashes = t.icon_clashes(&Palette::XTERM, &extra);
+        assert!(
+            clashes
+                .iter()
+                .any(|c| (c.icon.as_str(), c.state) == ("icons.kinds.project", "status.working")),
+            "{clashes:?}"
+        );
+        assert!(clashes[0].to_string().contains("nearly the same color"));
+    }
+
+    /// `--check` and `set_names` read the same list of tokens as `Theme::tokens`, in
+    /// the same order, so a token added to one cannot be skipped by the other.
+    #[test]
+    fn the_token_lists_stay_in_step() {
+        let theme: Vec<_> = Theme::default().tokens().iter().map(|(n, _)| *n).collect();
+        let config: Vec<_> = ThemeConfig::default()
+            .set_tokens()
+            .iter()
+            .map(|(n, _)| *n)
+            .collect();
+        assert_eq!(theme, config);
+        // Every foreground token is measured: on a palette where nothing shows, each
+        // one is flagged. The rest are fills or measured as pairs.
+        let flat = Palette {
+            ansi: [Rgb(0x80, 0x80, 0x80); 16],
+            foreground: Rgb(0x80, 0x80, 0x80),
+            background: Rgb(0x80, 0x80, 0x80),
+        };
+        let flagged: Vec<_> = Theme::default()
+            .check(&flat)
+            .into_iter()
+            .map(|f| f.fg)
+            .collect();
+        for (name, _) in Theme::default().tokens() {
+            let foreground =
+                name.starts_with("status.") || ["accent", "border.focus", "mark"].contains(&name);
+            if foreground {
+                assert!(
+                    flagged.contains(&name),
+                    "{name} is not measured: {flagged:?}"
+                );
+            }
         }
     }
 }

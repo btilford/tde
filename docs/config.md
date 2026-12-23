@@ -432,23 +432,34 @@ is a warning: tde's text, muted grey and dim on the wrong palette, `text.selecte
 set `text.body` they count as yours. It checks
 `text.body` (when it is a color, 4.5:1), `text.muted` and `status.quiet` on the terminal
 background: a color
-needs 4.5:1, `dim` 3:1. A
-`status.*` or `syntax.*` token set to a 256-color slot (the default silent dim yellow
-and orange warn, the comment grey) needs 3:1 there:
-its RGB is fixed, so it is measured on any palette. The dim yellow reads on a white
-background, so tde's own default raises no warning. Orange is about 2.3:1 on white,
-so on a light palette tde's own default `status.warn` is a **warning** that does not
-fail the check; a color you set yourself that falls short still fails. On a light
-palette set `theme.status.warn` to something darker, for example `color166` or
-`color130`.
+needs 4.5:1, `dim` 3:1. Every color that carries a state, the accent or a mark
+(`status.*`, `accent`, `mark`, ANSI and `default` ones included) is measured on the
+background too: the words and letters they color need 4.5:1, and `border.focus`, a
+line, needs 3:1. A palette's own green, yellow or blue can fail on its own
+background, so tde's default `status.working` (ANSI yellow) is 2.3:1 on Catppuccin
+Latte and 1.7:1 on the xterm stand-in on white. Those are **warnings** while the color
+is tde's default, and failures once you set it. A `syntax.*` token set to a 256-color
+slot (the comment grey) needs 3:1: its RGB is fixed, so it is measured on any palette.
+The default silent dim yellow is 3.4:1 on white, and the orange warn about 2.3:1, so
+on a light palette tde's own defaults for `status.silent` and `status.warn` are
+warnings that do not fail the check. Set them to something darker, for example
+`color130` for silent and `color166` for warn.
 Dim is modelled as the foreground blended halfway to the background, an estimate
 because terminals render dim differently, and the report says so. It checks the
 selection pair, `text.selected` on `bg.selected`, at 4.5:1: that covers every muted
 and status text on the selected row, since they are all drawn in `text.selected` there
 (a dim `text.selected` is drawn at full foreground on the fill; on `inverse` the pair
 is the terminal's foreground and background). It also checks that `bg.selected` stands
-out from the terminal background, and warns when `selection` and `accent`, or two
-status colors (`blocked` and `error` excepted), resolve to nearly the same color.
+out from the terminal background, and warns when `selection` and `accent`, `mark` and
+`working`, `accent` and `border.focus`, or two status colors (`blocked` and `error`
+excepted), resolve to nearly the same color. "Nearly" is perceptual: OKLab distance
+(ΔE × 100, black to white is 100) under 10, not a gap in RGB. The five states
+(`blocked`, `done`, `working`, `silent`, `warn`) are also compared as a viewer with
+protan or deutan vision sees them (Machado 2009, severity 1.0): on Catppuccin Mocha
+`done` and `working` are ΔE 2.9 apart under protan and 6.6 under deutan, and the check
+says so. A color you give an icon (`icons.kinds`, `icons.programs`) or Claude's brand
+color is held against the state colors the same way: an icon in `working`'s yellow
+reads as `working`.
 `status.idle` and `status.quiet` left at tde's defaults are the body text and its dim,
 told apart by the dim attribute on purpose: that pair is a `note`, not a warning.
 

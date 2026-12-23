@@ -506,6 +506,35 @@ pub struct Icons {
 }
 
 impl Icons {
+    /// Every color icons are drawn in that the config or a brand chose, by name
+    /// (`icons.kinds.project`, `icons.programs.claude`), for `tde theme --check` to
+    /// hold against the state colors. A set's own glyphs are drawn in the theme and
+    /// are not listed.
+    pub fn colors(&self) -> Vec<(String, Color)> {
+        let mut out: Vec<(String, Color)> = self
+            .overrides
+            .kinds
+            .iter()
+            .filter_map(|(k, s)| Some((format!("icons.kinds.{}", k.name()), s.color?)))
+            .collect();
+        out.extend(
+            self.overrides
+                .programs
+                .iter()
+                .filter_map(|(p, s)| Some((format!("icons.programs.{p}"), s.color?))),
+        );
+        if !self
+            .overrides
+            .programs
+            .get("claude")
+            .is_some_and(|s| s.color.is_some())
+            && let Some(c) = brand("claude")
+        {
+            out.push(("icons.programs.claude (brand)".to_owned(), c));
+        }
+        out
+    }
+
     /// The glyphs to draw with: the set, and these overrides.
     pub fn glyphs(&self) -> Glyphs {
         Glyphs::new(self.set, &self.overrides)

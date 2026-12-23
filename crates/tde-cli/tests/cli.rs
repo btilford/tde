@@ -8904,7 +8904,7 @@ fn light_palette() -> String {
 }
 
 #[test]
-fn the_default_silent_color_reads_on_a_light_palette_and_a_pale_one_you_set_fails() {
+fn the_default_silent_color_is_a_warning_on_a_light_palette_and_a_pale_one_you_set_fails() {
     let dir = scratch("theme-light");
     let palette = dir.join("colors.json");
     fs::write(&palette, light_palette()).expect("write");
@@ -8920,15 +8920,21 @@ fn the_default_silent_color_reads_on_a_light_palette_and_a_pale_one_you_set_fail
             palette.to_str().expect("utf-8"),
         ])
     };
+    // tde's own dim yellow is 3.4:1 on white, short of the 4.5:1 a state's word needs:
+    // named, as a warning, never a failure.
     let o = check("");
     assert!(o.status.success(), "{}", stderr(&o));
-    assert!(!stderr(&o).contains("status.silent"), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("warning: status.silent"),
+        "{}",
+        stderr(&o)
+    );
     // A pale yellow written into the config is yours: it fails, under either name.
     let o = check("theme:\n  status:\n    silent: color229\n");
     assert!(!o.status.success());
     let o = check("theme:\n  status:\n    stalled: color229\n");
     assert!(!o.status.success());
-    // A darker one reads on white: no warning, no failure.
+    // A darker one reads on white (4.7:1): no warning, no failure.
     let o = check("theme:\n  status:\n    silent: color130\n");
     assert!(o.status.success(), "{}", stderr(&o));
     assert!(!stderr(&o).contains("status.silent"), "{}", stderr(&o));
