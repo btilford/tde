@@ -11,7 +11,7 @@
 Screenshots come from the scene files in docs/tapes/scenes/. Each `@scene` block runs
 in a fresh `tde <cmd> --fake` (the portal unless the scene says `cmd=`; `cmd=none`
 starts nothing, for a scene that sets up what it shows itself) at every size it lists, and each `Shot <name>` line becomes target/media/shots/<name>-<cols>.png.
-A scene is 256 colors on a dark terminal unless it says `colors=truecolor` or `bg=light`.
+A scene is truecolor on a dark terminal unless it says `colors=256` or `bg=light`.
 Those are validation captures: compare them with the mockups, never commit them.
 
 Only the shots listed in docs/tapes/docs-shots.txt are committed, to docs/screenshots/:
@@ -81,10 +81,12 @@ else:
 if os.environ.get("TDE_MEDIA_CELL"):
     CELL_W, CELL_H, PAD_W, PAD_H = (float(v) for v in os.environ["TDE_MEDIA_CELL"].split(","))
 
-# What a scene may ask of the terminal: `colors=` (what COLORTERM says; tde draws 256
-# unless it is `truecolor`) and `bg=` (the terminal's theme and the COLORFGBG it sets).
-# A scene with neither is `256`, `dark`, as every scene was before the options existed.
-COLORS = ("256", "truecolor")
+# What a scene may ask of the terminal: `colors=` (what COLORTERM says: tde draws its
+# own palette at `truecolor`, the terminal's colors at `256`) and `bg=` (the terminal's
+# theme and the COLORFGBG it sets). A scene with neither is `truecolor`, `dark`: what a
+# user with a modern terminal sees by default. `colors=256` is the other depth.
+COLORS = ("truecolor", "256")
+DEFAULT = ("truecolor", "dark")
 BACKGROUNDS = ("dark", "light")
 THEMES = {"dark": "Catppuccin Mocha", "light": "Catppuccin Latte"}
 COLORFGBG = {"dark": "15;0", "light": "0;15"}
@@ -100,8 +102,8 @@ class Scene:
     sizes: list[int]
     args: str
     cmd: str = "portal"
-    colors: str = "256"
-    bg: str = "dark"
+    colors: str = DEFAULT[0]
+    bg: str = DEFAULT[1]
     body: list[str] = field(default_factory=list)
 
 
@@ -123,7 +125,7 @@ def parse_scenes() -> list[Scene]:
                 # default width) are the sidebar's only.
                 sizes = [c for c in SIZES if c not in (42, 34)]
                 cmd = "portal"
-                colors, bg = "256", "dark"
+                colors, bg = DEFAULT
                 for opt in parts[2:]:
                     if opt.startswith("sizes="):
                         sizes = [int(s) for s in opt[6:].split(",")]
@@ -199,8 +201,8 @@ def prepare() -> None:
         )
 
     # The capture theme says what it is, so tde's text color never depends on the
-    # terminal or tmux the capture was started from. env.tape is the dark, 256-color
-    # default the demo uses; every other pair has its own.
+    # terminal or tmux the capture was started from. env.tape is the default (truecolor,
+    # dark) the demo uses; every other pair has its own.
     for colors in COLORS:
         for bg in BACKGROUNDS:
             extra = {"COLORFGBG": COLORFGBG[bg]}
@@ -209,7 +211,7 @@ def prepare() -> None:
             write(env_tape(colors, bg), extra)
 
 
-def header(cols: int, rows: int, output: Path, colors: str = "256", bg: str = "dark") -> list[str]:
+def header(cols: int, rows: int, output: Path, colors: str = DEFAULT[0], bg: str = DEFAULT[1]) -> list[str]:
     width, height = pixels(cols, rows)
     # VHS drops a `Set` that follows any other command, and `Env` is a command, so
     # every Set (ours, then settings.tape's) goes before the env tape.
@@ -225,8 +227,8 @@ def header(cols: int, rows: int, output: Path, colors: str = "256", bg: str = "d
 
 
 def variant(colors: str, bg: str) -> str:
-    """The suffix of a tape's files: none for the default, `-truecolor-light` etc."""
-    return "" if (colors, bg) == ("256", "dark") else f"-{colors}-{bg}"
+    """The suffix of a tape's files: none for the default, `-256-dark` etc."""
+    return "" if (colors, bg) == DEFAULT else f"-{colors}-{bg}"
 
 
 def size_tape(cols: int, colors: str, bg: str, scenes: list[Scene]) -> Path:
@@ -323,7 +325,7 @@ def sizes() -> None:
             *header(cols, SIZES[cols], WORK / f"sizes-{cols}.gif"),
             "Hide", f'Type "echo $(tput cols) $(tput lines) > {probe.relative_to(ROOT)}"',
             "Enter", "Sleep 300ms", "Show", "Sleep 200ms"]) + "\n")
-        procs[(cols, "256", "dark")] = subprocess.Popen(
+        procs[(cols, *DEFAULT)] = subprocess.Popen(
             ["vhs", str(tape.relative_to(ROOT))], cwd=ROOT,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     if not check_runs(procs):

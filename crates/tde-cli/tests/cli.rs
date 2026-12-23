@@ -33,6 +33,9 @@ fn spawn(program: impl AsRef<std::ffi::OsStr>) -> Command {
     // The terminal's colors (`theme.background: auto` reads them): never the
     // terminal the tests run in. A test that needs one sets it after this.
     cmd.env_remove("COLORFGBG");
+    // And what the terminal draws (`theme.preset: auto` is tde's palette at truecolor):
+    // never the terminal the tests run in, so a test is 256 colors unless it says.
+    cmd.env_remove("COLORTERM");
     // A daemon's socket, set in a pane a `nav.every_window` daemon opened: a test
     // that sets its own state directory must never reach that daemon.
     cmd.env_remove("TDE_SOCKET");
@@ -8938,6 +8941,138 @@ fn the_default_silent_color_is_a_warning_on_a_light_palette_and_a_pale_one_you_s
     let o = check("theme:\n  status:\n    silent: color130\n");
     assert!(o.status.success(), "{}", stderr(&o));
     assert!(!stderr(&o).contains("status.silent"), "{}", stderr(&o));
+}
+
+/// `tde theme` runs as a surface would: `theme.preset: auto` is tde's own palette at
+/// truecolor with a known background, and the terminal's own colors otherwise.
+#[test]
+fn theme_names_the_preset_in_use_and_why() {
+    let dir = scratch("theme-preset");
+    let cfg = |yaml: &str| {
+        let path = dir.join("config.yaml");
+        fs::write(&path, yaml).expect("write");
+        path
+    };
+    let run = |config: &Path, args: &[&str], bg: &str| {
+        let o = bin()
+            .args(["--config", config.to_str().expect("utf-8"), "theme"])
+            .args(args)
+            .env("COLORFGBG", bg)
+            .output()
+            .expect("run tde");
+        (o.status.success(), stdout(&o), stderr(&o))
+    };
+    let auto = cfg("");
+    let (ok, out, _) = run(&auto, &["--colors", "truecolor"], "15;0");
+    assert!(ok);
+    assert!(out.contains("preset: tde (dark): truecolor"), "{out}");
+    assert!(
+        out.contains("status.done") && out.contains("#2fd6b4"),
+        "{out}"
+    );
+    let (_, out, _) = run(&auto, &["--colors", "truecolor"], "0;15");
+    assert!(out.contains("preset: tde (light): truecolor"), "{out}");
+    assert!(out.contains("#00"), "{out}");
+    // 256 colors: the terminal's own, as before the palette.
+    let (_, out, _) = run(&auto, &["--colors", "256"], "15;0");
+    assert!(out.contains("preset: terminal: 256 colors"), "{out}");
+    // `terminal` is the way out; `tde` forces the palette, at 256 its fallback slots.
+    let terminal = cfg("theme:\n  preset: terminal\n");
+    let (_, out, _) = run(&terminal, &["--colors", "truecolor"], "15;0");
+    assert!(
+        out.contains("preset: terminal: theme.preset: terminal"),
+        "{out}"
+    );
+    let forced = cfg("theme:\n  preset: tde\n");
+    let (_, out, _) = run(&forced, &["--colors", "256"], "15;0");
+    assert!(
+        out.contains("preset: tde (dark): theme.preset: tde"),
+        "{out}"
+    );
+    assert!(out.contains("color204"), "{out}");
+    // A token you set wins over the preset.
+    let mine = cfg("theme:\n  accent: red\n");
+    let (_, out, _) = run(&mine, &["--colors", "truecolor"], "15;0");
+    let accent = out
+        .lines()
+        .find(|l| l.starts_with("accent"))
+        .expect("accent");
+    assert!(
+        accent.contains("red") && !accent.contains("#d39cff"),
+        "{accent}"
+    );
+    let done = out
+        .lines()
+        .find(|l| l.starts_with("status.done"))
+        .expect("done");
+    assert!(done.contains("#2fd6b4"), "the rest is the preset's: {done}");
+}
+
+/// The preset passes its own check on a dark and a light terminal: tde's colors are
+/// measured against the palette's background, not the palette's ANSI colors.
+#[test]
+fn theme_check_passes_the_preset_on_dark_and_light_palettes() {
+    let dir = scratch("theme-preset-check");
+    let config = dir.join("config.yaml");
+    fs::write(&config, "").expect("write");
+    let palette = |name: &str, bg: &str, fg: &str| {
+        let mut s = format!("{{\n  \"background\": \"{bg}\",\n  \"foreground\": \"{fg}\"");
+        for i in 0..16 {
+            s.push_str(&format!(",\n  \"color{i}\": \"{fg}\""));
+        }
+        s.push_str("\n}\n");
+        let path = dir.join(name);
+        fs::write(&path, s).expect("write");
+        path
+    };
+    for (name, bg, fg, fgbg, want) in [
+        (
+            "mocha.json",
+            "#1e1e2e",
+            "#cdd6f4",
+            "15;0",
+            "preset tde (dark)",
+        ),
+        (
+            "latte.json",
+            "#eff1f5",
+            "#4c4f69",
+            "0;15",
+            "preset tde (light)",
+        ),
+        (
+            "white.json",
+            "#ffffff",
+            "#202020",
+            "0;15",
+            "preset tde (light)",
+        ),
+    ] {
+        let p = palette(name, bg, fg);
+        let o = bin()
+            .args([
+                "--config",
+                config.to_str().expect("utf-8"),
+                "theme",
+                "--check",
+            ])
+            .args([
+                "--colors",
+                "truecolor",
+                "--palette",
+                p.to_str().expect("utf-8"),
+            ])
+            .env("COLORFGBG", fgbg)
+            .output()
+            .expect("run tde");
+        assert!(o.status.success(), "{name}: {}", stderr(&o));
+        assert!(stderr(&o).contains(want), "{name}: {}", stderr(&o));
+        assert!(
+            !stderr(&o).contains("on terminal background"),
+            "{name}: nothing is too faint: {}",
+            stderr(&o)
+        );
+    }
 }
 
 #[test]
