@@ -24,6 +24,9 @@ const TMUX_TIMEOUT: Duration = Duration::from_millis(500);
 /// What this run resolved, set by [`init`].
 static DEPTH: OnceLock<ColorDepth> = OnceLock::new();
 
+/// Where the depth came from, set with [`DEPTH`].
+static DEPTH_SOURCE: OnceLock<DepthSource> = OnceLock::new();
+
 /// The background `auto` resolved to this run, set by [`background`].
 static BACKGROUND: OnceLock<(Option<Background>, BackgroundSource)> = OnceLock::new();
 
@@ -49,7 +52,9 @@ pub(crate) fn init_status(colors: Option<ColorsArg>) -> ColorDepth {
 fn settle(colors: Option<ColorsArg>, warn: bool, ask: bool) -> ColorDepth {
     *DEPTH.get_or_init(|| {
         let env = |k: &str| std::env::var(k).ok();
-        let (depth, warning) = resolve(colors, env, || ask.then(tmux_client_features).flatten());
+        let (depth, source, warning) =
+            resolve_with_source(colors, env, || ask.then(tmux_client_features).flatten());
+        let _ = DEPTH_SOURCE.set(source);
         if let Some(w) = warning.filter(|_| warn) {
             eprintln!("{w}");
         }
@@ -57,20 +62,73 @@ fn settle(colors: Option<ColorsArg>, warn: bool, ask: bool) -> ColorDepth {
     })
 }
 
+/// What decided the depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DepthSource {
+    /// `--colors`.
+    Flag,
+    /// What tmux says the client terminal has (`#{client_termfeatures}`).
+    Tmux,
+    /// `COLORTERM`.
+    Colorterm,
+    /// Nothing said truecolor: the 256-color floor.
+    Floor,
+}
+
+impl DepthSource {
+    /// Why the run draws at `depth`, in words for `tde theme --check`.
+    pub(crate) const fn why(self, depth: ColorDepth) -> &'static str {
+        match (self, depth) {
+            (Self::Flag, _) => "--colors",
+            (Self::Tmux, ColorDepth::TrueColor) => "tmux reports RGB for this client",
+            (Self::Tmux, ColorDepth::Indexed256) => "tmux reports no RGB for this client",
+            (Self::Colorterm, _) => "COLORTERM",
+            (Self::Floor, _) => "no --colors, tmux RGB or COLORTERM=truecolor: the 256-color floor",
+        }
+    }
+}
+
+/// What this run resolved and why, once [`init`] (or a sibling) has run; else what
+/// resolving now says.
+pub(crate) fn depth_why(colors: Option<ColorsArg>) -> (ColorDepth, DepthSource) {
+    let depth = settle(colors, false, true);
+    let source = DEPTH_SOURCE.get().copied().unwrap_or(DepthSource::Floor);
+    (depth, source)
+}
+
 /// The depth, and the warning to print, from `colors`, the environment `env` and a
 /// way to ask tmux (`ask_tmux`, called only inside tmux and only without `--colors`).
+#[cfg(test)]
 pub(crate) fn resolve(
     colors: Option<ColorsArg>,
     env: impl Fn(&str) -> Option<String>,
     ask_tmux: impl FnOnce() -> Option<String>,
 ) -> (ColorDepth, Option<String>) {
+    let (depth, _, warning) = resolve_with_source(colors, env, ask_tmux);
+    (depth, warning)
+}
+
+/// [`resolve`], and what decided the depth.
+pub(crate) fn resolve_with_source(
+    colors: Option<ColorsArg>,
+    env: impl Fn(&str) -> Option<String>,
+    ask_tmux: impl FnOnce() -> Option<String>,
+) -> (ColorDepth, DepthSource, Option<String>) {
     if let Some(c) = colors {
-        return (c.into(), None);
+        return (c.into(), DepthSource::Flag, None);
     }
-    let from_colorterm = || ColorDepth::detect(&env);
-    let depth = if env("TMUX").is_some_and(|t| !t.is_empty()) {
+    let from_colorterm = || {
+        let depth = ColorDepth::detect(&env);
+        let source = if depth == ColorDepth::TrueColor {
+            DepthSource::Colorterm
+        } else {
+            DepthSource::Floor
+        };
+        (depth, source)
+    };
+    let (depth, source) = if env("TMUX").is_some_and(|t| !t.is_empty()) {
         match ask_tmux() {
-            Some(features) => ColorDepth::from_tmux_features(&features),
+            Some(features) => (ColorDepth::from_tmux_features(&features), DepthSource::Tmux),
             None => from_colorterm(),
         }
     } else {
@@ -79,7 +137,7 @@ pub(crate) fn resolve(
     let warning = env("TERM")
         .filter(|t| ColorDepth::is_bare_multiplexer_term(t))
         .map(|t| bare_term_warning(&t));
-    (depth, warning)
+    (depth, source, warning)
 }
 
 fn bare_term_warning(term: &str) -> String {
@@ -510,5 +568,65 @@ mod tests {
             used.iter().all(|u| *u),
             "a named exception no longer matches: {EXCEPTIONS:?} used {used:?}"
         );
+    }
+
+    #[test]
+    fn the_depth_says_what_decided_it() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        let never = || -> Option<String> { panic!("tmux is not asked") };
+        let src = |colors, e, ask: Option<&'static str>| {
+            let (d, s, _) = resolve_with_source(colors, e, || ask.map(str::to_owned));
+            (d, s)
+        };
+        assert_eq!(
+            resolve_with_source(Some(ColorsArg::Indexed256), env(&[]), never).1,
+            DepthSource::Flag
+        );
+        assert_eq!(
+            src(None, env(&[("COLORTERM", "truecolor")]), None),
+            (ColorDepth::TrueColor, DepthSource::Colorterm)
+        );
+        assert_eq!(
+            src(None, env(&[]), None),
+            (ColorDepth::Indexed256, DepthSource::Floor)
+        );
+        let tmux = &[("TMUX", "/tmp/sock,1,0")];
+        assert_eq!(
+            src(None, env(tmux), Some("256,RGB")),
+            (ColorDepth::TrueColor, DepthSource::Tmux)
+        );
+        assert_eq!(
+            src(None, env(tmux), Some("256,bpaste")),
+            (ColorDepth::Indexed256, DepthSource::Tmux)
+        );
+        // Inside tmux that cannot be asked, COLORTERM decides.
+        assert_eq!(
+            src(None, env(&[("TMUX", "x"), ("COLORTERM", "24bit")]), None),
+            (ColorDepth::TrueColor, DepthSource::Colorterm)
+        );
+        for (source, depth, words) in [
+            (DepthSource::Flag, ColorDepth::Indexed256, "--colors"),
+            (DepthSource::Tmux, ColorDepth::TrueColor, "tmux reports RGB"),
+            (
+                DepthSource::Tmux,
+                ColorDepth::Indexed256,
+                "tmux reports no RGB",
+            ),
+            (DepthSource::Colorterm, ColorDepth::TrueColor, "COLORTERM"),
+            (
+                DepthSource::Floor,
+                ColorDepth::Indexed256,
+                "256-color floor",
+            ),
+        ] {
+            assert!(source.why(depth).contains(words), "{source:?}");
+        }
     }
 }

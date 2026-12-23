@@ -2261,7 +2261,15 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
     // The preset the surfaces would draw, at the depth they would find. tde's own
     // palette is the theme linted; the terminal's colors are linted for `own` when
     // nothing names a background.
-    let depth = depth::init_quiet(args.colors);
+    let (depth, depth_source) = depth::depth_why(args.colors);
+    let depth_line = format!(
+        "{} ({})",
+        match depth {
+            tde_core::ColorDepth::TrueColor => "truecolor",
+            tde_core::ColorDepth::Indexed256 => "256 colors",
+        },
+        depth_source.why(depth)
+    );
     let (resolved, used) = Theme::resolve(&config.theme, drawn, depth);
     let theme = if used.palette.is_some() {
         resolved
@@ -2275,6 +2283,13 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
             tde_core::Background::Light => "light",
         };
         eprintln!("tde theme: preset {used}");
+        // Contrast below is measured on the colors as drawn at this depth.
+        eprintln!("tde theme: colors {depth_line}; contrast measured at this depth");
+        if depth == tde_core::ColorDepth::Indexed256 {
+            for t in config.theme.quantized_tints() {
+                eprintln!("tde theme: warning: {t}");
+            }
+        }
         match drawn {
             // The guess: one line, a warning that names the fix.
             Some(_) if source == tde_core::BackgroundSource::TmuxFallback => eprintln!(
@@ -2339,6 +2354,8 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
         &palette,
         &palette_name,
         config.icons.set,
+        &depth_line,
+        depth,
     ))?;
     Ok(ExitCode::SUCCESS)
 }
@@ -2390,20 +2407,30 @@ fn render_theme(
     palette: &Palette,
     palette_name: &str,
     icons: IconSet,
+    depth_line: &str,
+    depth: tde_core::ColorDepth,
 ) -> String {
     // Writing to a String cannot fail, so the fmt::Results below are discarded.
     let mut out = String::new();
     let _ = writeln!(out, "preset: {used}");
     let _ = writeln!(out, "palette: {palette_name}");
+    let _ = writeln!(out, "colors: {depth_line}");
     for (token, color) in theme.tokens() {
         let layer = if token.starts_with("bg.") {
             Layer::Background
         } else {
             Layer::Foreground
         };
+        // A `#rrggbb` says what a 256-color terminal would draw it as.
+        let at_256 = match color {
+            tde_core::Color::Rgb(rgb) if depth == tde_core::ColorDepth::TrueColor => {
+                format!(" → color{}", rgb.nearest_256())
+            }
+            _ => String::new(),
+        };
         let _ = writeln!(
             out,
-            "{token:<16} {:<14} {}",
+            "{token:<16} {:<14} {}{at_256}",
             color.to_string(),
             color.resolve(palette, layer)
         );
