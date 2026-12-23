@@ -329,6 +329,15 @@ impl Look {
         s
     }
 
+    /// The button that kills or overwrites. It is not the "current" one, since Enter
+    /// does nothing on a confirm: it is the error colour in bold with a `✗` glyph, so
+    /// it reads without colour and never looks like a selected row.
+    pub(crate) fn danger_button(&self) -> Style {
+        self.button(false)
+            .fg(tui_color(self.theme.status_error))
+            .add_modifier(Modifier::BOLD)
+    }
+
     pub(crate) fn selected(&self) -> Style {
         if self.theme.bg_selected == Color::Inverse {
             // The fill is `text.body`, explicit: tmux's inactive remap cannot grey it.
@@ -1270,11 +1279,15 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
         }
         Some(Overlay::Confirm(_)) => {
             out.push(badge(" KILL? ", look.theme.status_error));
-            pairs.extend([(k("y"), "kill"), (k("n"), "cancel")]);
+            pairs.extend([(k("y"), "kill"), (k("n"), "cancel"), (k("esc"), "cancel")]);
         }
         Some(Overlay::Overwrite { .. }) => {
             out.push(badge(" OVERWRITE? ", look.theme.status_error));
-            pairs.extend([(k("y"), "overwrite"), (k("n"), "cancel")]);
+            pairs.extend([
+                (k("y"), "overwrite"),
+                (k("n"), "cancel"),
+                (k("esc"), "cancel"),
+            ]);
         }
         None => {
             let (pending, arg) = portal.pending();
@@ -2331,8 +2344,8 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
             let (line, spots) = buttons(
                 look,
                 &[
-                    ("y", "overwrite", Hit::Confirm(true), true),
-                    ("n", "cancel", Hit::Confirm(false), false),
+                    ("y", "overwrite", Hit::Confirm(true), Btn::Danger),
+                    ("n", "cancel", Hit::Confirm(false), Btn::Plain),
                 ],
                 14,
             );
@@ -2360,8 +2373,8 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
             let (line, spots) = buttons(
                 look,
                 &[
-                    ("y", "kill", Hit::Confirm(true), true),
-                    ("n", "cancel", Hit::Confirm(false), false),
+                    ("y", "kill", Hit::Confirm(true), Btn::Danger),
+                    ("n", "cancel", Hit::Confirm(false), Btn::Plain),
                 ],
                 12,
             );
@@ -2443,20 +2456,39 @@ fn wrap_path(path: &str, w: usize) -> Vec<String> {
     out.into_iter().map(|l| tail(&l, w)).collect()
 }
 
+/// How a button is drawn: plain, the current one, or the destructive choice.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Btn {
+    Plain,
+    Current,
+    Danger,
+}
+
+impl Btn {
+    fn style(self, look: &Look) -> Style {
+        match self {
+            Btn::Plain => look.button(false),
+            Btn::Current => look.button(true),
+            Btn::Danger => look.danger_button(),
+        }
+    }
+}
+
 fn buttons(
     look: &Look,
-    items: &[(&str, &str, Hit, bool)],
+    items: &[(&str, &str, Hit, Btn)],
     bw: usize,
 ) -> (Vec<Span<'static>>, Vec<(usize, usize, Hit)>) {
     let mut out = Vec::new();
     let mut spots = Vec::new();
-    for (i, (key, label, hit, current)) in items.iter().enumerate() {
+    for (i, (key, label, hit, kind)) in items.iter().enumerate() {
         if i > 0 {
             out.push(Span::raw(" "));
         }
         let x = width(&out);
-        let text = pad(&format!(" {key}  {label}"), bw);
-        out.push(Span::styled(text, look.button(*current)));
+        let glyph = if *kind == Btn::Danger { "✗ " } else { "" };
+        let text = pad(&format!(" {key}  {glyph}{label}"), bw);
+        out.push(Span::styled(text, kind.style(look)));
         spots.push((x, bw, *hit));
     }
     (out, spots)
@@ -2485,7 +2517,7 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
         Span::styled("─".repeat(w.saturating_sub(tw + 3)), look.muted()),
     ]);
     let menu = portal.menu_items();
-    let items: Vec<(String, &str, Hit, bool)> = match overlay {
+    let items: Vec<(String, &str, Hit, Btn)> = match overlay {
         Some(Overlay::Actions { cursor }) => menu
             .iter()
             .enumerate()
@@ -2494,17 +2526,21 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
                     k.map_or_else(|| " ".to_owned(), |k| k.to_string()),
                     label.as_str(),
                     Hit::Menu(i),
-                    i == *cursor,
+                    if i == *cursor {
+                        Btn::Current
+                    } else {
+                        Btn::Plain
+                    },
                 )
             })
             .collect(),
         Some(Overlay::Confirm(_)) => vec![
-            ("y".to_owned(), "kill", Hit::Confirm(true), true),
-            ("n".to_owned(), "cancel", Hit::Confirm(false), false),
+            ("y".to_owned(), "kill", Hit::Confirm(true), Btn::Danger),
+            ("n".to_owned(), "cancel", Hit::Confirm(false), Btn::Plain),
         ],
         Some(Overlay::Overwrite { .. }) => vec![
-            ("y".to_owned(), "overwrite", Hit::Confirm(true), true),
-            ("n".to_owned(), "cancel", Hit::Confirm(false), false),
+            ("y".to_owned(), "overwrite", Hit::Confirm(true), Btn::Danger),
+            ("n".to_owned(), "cancel", Hit::Confirm(false), Btn::Plain),
         ],
         _ => Vec::new(),
     };
@@ -2513,23 +2549,25 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
     for row in items.chunks(per) {
         let y = p.lines.len();
         let mut line = Vec::new();
-        for (i, (key, label, hit, on)) in row.iter().enumerate() {
+        for (i, (key, label, hit, kind)) in row.iter().enumerate() {
             if i > 0 {
                 line.push(Span::raw(" "));
             }
             let x = width(&line);
-            let style = look.button(*on);
+            let on = *kind == Btn::Current;
+            let style = kind.style(look);
+            let glyph = if *kind == Btn::Danger { "✗ " } else { "" };
             // A label too long for its button takes its short form, then is cut:
             // a button never runs into the next one or past the border.
-            let text = format!(" {key}  {label}");
+            let text = format!(" {key}  {glyph}{label}");
             let text = if text.chars().count() > bw {
-                format!(" {key}  {}", short_label(label))
+                format!(" {key}  {glyph}{}", short_label(label))
             } else {
                 text
             };
             let text: String = text.chars().take(bw).collect();
             let text = pad(&text, bw);
-            if *on && look.keeps_state_on_selected() {
+            if on && look.keeps_state_on_selected() {
                 // The current one carries the row's `▌`, as every selected row does.
                 let rest: String = text.chars().skip(1).collect();
                 line.push(Span::styled("▌", style.fg(tui_color(look.theme.accent))));
