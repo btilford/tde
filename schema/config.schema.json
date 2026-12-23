@@ -188,6 +188,17 @@
       "additionalProperties": false,
       "description": "`theme.bg`",
       "properties": {
+        "attention": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The wash under a row or card that needs you (blocked or in error). Default\n`default`: none; at truecolor the `tde` preset sets a rose tint. The selected\nrow's fill wins under the cursor."
+        },
         "focus": {
           "anyOf": [
             {

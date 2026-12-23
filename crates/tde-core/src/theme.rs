@@ -899,6 +899,11 @@ pub struct Theme {
     /// (the default) draws no fill, so a light or dark palette looks right; the frame
     /// in `border.focus` marks the section either way.
     pub bg_focus: Color,
+    /// `bg.attention`: the wash under a row or card that needs you (blocked or in
+    /// error). `default` (the default) draws none; the state glyph and word are the
+    /// cue. A tint adds one that does not depend on hue. The selected row's fill
+    /// wins over it under the cursor.
+    pub bg_attention: Color,
     /// `text.selected`: every text on the selected row's fill (and the active mode
     /// tab). Muted and status colors give way to it there, since a palette color on
     /// a palette-colored fill is the worst case for legibility; the state glyph
@@ -971,6 +976,7 @@ impl Theme {
             text_muted,
             bg_selected: Color::Inverse,
             bg_focus: Color::Default,
+            bg_attention: Color::Default,
             text_selected: Color::Default,
             // Syntax colors in previews: the palette's own, so they follow the
             // terminal's light or dark scheme; comments in the muted grey, the light
@@ -1093,6 +1099,8 @@ impl Theme {
             // guess at a subtle fill: `inverse` and no fill stay.
             t.bg_selected = rgb(0x2e_32_50, 0xd5_dc_f6);
             t.bg_focus = rgb(0x25_27_3a, 0xf2_f3_f8);
+            // A rose wash for what needs you: not the blocked color, a tint of it.
+            t.bg_attention = rgb(0x3b_22_33, 0xfb_e3_ea);
         }
         if depth == ColorDepth::Indexed256 {
             t = t.for_depth(depth);
@@ -1142,7 +1150,7 @@ impl Theme {
     }
 
     /// Every token with its color, in display order.
-    pub fn tokens(&self) -> [(&'static str, Color); 23] {
+    pub fn tokens(&self) -> [(&'static str, Color); 24] {
         [
             ("status.blocked", self.status_blocked),
             ("status.done", self.status_done),
@@ -1160,6 +1168,7 @@ impl Theme {
             ("text.muted", self.text_muted),
             ("bg.selected", self.bg_selected),
             ("bg.focus", self.bg_focus),
+            ("bg.attention", self.bg_attention),
             ("text.selected", self.text_selected),
             ("syntax.comment", self.syntax_comment),
             ("syntax.keyword", self.syntax_keyword),
@@ -1207,6 +1216,7 @@ impl Theme {
         set(&mut t.text_muted, config.text.muted);
         set(&mut t.bg_selected, config.bg.selected);
         set(&mut t.bg_focus, config.bg.focus);
+        set(&mut t.bg_attention, config.bg.attention);
         set(&mut t.text_selected, config.text.selected);
         set(&mut t.syntax_comment, config.syntax.comment);
         set(&mut t.syntax_keyword, config.syntax.keyword);
@@ -1416,6 +1426,38 @@ impl Theme {
                 });
             }
         }
+        // On the wash: body text, muted text, the accent and the colors of what needs
+        // you (blocked, error) at 4.5:1. The other states show only as a glyph or a
+        // word in a card's agent lines, so they are held to the 3:1 of glyphs.
+        if self.has_attention_fill() {
+            let fill = self.bg_attention.resolve(palette, Layer::Background);
+            for (name, color, min) in [
+                ("text.body", self.text, MIN_MUTED_CONTRAST),
+                ("text.muted", self.text_muted, MIN_MUTED_CONTRAST),
+                ("accent", self.accent, MIN_MUTED_CONTRAST),
+                ("status.blocked", self.status_blocked, MIN_MUTED_CONTRAST),
+                ("status.error", self.status_error, MIN_MUTED_CONTRAST),
+                ("status.done", self.status_done, MIN_DIM_CONTRAST),
+                ("status.working", self.status_working, MIN_DIM_CONTRAST),
+                ("status.silent", self.status_silent, MIN_DIM_CONTRAST),
+                ("status.warn", self.status_warn, MIN_DIM_CONTRAST),
+            ] {
+                if color.is_dim() {
+                    continue;
+                }
+                out.push(Finding {
+                    fg: name,
+                    bg: "bg.attention",
+                    ratio: color
+                        .resolve_on(palette, Layer::Foreground, fill)
+                        .contrast(fill),
+                    min,
+                    estimate: false,
+                    advisory: tde_default(name, color)
+                        && tde_default("bg.attention", self.bg_attention),
+                });
+            }
+        }
         out.retain(|f| f.ratio < f.min);
         out
     }
@@ -1442,6 +1484,7 @@ impl Theme {
             &mut self.text_muted,
             &mut self.bg_selected,
             &mut self.bg_focus,
+            &mut self.bg_attention,
             &mut self.text_selected,
             &mut self.syntax_comment,
             &mut self.syntax_keyword,
@@ -1459,6 +1502,15 @@ impl Theme {
     /// `dim` and `inverse`, which are not a fill color).
     pub const fn has_focus_fill(&self) -> bool {
         !matches!(self.bg_focus, Color::Default | Color::Dim | Color::Inverse)
+    }
+
+    /// Whether `bg.attention` draws a wash: any color but `default` (and the
+    /// attributes `dim` and `inverse`, which are not a fill color).
+    pub const fn has_attention_fill(&self) -> bool {
+        !matches!(
+            self.bg_attention,
+            Color::Default | Color::Dim | Color::Inverse
+        )
     }
 
     /// Token pairs that must be told apart but resolve, under `palette`, to colors
@@ -1548,6 +1600,28 @@ impl Theme {
                     // is told by its `▌`, bold and fill, which a panel does not have.
                     defaults: by_design("bg.focus", self.bg_focus, "bg.selected", self.bg_selected),
                 });
+            }
+        }
+        // The wash is a hint under a row, not a mark of its own: the cursor's row on
+        // it is told by `▌`, bold and the tint, so a wash close to the tint or the
+        // panel is the preset's own doing and a note.
+        if self.has_attention_fill() {
+            let bg = |c: Color| c.resolve(palette, Layer::Background);
+            let mut others = vec![("bg.selected", self.bg_selected)];
+            if self.has_focus_fill() {
+                others.push(("bg.focus", self.bg_focus));
+            }
+            for (name, color) in others {
+                let distance = bg(self.bg_attention).delta_e(bg(color));
+                if distance < SIMILAR_DELTA_E {
+                    out.push(Similar {
+                        a: "bg.attention",
+                        b: name,
+                        distance,
+                        vision: None,
+                        defaults: by_design("bg.attention", self.bg_attention, name, color),
+                    });
+                }
             }
         }
         // The five states are told apart by color, so told apart as a viewer with
@@ -1737,7 +1811,7 @@ pub struct ThemeConfig {
 
 impl ThemeConfig {
     /// Every token the config sets, with its key as written (`status.silent`).
-    fn set_tokens(&self) -> [(&'static str, Option<Color>); 23] {
+    fn set_tokens(&self) -> [(&'static str, Option<Color>); 24] {
         [
             ("status.blocked", self.status.blocked),
             ("status.done", self.status.done),
@@ -1755,6 +1829,7 @@ impl ThemeConfig {
             ("text.muted", self.text.muted),
             ("bg.selected", self.bg.selected),
             ("bg.focus", self.bg.focus),
+            ("bg.attention", self.bg.attention),
             ("text.selected", self.text.selected),
             ("syntax.comment", self.syntax.comment),
             ("syntax.keyword", self.syntax.keyword),
@@ -1876,6 +1951,11 @@ pub struct BgColors {
     /// no fill. A dark grey such as `color236` or `"#1e2030"` suits a dark palette.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus: Option<Color>,
+    /// The wash under a row or card that needs you (blocked or in error). Default
+    /// `default`: none; at truecolor the `tde` preset sets a rose tint. The selected
+    /// row's fill wins under the cursor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attention: Option<Color>,
 }
 
 /// `theme.syntax`
@@ -3253,8 +3333,10 @@ mod tests {
         // panel; the state colors stay on it (`Look::keeps_state_on_selected`).
         assert_eq!(d.bg_selected.to_string(), "#2e3250");
         assert_eq!(d.bg_focus.to_string(), "#25273a");
+        assert_eq!(d.bg_attention.to_string(), "#3b2233");
         assert_eq!(l.bg_selected.to_string(), "#d5dcf6");
         assert_eq!(l.bg_focus.to_string(), "#f2f3f8");
+        assert_eq!(l.bg_attention.to_string(), "#fbe3ea");
         assert_eq!(d.text_selected, Color::Default);
         // At 256 colors the fill is reverse video and there is no panel.
         let d256 = Theme::tde(Background::Dark, ColorDepth::Indexed256);
@@ -3262,6 +3344,10 @@ mod tests {
             (d256.bg_selected, d256.bg_focus),
             (Color::Inverse, Color::Default)
         );
+        // And no wash, with nothing drawn for it.
+        assert_eq!(d256.bg_attention, Color::Default);
+        assert!(!d256.has_attention_fill());
+        assert!(d.has_attention_fill());
     }
 
     #[test]
@@ -3407,5 +3493,91 @@ mod tests {
                     && !f.advisory),
             "{hits:?}"
         );
+    }
+
+    #[test]
+    fn the_wash_keeps_text_and_what_needs_you_readable_on_it() {
+        // Body text, muted text, the accent and blocked/error are 4.5:1 on the wash;
+        // the other states, shown as a glyph or a word, hold the 3:1 of glyphs.
+        for bg in [Background::Dark, Background::Light] {
+            let t = Theme::tde(bg, ColorDepth::TrueColor);
+            let fill = t.bg_attention.resolve(&Palette::XTERM, Layer::Background);
+            let ratio = |c: Color| c.resolve(&Palette::XTERM, Layer::Foreground).contrast(fill);
+            for (name, c) in [
+                ("text", t.text),
+                ("muted", t.text_muted),
+                ("accent", t.accent),
+                ("blocked", t.status_blocked),
+                ("error", t.status_error),
+            ] {
+                assert!(
+                    ratio(c) >= 4.5,
+                    "{bg:?} {name} on the wash: {:.2}",
+                    ratio(c)
+                );
+            }
+            for (name, c) in [
+                ("done", t.status_done),
+                ("working", t.status_working),
+                ("silent", t.status_silent),
+                ("warn", t.status_warn),
+            ] {
+                assert!(
+                    ratio(c) >= MIN_DIM_CONTRAST,
+                    "{bg:?} {name} on the wash: {:.2}",
+                    ratio(c)
+                );
+            }
+            // The wash is close to the tint, as the panel is: the preset's own near
+            // pair, a note, and the cursor's row still has its bar and bold.
+            let sel = t.bg_selected.resolve(&Palette::XTERM, Layer::Background);
+            assert!(fill.delta_e(sel) >= 5.0, "{bg:?}");
+            let notes: Vec<_> = t
+                .similar(&Palette::XTERM)
+                .into_iter()
+                .filter(|n| n.a == "bg.attention")
+                .collect();
+            assert!(notes.iter().all(|n| n.defaults), "{bg:?} {notes:?}");
+        }
+        // `--check` measures them: a wash a color you set cannot be read on fails,
+        // and says which token it is.
+        let mut bad = Theme::tde(Background::Dark, ColorDepth::TrueColor);
+        bad.status_blocked = Color::Rgb(Rgb(0x50, 0x28, 0x3c));
+        let hits = bad.check_with(&mocha(), &["status.blocked"]);
+        assert!(
+            hits.iter()
+                .any(|f| (f.fg, f.bg) == ("status.blocked", "bg.attention")
+                    && f.ratio < f.min
+                    && !f.advisory),
+            "{hits:?}"
+        );
+        // No wash, no finding on it.
+        bad.bg_attention = Color::Default;
+        assert!(
+            bad.check_with(&mocha(), &["status.blocked"])
+                .iter()
+                .all(|f| f.bg != "bg.attention")
+        );
+    }
+
+    #[test]
+    fn bg_attention_is_a_token_that_parses_and_is_listed() {
+        assert_eq!(Theme::default().bg_attention, Color::Default);
+        assert!(
+            Theme::default()
+                .tokens()
+                .iter()
+                .any(|(n, _)| *n == "bg.attention")
+        );
+        let config: ThemeConfig =
+            serde_saphyr::from_str("bg:\n  attention: \"#3b2233\"\n").expect("parses");
+        assert_eq!(config.set_names(), vec!["bg.attention"]);
+        assert_eq!(
+            Theme::from_config(&config).bg_attention,
+            Color::Rgb(Rgb(0x3b, 0x22, 0x33))
+        );
+        // A user-set wash survives the preset, as every token does.
+        let t = Theme::tde(Background::Dark, ColorDepth::TrueColor).with_config(&config);
+        assert_eq!(t.bg_attention.to_string(), "#3b2233");
     }
 }

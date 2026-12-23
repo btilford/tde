@@ -492,13 +492,15 @@ pub fn card(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Vec
     };
     // On a tint the focused card is on the selected row's fill, as a portal row is.
     let tinted = focused && look.keeps_state_on_selected();
+    // A card that needs you is on the wash unless the selected fill is on it.
+    let washed = !tinted && needs_you(c) && look.theme.has_attention_fill();
     let with_mark = |line: Spans| {
         let mut l = vec![mark()];
         l.extend(fit(line, inner));
         if tinted {
             crate::view::select(l, look, inner + 1)
         } else {
-            l
+            look.wash(washed, l, inner + 1)
         }
     };
     let meta = c
@@ -521,7 +523,7 @@ pub fn card(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Vec
         w,
     ));
     out.push(fr.side(
-        if tinted {
+        if tinted || washed {
             with_mark(Vec::new())
         } else {
             Vec::new()
@@ -914,10 +916,11 @@ fn decision_lines(
             .map(|d| {
                 let mut drawn = entry(dash, d, look, w, phone);
                 let on = picked.as_ref() == Some(&d.id);
+                // Every entry needs you: an agent waiting, or something in error.
                 drawn.lines = drawn
                     .lines
                     .into_iter()
-                    .map(|l| tinted(l, on, look, w))
+                    .map(|l| tinted(l, on, true, look, w))
                     .collect();
                 drawn
             })
@@ -1097,12 +1100,18 @@ fn no_cards(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Opt
 
 /// `l`, `w` wide, on the selected fill when it is the focused one's and the fill is
 /// a tint (the state colors stay; see [`Look::keeps_state_on_selected`]).
-fn tinted(l: Spans, focused: bool, look: &Look, w: usize) -> Spans {
+fn tinted(l: Spans, focused: bool, needs: bool, look: &Look, w: usize) -> Spans {
     if focused && look.keeps_state_on_selected() {
         crate::view::select(l, look, w)
     } else {
-        l
+        // What needs you is on the wash; the selected fill wins under the cursor.
+        look.wash(needs, l, w)
     }
+}
+
+/// Whether a card rolls up something that needs you (blocked or in error).
+fn needs_you(c: &DashCard) -> bool {
+    c.needs.is_some_and(Attention::needs_you)
 }
 
 /// One list row (SurfNarrow): mark, state, name, then who is on it, progress and age.
@@ -1433,7 +1442,7 @@ fn card_rows(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Dr
             for l in phone_row(c, focus == Some(r), now, look, w) {
                 let y = out.lines.len();
                 out.hits.push((y, 0, w, DashHit::Card(c.id.clone())));
-                out.push(tinted(l, focus == Some(r), look, w));
+                out.push(tinted(l, focus == Some(r), needs_you(c), look, w));
             }
             continue;
         }
@@ -1445,10 +1454,10 @@ fn card_rows(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Dr
             out.hits.push((y, x, x + cell, DashHit::Card(c.id.clone())));
             if across == 1 {
                 let l = list_row(c, focus == Some(i), now, look, w);
-                line.extend(tinted(l, focus == Some(i), look, w));
+                line.extend(tinted(l, focus == Some(i), needs_you(c), look, w));
             } else {
                 let l = grid_cell(c, focus == Some(i), now, look, cell);
-                line.extend(tinted(l, focus == Some(i), look, cell));
+                line.extend(tinted(l, focus == Some(i), needs_you(c), look, cell));
             }
         }
         out.push(line);

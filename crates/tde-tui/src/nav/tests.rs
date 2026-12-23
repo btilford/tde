@@ -5622,3 +5622,49 @@ fn on_a_tint_the_cursors_rows_wear_the_selected_fill_and_keep_their_colors() {
         assert!((2..58).all(|x| buf[(x, *y)].bg == fill), "{}", row(*y));
     }
 }
+
+#[test]
+fn an_agent_that_needs_you_and_its_card_are_on_the_wash() {
+    use tde_core::{Background, ColorDepth};
+    for bg in [Background::Dark, Background::Light] {
+        let theme = Theme::tde(bg, ColorDepth::TrueColor);
+        let (wash, fill) = (
+            crate::view::tui_color(theme.bg_attention),
+            crate::view::tui_color(theme.bg_selected),
+        );
+        let blocked = crate::view::tui_color(theme.status_blocked);
+        let look = Look::new(theme, IconSet::Unicode);
+        let mut n = nav();
+        let area = Rect::new(0, 0, 60, 30);
+        let mut buf = Buffer::empty(area);
+        render_nav(&mut n, &look, area, &mut buf);
+        let row = |y: u16| -> String { (0..60).map(|x| buf[(x, y)].symbol()).collect() };
+        let at = |needle: &str| (0..30).find(|y| row(*y).contains(needle)).expect(needle);
+        // The blocked agent's row and the question under it, to the frame; the state
+        // word keeps its color on the wash.
+        for needle in ["Routing ADR", "Which ADR number"] {
+            let y = at(needle);
+            assert!((2..58).all(|x| buf[(x, y)].bg == wash), "{bg:?} {}", row(y));
+        }
+        let x = u16::try_from(row(at("Routing ADR")).find("blocked").expect("word")).expect("col");
+        assert_eq!(buf[(x, at("Routing ADR"))].fg, blocked);
+        // The session head above it is expanded, and the cursor's fill is its own.
+        let head = at("▾ web");
+        assert!(
+            (2..58).all(|x| buf[(x, head)].bg == fill),
+            "{bg:?} {}",
+            row(head)
+        );
+        // What does not need you is on neither.
+        for needle in ["claude                           done", "ui-port"] {
+            let y = (0..30)
+                .find(|y| row(*y).contains(needle.trim_start_matches("claude")))
+                .expect(needle);
+            assert!(
+                (2..58).all(|x| buf[(x, y)].bg != wash && buf[(x, y)].bg != fill),
+                "{bg:?} {}",
+                row(y)
+            );
+        }
+    }
+}

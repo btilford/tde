@@ -333,9 +333,43 @@ impl Look {
     /// does nothing on a confirm: it is the error colour in bold with a `✗` glyph, so
     /// it reads without colour and never looks like a selected row.
     pub(crate) fn danger_button(&self) -> Style {
-        self.button(false)
+        let mut s = self
+            .button(false)
             .fg(tui_color(self.theme.status_error))
-            .add_modifier(Modifier::BOLD)
+            .add_modifier(Modifier::BOLD);
+        // On the wash, as every row that needs you is: the faint panel is for the
+        // buttons that are only choices.
+        if self.theme.has_attention_fill() {
+            s = s.bg(tui_color(self.theme.bg_attention));
+        }
+        s
+    }
+
+    /// The line on the `bg.attention` wash, padded to `iw`, when `needs` and the theme
+    /// draws one: a row or card that needs you. Every span keeps its own colors and
+    /// gets the fill, a logo's placeholder cells excepted (their foreground names the
+    /// image). The selected row's fill is drawn after this and wins.
+    pub(crate) fn wash(
+        &self,
+        needs: bool,
+        mut l: Vec<Span<'static>>,
+        iw: usize,
+    ) -> Vec<Span<'static>> {
+        if !needs || !self.theme.has_attention_fill() {
+            return l;
+        }
+        let fill = tui_color(self.theme.bg_attention);
+        l.push(Span::raw(" ".repeat(iw.saturating_sub(width(&l)))));
+        l.into_iter()
+            .map(|s| {
+                if s.content.starts_with(crate::graphics::PLACEHOLDER) {
+                    s
+                } else {
+                    let style = s.style.bg(fill);
+                    Span::styled(s.content, style)
+                }
+            })
+            .collect()
     }
 
     pub(crate) fn selected(&self) -> Style {
@@ -1584,6 +1618,12 @@ fn body(
         };
         if sel.cursor {
             lines = lines.into_iter().map(|l| select(l, look, iw)).collect();
+        } else {
+            // What needs you wears the wash; under the cursor the selected fill wins.
+            let needs = e
+                .shown_state()
+                .is_some_and(|s| tde_core::Attention::from_state(s).needs_you());
+            lines = lines.into_iter().map(|l| look.wash(needs, l, iw)).collect();
         }
         if let Some(c) = inline {
             for l in card_lines(c, look, iw.saturating_sub(7), true) {

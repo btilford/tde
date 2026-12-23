@@ -2861,8 +2861,8 @@ mod tests {
             "{:?}",
             s.outro
         );
-        // icons, the 23 tokens and theme.background.
-        assert_eq!(s.questions.len(), 25);
+        // icons, the 24 tokens and theme.background.
+        assert_eq!(s.questions.len(), 26);
     }
 
     #[test]

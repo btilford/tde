@@ -477,6 +477,7 @@ pub fn picker_lines(nav: &Nav, w: usize) -> Vec<NavLine> {
             spots: Vec::new(),
             label: None,
             parents: Vec::new(),
+            wash: false,
         });
     }
     out.push(NavLine::default());
@@ -665,6 +666,10 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         };
         let pad = bw.saturating_sub(crate::view::width(&body));
         body.push(Span::raw(" ".repeat(pad)));
+        if !cursor {
+            // What needs you is on the wash; under the cursor the selected fill wins.
+            body = look.wash(l.wash, body, bw);
+        }
         if cursor {
             body = body
                 .into_iter()
