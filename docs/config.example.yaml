@@ -462,6 +462,14 @@ status:
 #   # one is found, else xterm's. `~` is the home directory; a relative path is relative to this config file's
 #   # directory. Read only, never written.
 #   palette:
+#   # Where the colors you do not set come from: `auto` (the default) is tde's own
+#   # measured palette, dark or light by `background`, when the terminal draws
+#   # truecolor and the background is known, and the terminal's own colors
+#   # otherwise; `tde` is the palette always (at 256 colors, its fallback slots);
+#   # `terminal` is the terminal's own colors, as before the palette. A token set
+#   # here wins over any preset.
+#   # Values: auto, tde, terminal
+#   preset:
 #   # `selection`: the mark on rows in the selection (default: foreground, bold).
 #   selection:
 #   # `status.*` tokens.

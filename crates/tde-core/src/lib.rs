@@ -92,7 +92,7 @@ pub use projects::{ProjectEntry, ProjectPreview, ProjectsConfig, Vcs, VcsSummary
 pub use status::{SilentAfter, StatusConfig};
 pub use theme::{
     Background, BackgroundSetting, BackgroundSource, Color, ColorDepth, Palette, PaletteError,
-    Similar, Theme,
+    PresetUse, Similar, Theme, ThemeConfig, ThemePreset,
 };
 pub use work::{
     Anchor, Check, CheckSource, CheckState, Locus, NoWork, Plan, RefGroup, Reference, Tick,

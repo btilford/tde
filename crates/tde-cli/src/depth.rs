@@ -464,7 +464,7 @@ mod tests {
     fn no_surface_builds_a_theme_without_the_depth_rule() {
         const EXCEPTIONS: [(&str, &str); 1] = [(
             "main.rs",
-            "let theme = Theme::from_config_on(&config.theme, Some(drawn.unwrap_or(own)));",
+            "Theme::from_config_on(&config.theme, Some(drawn.unwrap_or(own)))",
         )];
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut bare = Vec::new();

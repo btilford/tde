@@ -532,6 +532,59 @@ impl BackgroundSource {
     }
 }
 
+/// `theme.preset`: where the colors tde does not find in `theme:` come from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreset {
+    /// tde's own measured palette, dark or light by `theme.background`, when the
+    /// terminal draws truecolor and the background is known; the terminal's own
+    /// colors otherwise (256 colors, or a background nothing named).
+    #[default]
+    Auto,
+    /// tde's palette always: truecolor draws its colors, 256 colors its fallback
+    /// slots, and an unknown background is dark.
+    Tde,
+    /// The terminal's own colors (the ANSI slots), as tde drew before there was a
+    /// palette. The way out for a palette that follows wallust or a color scheme.
+    Terminal,
+}
+
+impl ThemePreset {
+    /// Whether this is `auto`.
+    pub const fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    /// The name in the config.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Tde => "tde",
+            Self::Terminal => "terminal",
+        }
+    }
+}
+
+/// Which colors a theme started from, and why: what `tde theme` prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresetUse {
+    /// The palette in use: `Some(bg)` is tde's, for that background; `None` is the
+    /// terminal's own colors.
+    pub palette: Option<Background>,
+    /// Why, in a phrase.
+    pub why: &'static str,
+}
+
+impl fmt::Display for PresetUse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.palette {
+            Some(Background::Dark) => write!(f, "tde (dark): {}", self.why),
+            Some(Background::Light) => write!(f, "tde (light): {}", self.why),
+            None => write!(f, "terminal: {}", self.why),
+        }
+    }
+}
+
 /// `theme.background`: `auto` (the default), `dark` or `light`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -994,6 +1047,93 @@ impl Theme {
         }
     }
 
+    /// tde's own palette for `bg` as a terminal of `depth` draws it. At truecolor, the
+    /// measured colors; at 256, the same colors quantized, except the tokens that have
+    /// a hand-picked slot (body, muted, blocked, done, working, accent, border, mark),
+    /// which read better than the nearest slot to the RGB would.
+    ///
+    /// `bg.selected` and `text.selected` stay `inverse` and the default: the selected
+    /// row is a reverse-video fill of the body text, and a text color that is not the
+    /// terminal's own would be drawn on that fill.
+    #[must_use]
+    pub fn tde(bg: Background, depth: ColorDepth) -> Self {
+        let dark = bg == Background::Dark;
+        // (dark, light) for each token.
+        let rgb = |d: u32, l: u32| {
+            let h = if dark { d } else { l };
+            Color::Rgb(Rgb((h >> 16) as u8, (h >> 8) as u8, h as u8))
+        };
+        let accent = rgb(0xd3_9c_ff, 0x8a_3f_c4);
+        let muted = rgb(0x9e_9e_a8, 0x5c_5c_66);
+        let blocked = rgb(0xff_6b_9a, 0xc8_14_4f);
+        let mut t = Self {
+            text: rgb(0xd4_d4_dc, 0x26_26_2c),
+            text_muted: muted,
+            status_blocked: blocked,
+            status_error: blocked,
+            status_done: rgb(0x2f_d6_b4, 0x00_7c_67),
+            status_working: rgb(0xf4_cf_57, 0x8a_61_00),
+            status_silent: rgb(0xa8_9f_78, 0x71_6a_55),
+            status_warn: rgb(0xff_8a_3d, 0xb5_47_00),
+            status_quiet: rgb(0x8a_8a_96, 0x69_69_72),
+            border_focus: rgb(0xa8_b4_ff, 0x4f_55_c9),
+            accent,
+            mark: rgb(0x79_d0_ff, 0x0b_6f_a4),
+            syntax_comment: muted,
+            syntax_keyword: rgb(0x82_aa_ff, 0x2f_5f_d0),
+            syntax_string: rgb(0xa6_da_95, 0x2b_7a_2b),
+            syntax_number: rgb(0xf5_a9_7f, 0xa0_4a_00),
+            syntax_function: accent,
+            syntax_type: rgb(0x7d_d3_e4, 0x00_6f_87),
+            ..Self::on(Some(bg))
+        };
+        if depth == ColorDepth::Indexed256 {
+            t = t.for_depth(depth);
+            let slot = |d: u8, l: u8| Color::Indexed(if dark { d } else { l });
+            t.text = slot(252, 235);
+            t.text_muted = slot(247, 240);
+            t.syntax_comment = t.text_muted;
+            t.status_blocked = slot(204, 161);
+            t.status_error = t.status_blocked;
+            t.status_done = slot(43, 29);
+            t.status_working = slot(221, 94);
+            t.accent = slot(183, 98);
+            t.syntax_function = t.accent;
+            t.border_focus = slot(147, 62);
+            t.mark = slot(117, 25);
+        }
+        t
+    }
+
+    /// The theme a surface draws: `config`'s `preset` picks the base (tde's palette or
+    /// the terminal's own colors, see [`ThemePreset`]) for background `bg` and `depth`, and
+    /// every token the config sets is laid over it. With it, why the base was chosen.
+    #[must_use]
+    pub fn resolve(
+        config: &ThemeConfig,
+        bg: Option<Background>,
+        depth: ColorDepth,
+    ) -> (Self, PresetUse) {
+        let (palette, why) = match (config.preset, depth, bg) {
+            (ThemePreset::Terminal, ..) => (None, "theme.preset: terminal"),
+            (ThemePreset::Tde, _, bg) => (
+                Some(bg.unwrap_or(Background::Dark)),
+                if bg.is_some() {
+                    "theme.preset: tde"
+                } else {
+                    "theme.preset: tde, background unknown (dark)"
+                },
+            ),
+            (ThemePreset::Auto, ColorDepth::TrueColor, Some(bg)) => (Some(bg), "truecolor"),
+            (ThemePreset::Auto, ColorDepth::TrueColor, None) => {
+                (None, "truecolor, but no background to choose by")
+            }
+            (ThemePreset::Auto, ColorDepth::Indexed256, _) => (None, "256 colors"),
+        };
+        let base = palette.map_or_else(|| Self::on(bg), |b| Self::tde(b, depth));
+        (base.with_config(config), PresetUse { palette, why })
+    }
+
     /// Every token with its color, in display order.
     pub fn tokens(&self) -> [(&'static str, Color); 23] {
         [
@@ -1032,7 +1172,13 @@ impl Theme {
     /// The default theme for background `bg` ([`Theme::on`]) with the config's
     /// overrides applied.
     pub fn from_config_on(config: &ThemeConfig, bg: Option<Background>) -> Self {
-        let mut t = Self::on(bg);
+        Self::on(bg).with_config(config)
+    }
+
+    /// `self` with every token the config sets laid over it.
+    #[must_use]
+    pub fn with_config(self, config: &ThemeConfig) -> Self {
+        let mut t = self;
         let set = |slot: &mut Color, v: Option<Color>| {
             if let Some(c) = v {
                 *slot = c;
@@ -1311,6 +1457,16 @@ impl Theme {
         };
         // `mark` is a yellow letter, `working` a yellow word, and a bookmarked row
         // must not read as a working one; the focus border is not the accent.
+        // Two of tde's own defaults told apart by something other than their color on
+        // purpose: the body text and its dim (`default`, `dim`), or the preset's
+        // measured colors, which a palette cannot change and the glyph and word carry.
+        let by_design = |a: &str, ca: Color, b: &str, cb: Color| {
+            body && own(a, ca)
+                && own(b, cb)
+                && [ca, cb]
+                    .iter()
+                    .all(|c| matches!(c, Color::Default | Color::Dim | Color::Rgb(_)))
+        };
         let mut pairs: Vec<(&'static str, Color, &'static str, Color)> = vec![
             ("selection", self.selection, "accent", self.accent),
             ("mark", self.mark, "status.working", self.status_working),
@@ -1337,12 +1493,7 @@ impl Theme {
                     b,
                     distance,
                     vision: None,
-                    defaults: body
-                        && own(a, ca)
-                        && own(b, cb)
-                        && [ca, cb]
-                            .iter()
-                            .all(|c| matches!(c, Color::Default | Color::Dim)),
+                    defaults: by_design(a, ca, b, cb),
                 })
             })
             .collect();
@@ -1374,7 +1525,7 @@ impl Theme {
                             b,
                             distance,
                             vision: Some(vision),
-                            defaults: false,
+                            defaults: by_design(a, ca, b, cb),
                         });
                     }
                 }
@@ -1428,13 +1579,14 @@ const STATE_COLORS: [&str; 5] = [
 /// Whether `color` is what tde's own default theme sets for `token`: the user did not
 /// choose it.
 fn self_default_is(token: &str, color: Color) -> bool {
+    let has = |t: Theme| t.tokens().iter().any(|(n, c)| *n == token && *c == color);
     [None, Some(Background::Dark), Some(Background::Light)]
         .into_iter()
-        .any(|bg| {
-            Theme::on(bg)
-                .tokens()
-                .iter()
-                .any(|(n, c)| *n == token && *c == color)
+        .any(|bg| has(Theme::on(bg)))
+        || [Background::Dark, Background::Light].into_iter().any(|bg| {
+            [ColorDepth::TrueColor, ColorDepth::Indexed256]
+                .into_iter()
+                .any(|d| has(Theme::tde(bg, d)))
         })
 }
 
@@ -1513,6 +1665,14 @@ pub struct ThemeConfig {
     /// is unset, it is dark inside tmux and the terminal's own foreground outside it.
     #[serde(skip_serializing_if = "BackgroundSetting::is_auto")]
     pub background: BackgroundSetting,
+    /// Where the colors you do not set come from: `auto` (the default) is tde's own
+    /// measured palette, dark or light by `background`, when the terminal draws
+    /// truecolor and the background is known, and the terminal's own colors
+    /// otherwise; `tde` is the palette always (at 256 colors, its fallback slots);
+    /// `terminal` is the terminal's own colors, as before the palette. A token set
+    /// here wins over any preset.
+    #[serde(skip_serializing_if = "ThemePreset::is_auto")]
+    pub preset: ThemePreset,
     /// `status.*` tokens.
     pub status: StatusColors,
     /// `border.*` tokens.
@@ -2949,5 +3109,209 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn config(yaml: &str) -> ThemeConfig {
+        serde_saphyr::from_str(yaml).expect("parses")
+    }
+
+    #[test]
+    fn the_preset_follows_the_table() {
+        use Background::{Dark, Light};
+        use ColorDepth::{Indexed256, TrueColor};
+        let palette = |preset: &str, depth, bg| {
+            Theme::resolve(&config(&format!("preset: {preset}\n")), bg, depth)
+                .1
+                .palette
+        };
+        // auto: tde's palette at truecolor with a background, the terminal's otherwise.
+        assert_eq!(palette("auto", TrueColor, Some(Dark)), Some(Dark));
+        assert_eq!(palette("auto", TrueColor, Some(Light)), Some(Light));
+        assert_eq!(palette("auto", TrueColor, None), None);
+        assert_eq!(palette("auto", Indexed256, Some(Dark)), None);
+        assert_eq!(palette("auto", Indexed256, None), None);
+        // tde: always; an unknown background is dark.
+        assert_eq!(palette("tde", TrueColor, Some(Light)), Some(Light));
+        assert_eq!(palette("tde", TrueColor, None), Some(Dark));
+        assert_eq!(palette("tde", Indexed256, Some(Light)), Some(Light));
+        // terminal: never.
+        for depth in [TrueColor, Indexed256] {
+            assert_eq!(palette("terminal", depth, Some(Dark)), None);
+        }
+        // The default is auto, and an unset config draws what `Theme::on` draws at 256.
+        assert_eq!(ThemeConfig::default().preset, ThemePreset::Auto);
+        let (t, used) = Theme::resolve(&ThemeConfig::default(), Some(Dark), Indexed256);
+        assert_eq!(t, Theme::on(Some(Dark)));
+        assert!(
+            used.to_string().starts_with("terminal: 256 colors"),
+            "{used}"
+        );
+    }
+
+    #[test]
+    fn a_token_you_set_wins_over_the_preset() {
+        let c = config("accent: red\nstatus:\n  done: \"#112233\"\n");
+        let (t, used) = Theme::resolve(&c, Some(Background::Dark), ColorDepth::TrueColor);
+        assert_eq!(used.palette, Some(Background::Dark));
+        assert_eq!(t.accent, Color::Ansi(1));
+        assert_eq!(t.status_done.to_string(), "#112233");
+        // The rest is the preset's.
+        assert_eq!(
+            t.status_working,
+            Theme::tde(Background::Dark, ColorDepth::TrueColor).status_working
+        );
+    }
+
+    #[test]
+    fn the_preset_is_the_measured_palette() {
+        let d = Theme::tde(Background::Dark, ColorDepth::TrueColor);
+        let l = Theme::tde(Background::Light, ColorDepth::TrueColor);
+        let hexes = |t: &Theme| -> Vec<String> {
+            [
+                t.text,
+                t.text_muted,
+                t.status_blocked,
+                t.status_done,
+                t.status_working,
+                t.status_silent,
+                t.status_warn,
+                t.status_quiet,
+                t.border_focus,
+                t.accent,
+                t.mark,
+                t.syntax_keyword,
+                t.syntax_string,
+                t.syntax_number,
+                t.syntax_type,
+            ]
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+        };
+        assert_eq!(
+            hexes(&d),
+            [
+                "#d4d4dc", "#9e9ea8", "#ff6b9a", "#2fd6b4", "#f4cf57", "#a89f78", "#ff8a3d",
+                "#8a8a96", "#a8b4ff", "#d39cff", "#79d0ff", "#82aaff", "#a6da95", "#f5a97f",
+                "#7dd3e4"
+            ]
+        );
+        // Light: `done`, `silent` and `quiet` darkened a few percent so they read on
+        // Latte (`#eff1f5`) as well as on white.
+        assert_eq!(
+            hexes(&l),
+            [
+                "#26262c", "#5c5c66", "#c8144f", "#007c67", "#8a6100", "#716a55", "#b54700",
+                "#696972", "#4f55c9", "#8a3fc4", "#0b6fa4", "#2f5fd0", "#2b7a2b", "#a04a00",
+                "#006f87"
+            ]
+        );
+        assert_eq!(d.status_error, d.status_blocked);
+        assert_eq!(d.syntax_function, d.accent);
+        assert_eq!(d.syntax_comment, d.text_muted);
+        // The selected row stays a reverse-video fill of the body text.
+        assert_eq!(
+            (d.bg_selected, d.text_selected),
+            (Color::Inverse, Color::Default)
+        );
+    }
+
+    #[test]
+    fn the_preset_reads_on_its_backgrounds() {
+        let white = Palette::stand_in(Background::Light);
+        for (bg, palette) in [
+            (Background::Dark, mocha()),
+            (Background::Light, white),
+            (Background::Light, latte()),
+        ] {
+            let t = Theme::tde(bg, ColorDepth::TrueColor);
+            assert_eq!(
+                t.check(&palette),
+                vec![],
+                "{bg:?} on {:?}",
+                palette.background
+            );
+        }
+    }
+
+    #[test]
+    fn the_preset_keeps_the_states_apart_for_every_viewer() {
+        for (bg, blocked_done) in [(Background::Dark, 5.6), (Background::Light, 6.0)] {
+            let t = Theme::tde(bg, ColorDepth::TrueColor);
+            let p = Palette::XTERM;
+            let at = |v: Option<Vision>, x: Color, y: Color| {
+                let f = |c: Color| {
+                    let rgb = c.resolve(&p, Layer::Foreground);
+                    v.map_or(rgb, |v| rgb.simulate(v))
+                };
+                f(x).delta_e(f(y))
+            };
+            for v in Vision::ALL {
+                let dw = at(Some(v), t.status_done, t.status_working);
+                assert!(dw >= SIMILAR_DELTA_E, "{bg:?} {v:?} done/working {dw}");
+            }
+            let bd = Vision::ALL
+                .map(|v| at(Some(v), t.status_blocked, t.status_done))
+                .into_iter()
+                .fold(f64::MAX, f64::min);
+            assert!(bd >= blocked_done - 0.1, "{bg:?} blocked/done {bd}");
+            // `mark` is no longer `working`, and nothing is alike to normal vision.
+            assert_ne!(t.mark, t.status_working);
+            // Normal vision: only notes (the palette's own near pairs, by design).
+            let loud: Vec<_> = alike(t.similar(&p))
+                .into_iter()
+                .filter(|s| !s.defaults)
+                .collect();
+            assert_eq!(loud, vec![], "{bg:?}");
+        }
+    }
+
+    #[test]
+    fn at_256_colors_the_preset_uses_its_fallback_slots() {
+        let d = Theme::tde(Background::Dark, ColorDepth::Indexed256);
+        let l = Theme::tde(Background::Light, ColorDepth::Indexed256);
+        let slots = |t: &Theme| {
+            [
+                t.text,
+                t.text_muted,
+                t.status_blocked,
+                t.status_done,
+                t.status_working,
+                t.accent,
+                t.border_focus,
+                t.mark,
+            ]
+            .map(|c| match c {
+                Color::Indexed(i) => i,
+                other => panic!("not a slot: {other:?}"),
+            })
+        };
+        assert_eq!(slots(&d), [252, 247, 204, 43, 221, 183, 147, 117]);
+        assert_eq!(slots(&l), [235, 240, 161, 29, 94, 98, 62, 25]);
+        // No `#rrggbb` is left: the rest are their nearest slot.
+        for (name, c) in d.tokens().into_iter().chain(l.tokens()) {
+            assert!(!matches!(c, Color::Rgb(_)), "{name} is {c}");
+        }
+    }
+
+    #[test]
+    fn the_presets_own_near_pairs_are_notes_not_warnings() {
+        // done and blocked are close for a deutan viewer by design (the glyph and the
+        // word tell them apart): named, as a note.
+        let t = Theme::tde(Background::Dark, ColorDepth::TrueColor);
+        let w = t.similar_with(&Palette::XTERM, &[]);
+        let pair = w
+            .iter()
+            .find(|s| {
+                s.vision == Some(Vision::Deutan) && (s.a, s.b) == ("status.blocked", "status.done")
+            })
+            .expect("named");
+        assert!(pair.defaults);
+        // Set one of them and it is yours: a warning.
+        let w = t.similar_with(&Palette::XTERM, &["status.done"]);
+        assert!(
+            w.iter()
+                .any(|s| s.a == "status.blocked" && s.b == "status.done" && !s.defaults)
+        );
     }
 }

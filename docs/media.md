@@ -67,22 +67,24 @@ PNG under `target/media/shots/`, so a shot removed from the scenes disappears to
 
 ### Truecolor and light scenes
 
-A scene with no option is what every capture used to be: 256 colors on Catppuccin
-Mocha, `COLORFGBG` 15;0. Two options change the terminal it runs in:
+A scene with no option is truecolor on Catppuccin Mocha, `COLORFGBG` 15;0: what a
+user with a modern terminal sees, tde's own palette (`theme.preset: auto`). Two options
+change the terminal it runs in:
 
 | Option | Values | What it sets |
 |---|---|---|
-| `colors=` | `256` (default), `truecolor` | `COLORTERM=truecolor` for `truecolor`, so a `#rrggbb` color (Claude's clay `#d97757`) is drawn as itself, not as the nearest of the 256 slots (173) |
+| `colors=` | `truecolor` (default), `256` | `COLORTERM=truecolor` for `truecolor`, so tde draws its palette and a `#rrggbb` color (Claude's clay `#d97757`) as itself; at `256` the terminal's own colors, and a `#rrggbb` is the nearest of the 256 slots (173) |
 | `bg=` | `dark` (default), `light` | the VHS theme (Catppuccin Mocha, or Latte `#eff1f5`) and `COLORFGBG` (`15;0`, or `0;15`) |
 
 VHS needs every `Set` line before any command, so `media.py` writes one tape per
-width and per `colors`/`bg` pair (`target/media/shots-<cols>[-<colors>-<bg>].tape`)
-and runs them side by side. A shot's name is its own: give a scene that repeats
-another a distinct `Shot` name, as `docs/tapes/scenes/variants.tape` does
-(`portal-normal-truecolor-light`). That file holds the validation set at truecolor,
-dark and light (portal and dash at 120 and 50 columns, nav at the sidebar's 42, the actions sheet at 50), and a light
-status-line scene with `theme.background: light` (`docs/tapes/light-bg.yaml`) that
-guards the light status palette.
+width and per `colors`/`bg` pair (`target/media/shots-<cols>[-<colors>-<bg>].tape`; the
+default pair has no suffix) and runs them side by side. A shot's name is its own: give
+a scene that repeats another a distinct `Shot` name, as
+`docs/tapes/scenes/variants.tape` does (`portal-normal-truecolor-light`). That file
+holds the validation set on a dark and a light terminal (portal and dash at 120 and 50
+columns, nav at the sidebar's 42, the actions sheet at 50), the light status-line
+scenes with `theme.background: light` (`docs/tapes/light-bg.yaml`) that guard the light
+status palette, and `256` scenes that guard the terminal's own colors.
 
 A scene that runs inside tmux (`cmd=none` with a private server, as
 `nav-every-window` does) reads its depth from tmux's `#{client_termfeatures}`, not

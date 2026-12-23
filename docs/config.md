@@ -292,6 +292,52 @@ the same at both. tde decides once, at start:
   before the TUI starts: in tmux, add `set -g default-terminal "tmux-256color"` to
   `tmux.conf`. `tde status` stays quiet, since it runs on a timer.
 
+**Preset.** `theme.preset` decides where the colors you do not set come from. At
+truecolor tde ships its own palette, measured to read on a dark and a light
+background, so a light terminal or a red/green colour-blind viewer is not left with
+whatever the ANSI slots happen to be:
+
+| `theme.preset` | Truecolor, background known | Truecolor, background unknown | 256 colors |
+| --- | --- | --- | --- |
+| `auto` (default) | tde's palette, dark or light | the terminal's colors | the terminal's colors |
+| `tde` | tde's palette | tde's palette, dark | tde's palette at its 256-color fallback slots |
+| `terminal` | the terminal's colors | the terminal's colors | the terminal's colors |
+
+The background is `theme.background` (see below). `terminal` is the way out for a
+palette that follows wallust or a color scheme: tde draws the ANSI slots, as it did
+before the preset. A token set under `theme:` always wins over the preset, and the
+rest stay the preset's. `tde theme` names the preset in use and why (`tde (dark):
+truecolor`), and lists its values.
+
+| Token | Dark | Light |
+| --- | --- | --- |
+| `text.body` | `#d4d4dc` | `#26262c` |
+| `text.muted` | `#9e9ea8` | `#5c5c66` |
+| `status.blocked`, `status.error` | `#ff6b9a` | `#c8144f` |
+| `status.done` | `#2fd6b4` | `#007c67` |
+| `status.working` | `#f4cf57` | `#8a6100` |
+| `status.silent` | `#a89f78` | `#716a55` |
+| `status.warn` | `#ff8a3d` | `#b54700` |
+| `status.quiet` | `#8a8a96` | `#696972` |
+| `border.focus` | `#a8b4ff` | `#4f55c9` |
+| `accent` (and `syntax.function`) | `#d39cff` | `#8a3fc4` |
+| `mark` | `#79d0ff` | `#0b6fa4` |
+| `syntax.keyword` | `#82aaff` | `#2f5fd0` |
+| `syntax.string` | `#a6da95` | `#2b7a2b` |
+| `syntax.number` | `#f5a97f` | `#a04a00` |
+| `syntax.type` | `#7dd3e4` | `#006f87` |
+
+Every foreground color is 4.5:1 or better on `#1e1e2e` (dark) and on white and
+Catppuccin Latte `#eff1f5` (light); the light `done`, `silent` and `quiet` are a few
+percent darker than the first mock-up for Latte. `done` and `working` stay at least
+ΔE 10 apart for a protan or deutan viewer, `mark` is not `working`'s color, and
+`blocked` and `done` are ΔE 5.6 apart (dark) or 6.0 (light) for a deutan viewer; the
+glyph, the word, bold and the wash say the rest. `tde theme --check` lists the
+pairs that are close by design as notes. At 256 colors the same tokens use hand-picked
+slots (body 252 or 235, muted 247 or 240, blocked 204 or 161, done 43 or 29, working
+221 or 94, accent 183 or 98, border.focus 147 or 62, mark 117 or 25). The selected
+row stays a reverse-video fill of the body text; Claude's brand color stays on its glyph.
+
 **Text color and the background.** Body text is `text.body`, an explicit color, not
 the terminal's default foreground: tmux's inactive `window-style` (a dim `fg=` for
 unfocused panes) remaps only the default foreground, so text in a color of its own
@@ -318,6 +364,7 @@ the terminal's own foreground everywhere (tmux then greys unfocused tde panes ag
 ```yaml
 theme:
   background: light      # auto (default), dark or light
+  preset: auto           # auto (default), tde or terminal
   text:
     body: color235       # or "#rrggbb", or default for the terminal's own
 ```

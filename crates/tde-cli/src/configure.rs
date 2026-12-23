@@ -1264,8 +1264,17 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
             );
             // What an unset token draws on each answer to it, so the shown default
             // follows the answer as it changes.
+            // That is the preset's palette at truecolor (`theme.preset: auto`), else the
+            // terminal's own colors.
+            let depth = crate::depth::init_quiet(None);
             let on = |setting: tde_core::BackgroundSetting| {
-                Theme::on(crate::depth::background(setting)).tokens()
+                Theme::resolve(
+                    &tde_core::ThemeConfig::default(),
+                    crate::depth::background(setting),
+                    depth,
+                )
+                .0
+                .tokens()
             };
             let (auto, dark, light) = (
                 on(tde_core::BackgroundSetting::Auto),
@@ -2774,15 +2783,25 @@ mod tests {
             let draft = Draft::new(text.to_owned(), Path::new("x")).expect("loads");
             form_of(Some(Section::Theme), &draft, &ctx(true, false))
         };
+        // What an unset token draws is the preset's at the depth this process found
+        // (tde's palette at truecolor, the terminal's own colors at 256).
+        let depth = crate::depth::init_quiet(None);
+        let drawn = |bg: tde_core::Background| {
+            Theme::resolve(&tde_core::ThemeConfig::default(), Some(bg), depth).0
+        };
+        let (dark_t, light_t) = (
+            drawn(tde_core::Background::Dark),
+            drawn(tde_core::Background::Light),
+        );
         let light = "theme:\n  background: light\n";
         let c = Configure::new(form(light), false);
-        assert_eq!(body(&c), tde_core::Color::Indexed(235));
+        assert_eq!(body(&c), light_t.text);
         let q = c.form().sections[0]
             .questions
             .iter()
             .find(|q| q.id == "theme.text.muted")
             .expect("text.muted");
-        assert_eq!(c.color_default(q), Some(tde_core::Color::Indexed(240)));
+        assert_eq!(c.color_default(q), Some(light_t.text_muted));
         // The background is asked right after the icons, before the colors.
         let ids: Vec<&str> = c.form().sections[0].questions[..3]
             .iter()
@@ -2791,13 +2810,13 @@ mod tests {
         assert_eq!(ids, ["icons", "theme.background", "theme.status.blocked"]);
         // Answering it changes the defaults shown at once: light, then dark.
         let mut c = Configure::new(form("theme:\n  background: dark\n"), false);
-        assert_eq!(body(&c), tde_core::Color::Indexed(252));
+        assert_eq!(body(&c), dark_t.text);
         press(&mut c, "jl");
         assert_eq!(
             c.answer("theme.background"),
             &Answer::Pick("light".to_owned())
         );
-        assert_eq!(body(&c), tde_core::Color::Indexed(235));
+        assert_eq!(body(&c), light_t.text);
         // Unset reads auto, as the help says.
         let c = Configure::new(form(""), false);
         assert_eq!(

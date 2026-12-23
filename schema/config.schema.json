@@ -2506,6 +2506,10 @@
             "null"
           ]
         },
+        "preset": {
+          "$ref": "#/$defs/ThemePreset",
+          "description": "Where the colors you do not set come from: `auto` (the default) is tde's own\nmeasured palette, dark or light by `background`, when the terminal draws\ntruecolor and the background is known, and the terminal's own colors\notherwise; `tde` is the palette always (at 256 colors, its fallback slots);\n`terminal` is the terminal's own colors, as before the palette. A token set\nhere wins over any preset."
+        },
         "selection": {
           "anyOf": [
             {
@@ -2534,6 +2538,26 @@
         }
       },
       "type": "object"
+    },
+    "ThemePreset": {
+      "description": "`theme.preset`: where the colors tde does not find in `theme:` come from.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "tde's own measured palette, dark or light by `theme.background`, when the\nterminal draws truecolor and the background is known; the terminal's own\ncolors otherwise (256 colors, or a background nothing named).",
+          "type": "string"
+        },
+        {
+          "const": "tde",
+          "description": "tde's palette always: truecolor draws its colors, 256 colors its fallback\nslots, and an unknown background is dark.",
+          "type": "string"
+        },
+        {
+          "const": "terminal",
+          "description": "The terminal's own colors (the ANSI slots), as tde drew before there was a\npalette. The way out for a palette that follows wallust or a color scheme.",
+          "type": "string"
+        }
+      ]
     },
     "TicketsConfig": {
       "additionalProperties": false,

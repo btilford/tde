@@ -325,9 +325,17 @@ impl From<ColorsArg> for tde_core::ColorDepth {
 /// Its `text.body` and `text.muted` follow the terminal's background
 /// ([`depth::background`]): an explicit foreground, so tmux's inactive
 /// `window-style`, which remaps only the default foreground, cannot grey tde's text.
+///
+/// `theme.preset` picks the base (tde's palette or the terminal's own colors) from
+/// the depth and the background; the config's own tokens go over it.
 pub(crate) fn terminal_theme(config: &Config, depth: tde_core::ColorDepth) -> Theme {
-    Theme::from_config_on(&config.theme, depth::background(config.theme.background))
-        .for_depth(depth)
+    Theme::resolve(
+        &config.theme,
+        depth::background(config.theme.background),
+        depth,
+    )
+    .0
+    .for_depth(depth)
 }
 
 /// The config's glyphs and their colors, as [`terminal_theme`] does the theme.
@@ -354,6 +362,11 @@ struct ThemeArgs {
     /// the XDG cache if one is found, then the xterm palette.
     #[arg(long, value_name = "PATH")]
     palette: Option<PathBuf>,
+    /// How many colors the terminal draws, which decides whether `theme.preset: auto`
+    /// is tde's palette (truecolor) or the terminal's own colors (256). Default: asked
+    /// of tmux inside tmux, else guessed from COLORTERM.
+    #[arg(long, value_parser = crate::parse_colors, value_name = "DEPTH")]
+    colors: Option<ColorsArg>,
 }
 
 #[derive(Debug, Args)]
@@ -2245,13 +2258,23 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
     // With no background known (outside tmux, nothing says), the surfaces keep the
     // terminal's own foreground: lint the defaults for the palette's own background.
     let own = tde_core::Background::of(palette.background);
-    let theme = Theme::from_config_on(&config.theme, Some(drawn.unwrap_or(own)));
+    // The preset the surfaces would draw, at the depth they would find. tde's own
+    // palette is the theme linted; the terminal's colors are linted for `own` when
+    // nothing names a background.
+    let depth = depth::init_quiet(args.colors);
+    let (resolved, used) = Theme::resolve(&config.theme, drawn, depth);
+    let theme = if used.palette.is_some() {
+        resolved
+    } else {
+        Theme::from_config_on(&config.theme, Some(drawn.unwrap_or(own)))
+    };
 
     if args.check {
         let name = |b: tde_core::Background| match b {
             tde_core::Background::Dark => "dark",
             tde_core::Background::Light => "light",
         };
+        eprintln!("tde theme: preset {used}");
         match drawn {
             // The guess: one line, a warning that names the fix.
             Some(_) if source == tde_core::BackgroundSource::TmuxFallback => eprintln!(
@@ -2311,6 +2334,7 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
     }
 
     emit(&render_theme(
+        &used,
         &theme,
         &palette,
         &palette_name,
@@ -2360,9 +2384,16 @@ fn emit(text: &str) -> Result<()> {
     }
 }
 
-fn render_theme(theme: &Theme, palette: &Palette, palette_name: &str, icons: IconSet) -> String {
+fn render_theme(
+    used: &tde_core::PresetUse,
+    theme: &Theme,
+    palette: &Palette,
+    palette_name: &str,
+    icons: IconSet,
+) -> String {
     // Writing to a String cannot fail, so the fmt::Results below are discarded.
     let mut out = String::new();
+    let _ = writeln!(out, "preset: {used}");
     let _ = writeln!(out, "palette: {palette_name}");
     for (token, color) in theme.tokens() {
         let layer = if token.starts_with("bg.") {
