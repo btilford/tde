@@ -1417,6 +1417,56 @@ fn a_tint_gives_one_button_the_fill_and_the_bar() {
 }
 
 #[test]
+fn the_kill_confirm_marks_the_destructive_choice_and_says_how_to_cancel() {
+    use tde_core::{Background, ColorDepth};
+    for (depth, bg) in [
+        (ColorDepth::TrueColor, Background::Dark),
+        (ColorDepth::TrueColor, Background::Light),
+        (ColorDepth::Indexed256, Background::Dark),
+    ] {
+        let theme = Theme::tde(bg, depth);
+        let (err, panel) = (tui_color(theme.status_error), tui_color(theme.bg_focus));
+        let sel = tui_color(theme.bg_selected);
+        let look = Look::new(theme, IconSet::Unicode);
+        for w in [120_u16, 50] {
+            let mut p = personal();
+            p.handle(Key::Tab);
+            p.handle(Key::Char('x'));
+            assert!(matches!(p.overlay(), Some(Overlay::Confirm(_))));
+            let buf = draw_with(&mut p, &look, w, 40);
+            let s = lines(&buf);
+            let tag = format!("{depth:?} {bg:?} {w}");
+            // The glyph names the destructive button, so colour is not the only cue.
+            let (y, line) = line_with(&s, "y  ✗ kill");
+            assert!(line.contains("n  cancel"), "{tag}: {line}");
+            let kill = cell_at(&buf, &s, y, "✗ kill");
+            assert_eq!(kill.fg, err, "{tag}");
+            assert!(kill.modifier.contains(Modifier::BOLD), "{tag}");
+            // Enter does nothing on a confirm, so no button wears the selected look.
+            let cancel = cell_at(&buf, &s, y, "n  cancel");
+            if look.keeps_state_on_selected() {
+                assert_ne!(kill.bg, sel, "{tag}");
+                assert_ne!(cancel.bg, sel, "{tag}");
+            } else {
+                // No tint: the selected look is reverse video, which neither shows.
+                assert!(!kill.modifier.contains(Modifier::REVERSED), "{tag}");
+                assert!(!cancel.modifier.contains(Modifier::REVERSED), "{tag}");
+            }
+            assert!(!line.contains('▌'), "{tag}: {line}");
+            if look.theme.has_focus_fill() {
+                assert_eq!(cancel.bg, panel, "{tag}");
+            }
+            // The footer names every way out.
+            let (_, foot) = line_with(&s, "esc cancel");
+            assert!(foot.contains("y kill"), "{tag}: {foot}");
+            // Enter leaves the card up.
+            p.handle(Key::Enter);
+            assert!(matches!(p.overlay(), Some(Overlay::Confirm(_))), "{tag}");
+        }
+    }
+}
+
+#[test]
 fn chips_and_esc_survive_with_a_preview_at_80_and_50() {
     for w in [80, 50] {
         let mut p = previewing(tde_core::PreviewConfig::default());
