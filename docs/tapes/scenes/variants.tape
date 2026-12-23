@@ -32,14 +32,14 @@ Shot nav-full-truecolor-light
 @scene tc-dash-light sizes=120,50 cmd=dash colors=truecolor bg=light args=--config docs/tapes/light-bg.yaml
 Shot dash-truecolor-light
 
-@scene tc-actions-light sizes=50 cmd=portal colors=truecolor bg=light args=--config docs/tapes/actions.yaml
+@scene tc-actions-light sizes=50 cmd=portal colors=truecolor bg=light args=--config docs/tapes/actions-light.yaml
 Escape
 Down
 Type "a"
 Sleep 1s
 Shot portal-actions-menu-truecolor-light
 
-# The light status palette (btilford/tde#72): the status line and the portal on a
+# The light status palette (#72): the status line and the portal on a
 # light terminal with `theme.background: light`, at 256 colors.
 @scene light-status sizes=120 cmd=status bg=light args=--line --config docs/tapes/light-bg.yaml
 Shot status-line-light

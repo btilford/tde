@@ -80,6 +80,10 @@ run = "scripts/media.py all"
 description = "Capture every scene into target/media/shots/ for validation (not committed)"
 run = "scripts/media.py shots"
 
+[tasks."media:sizes"]
+description = "Check that the capture terminal is the size every scene expects, at every width"
+run = "scripts/media.py sizes"
+
 [tasks."media:docs"]
 description = "Re-capture docs/screenshots/: the docs/tapes/docs-shots.txt set, this OS's files only"
 run = "scripts/media.py docs"

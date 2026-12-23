@@ -8,6 +8,7 @@ tde's pictures are generated from scripts, so they are cheap to keep current.
 | The shots the docs show, plus Linux/macOS pairs | `docs/screenshots/` ([gallery](screenshots/README.md)) | `mise run media:docs` |
 | README demo | `docs/demo.gif` | `mise run media:demo` |
 | Docs shots and demo | | `mise run media` |
+| The capture terminal's size at every width (seconds) | | `mise run media:sizes` |
 | Media section in this branch's MR | MR description | `mise run media:mr` |
 | Past screenshots | outside the repo (`$TDE_SCREENSHOT_ARCHIVE`) | `mise run media:archive` |
 
@@ -40,7 +41,10 @@ change to the sample cannot move the selection.
 - `docs/tapes/scenes/*.tape`: screenshot scenes. Each `@scene` block runs in a fresh
   portal at each listed width (the design canvas widths: 180, 120, 80 and 50
   columns), and each `Shot <name>` line saves `target/media/shots/<name>-<cols>.png`.
-  The script checks the real terminal size (columns and rows) on every run.
+  The script checks the real terminal size (columns and rows) on every run, and
+`mise run media:sizes` does only that check, in seconds: run it after a VHS, font or
+macOS change. A mismatch names the size it got, the size it asked VHS for and the
+constants to re-measure (`CELL_*`, `PAD_*` in `scripts/media.py`).
 - `docs/tapes/demo.tape`: the README tour, one section per feature.
 
 ### Add a screenshot
@@ -54,7 +58,8 @@ Shot portal-my-state
 
 Options on the `@scene` line: `sizes=` (default: all four), `colors=` and `bg=`
 (below), `cmd=` (the `tde` command to run instead of `portal`, e.g. `cmd=nav`) and
-`args=` (its extra arguments, e.g. `args=--profile work`; it must come last). `cmd=none` runs nothing: the scene starts
+`args=` (its extra arguments, e.g. `args=--profile work`). `args=` must come last,
+and an option the script does not know is an error. `cmd=none` runs nothing: the scene starts
 what it shows itself (`Hide` first, so the setup is not captured) and must leave a
 bare shell prompt when it ends, as `nav-every-window` does with its private tmux. Run one scene with
 `scripts/media.py shots --scene my-state`. A full run deletes and recreates every
@@ -75,15 +80,16 @@ width and per `colors`/`bg` pair (`target/media/shots-<cols>[-<colors>-<bg>].tap
 and runs them side by side. A shot's name is its own: give a scene that repeats
 another a distinct `Shot` name, as `docs/tapes/scenes/variants.tape` does
 (`portal-normal-truecolor-light`). That file holds the validation set at truecolor,
-dark and light (portal, nav, dash and the actions sheet at 50 columns), and a light
+dark and light (portal and dash at 120 and 50 columns, nav at the sidebar's 42, the actions sheet at 50), and a light
 status-line scene with `theme.background: light` (`docs/tapes/light-bg.yaml`) that
 guards the light status palette.
 
 A scene that runs inside tmux (`cmd=none` with a private server, as
 `nav-every-window` does) reads its depth from tmux's `#{client_termfeatures}`, not
 from `COLORTERM`. tmux adds `RGB` to the client when it is attached from a
-`COLORTERM=truecolor` environment, so `colors=truecolor` works there too (checked: the
-features list names `RGB`).
+`COLORTERM=truecolor` environment, so `colors=truecolor` works there too. To check a
+scene, type `tmux -L <its socket> display-message -p '#{client_termfeatures}'` into its
+shell: the list names `RGB`. None of the committed variant scenes runs tmux.
 
 ### The committed set
 

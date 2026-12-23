@@ -1,0 +1,15 @@
+# actions.yaml on a light terminal (docs/tapes/scenes/variants.tape): the same three
+# actions, plus `theme.background: light`. Read with `--config`, from the repo root.
+theme:
+  background: light
+actions:
+  - name: lazygit
+    run: lazygit -p {worktree}
+    when: { in: repo }
+    key: g
+  - name: review
+    run: tuicr {mr} --branch {branch}
+    when: { remote: [github, gitlab] }
+    open: split
+  - name: notes
+    run: nvim {file}

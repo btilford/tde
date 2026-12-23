@@ -6,6 +6,7 @@
     scripts/media.py demo                       docs/demo.gif
     scripts/media.py all                        docs + demo
     scripts/media.py mr [--print] [--branch B]  media section of this branch's MR or PR
+    scripts/media.py sizes                      check the capture terminal's size at every width
 
 Screenshots come from the scene files in docs/tapes/scenes/. Each `@scene` block runs
 in a fresh `tde <cmd> --fake` (the portal unless the scene says `cmd=`; `cmd=none`
@@ -65,7 +66,9 @@ SIZES = {180: 48, 120: 40, 80: 24, 50: 40, 42: 40, 34: 40}
 # from 481, 23 at 480; 40 rows from 769). An earlier fit, 18 + 18.75 * rows, matched
 # the 40 and 48-row sizes but landed 4 px under the threshold at 24 rows, so 80x24
 # measured 80x23. macOS draws the font narrower and
-# starts the rows lower, so it has its own fit. TDE_MEDIA_CELL="w,h,pad_w,pad_h"
+# starts the rows lower, so it has its own fit. The row fit above (49 + 18*N) was
+# measured on Linux only: the macOS constants are not re-checked, and `media.py sizes`
+# says at once whether they still hold. TDE_MEDIA_CELL="w,h,pad_w,pad_h"
 # overrides both, for re-measuring.
 #
 # The two systems never draw a glyph pixel for pixel alike: shots taken on one
@@ -130,6 +133,9 @@ def parse_scenes() -> list[Scene]:
                         colors = opt[7:]
                     elif opt.startswith("bg="):
                         bg = opt[3:]
+                    else:
+                        sys.exit(f"{path.name}:{n}: unknown @scene option {opt!r} "
+                                 "(sizes=, cmd=, colors=, bg=; args= last)")
                 bad = [s for s in sizes if s not in SIZES]
                 if (len(parts) < 2 or bad or not re.fullmatch(r"[a-z]+", cmd)
                         or colors not in COLORS or bg not in BACKGROUNDS):
@@ -151,7 +157,7 @@ def run(cmd: list[str], **kw) -> None:
 
 
 def env_tape(colors: str, bg: str) -> Path:
-    return WORK / ("env.tape" if (colors, bg) == ("256", "dark") else f"env-{colors}-{bg}.tape")
+    return WORK / f"env{variant(colors, bg)}.tape"
 
 
 def prepare() -> None:
@@ -276,26 +282,53 @@ def shots(only: list[str], widths: set[int] | None = None) -> None:
                                cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         for kind in kinds
     }
-    failed = False
+    if not check_runs(procs):
+        sys.exit(1)
+    shrink(sorted(SHOTS.glob("*.png")))
+    write_index()
+
+
+def check_runs(procs: dict[tuple[int, str, str], subprocess.Popen]) -> bool:
+    """Wait for each vhs run and compare the terminal it measured (`tput cols lines`,
+    typed by its tape) with SIZES. False, with the cause on stderr, if any run failed
+    or drew the wrong size."""
+    ok = True
     for (cols, colors, bg), proc in procs.items():
         _, err = proc.communicate()
         tag = f"{cols}{variant(colors, bg)}"
         probe = WORK / f"cols-{tag}"
         got = probe.read_text().strip() if probe.exists() else "nothing"
         if proc.returncode != 0:
-            print(f"vhs failed at {tag} columns:\n{err.decode(errors='replace')}", file=sys.stderr)
-            failed = True
+            print(f"vhs failed for {tag}:\n{err.decode(errors='replace')}", file=sys.stderr)
+            ok = False
         elif got != f"{cols} {SIZES[cols]}":
             width, height = pixels(cols, SIZES[cols])
             print(f"terminal was {got} (columns rows), wanted {cols} {SIZES[cols]} "
                   f"(asked VHS for {width}x{height} px). VHS or the font changed the cell "
                   f"size: re-measure CELL_W, CELL_H, PAD_W and PAD_H in {__file__} "
                   f"(see the note above them; TDE_MEDIA_CELL overrides them).", file=sys.stderr)
-            failed = True
-    if failed:
+            ok = False
+    return ok
+
+
+def sizes() -> None:
+    """Self-check: open a terminal at every size in SIZES and compare what it measures
+    with what the capture asks for. No scene and no tde: seconds, not a full run."""
+    procs = {}
+    for cols in sorted(SIZES, reverse=True):
+        probe = WORK / f"cols-{cols}"
+        probe.unlink(missing_ok=True)
+        tape = WORK / f"sizes-{cols}.tape"
+        tape.write_text("\n".join([
+            *header(cols, SIZES[cols], WORK / f"sizes-{cols}.gif"),
+            "Hide", f'Type "echo $(tput cols) $(tput lines) > {probe.relative_to(ROOT)}"',
+            "Enter", "Sleep 300ms", "Show", "Sleep 200ms"]) + "\n")
+        procs[(cols, "256", "dark")] = subprocess.Popen(
+            ["vhs", str(tape.relative_to(ROOT))], cwd=ROOT,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if not check_runs(procs):
         sys.exit(1)
-    shrink(sorted(SHOTS.glob("*.png")))
-    write_index()
+    print(f"terminal sizes ok: {', '.join(f'{c}x{r}' for c, r in SIZES.items())}")
 
 
 def shrink(pngs: list[Path]) -> None:
@@ -552,7 +585,7 @@ def mr(print_only: bool, branch: str | None) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("what", choices=["shots", "docs", "demo", "all", "mr"])
+    ap.add_argument("what", choices=["shots", "docs", "demo", "all", "mr", "sizes"])
     ap.add_argument("--scene", action="append", default=[], help="only this scene (repeatable)")
     ap.add_argument("--print", action="store_true", help="mr: print the section, change nothing")
     ap.add_argument("--branch", help="mr: the branch on origin HEAD is pushed to "
@@ -563,6 +596,8 @@ def main() -> None:
         return
     WORK.mkdir(parents=True, exist_ok=True)
     prepare()
+    if a.what == "sizes":
+        sizes()
     if a.what == "shots":
         shots(a.scene)
     if a.what in ("docs", "all"):
