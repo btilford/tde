@@ -435,7 +435,7 @@ pub fn run_fed(
                 portal.finish(&req, done.result);
                 redraw.mark();
             }
-            let spinning = portal.loading();
+            let spinning = portal.loading() || portal.animating();
             if redraw.due(look.motion(), spinning) {
                 terminal.draw(|f| {
                     crate::view::paint_ground(look, f.area(), f.buffer_mut());

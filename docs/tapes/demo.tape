@@ -216,7 +216,9 @@ Sleep 300ms
 Type "tde nav --fake"
 Sleep 500ms
 Enter
-Sleep 2.5s
+# Held long enough to see a working agent's spinner turn and a blocked one's glyph
+# pulse (tde-state-animations).
+Sleep 4s
 Type "z"
 Sleep 1.5s
 Type "z"

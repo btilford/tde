@@ -2123,8 +2123,8 @@ impl Nav {
         self.failed.as_deref()
     }
 
-    /// Whether a spinner shows: the first snapshot is read, or a host's header says
-    /// it is still loading.
+    /// Whether something turns: the first snapshot is read, a host's header says it
+    /// is still loading, or an agent works or asks ([`Nav::animating`]).
     pub fn spinning(&self) -> bool {
         self.loading
             || self
@@ -2132,6 +2132,20 @@ impl Nav {
                 .graph
                 .items()
                 .any(|i| i.kind() == EntityKind::Host && HostStatus::of(i) == HostStatus::Loading)
+            || self.animating()
+    }
+
+    /// Whether a state glyph moves: a working agent's spinner, or the pulse of one
+    /// that asks (alone or rolled up under a collapsed row). A cache and a leftover
+    /// draw still. When none does, the nav needs no timer.
+    fn animating(&self) -> bool {
+        self.blocks().into_iter().any(|b| {
+            !b.cached()
+                && (b.rolled_state() == Some(State::Blocked)
+                    || b.agents.iter().any(|a| {
+                        !a.gone && matches!(a.state, Some(State::Working | State::Blocked))
+                    }))
+        })
     }
 
     /// The spinner's frame to draw what is loading with
@@ -4094,6 +4108,10 @@ pub enum Tone {
     Muted,
     /// A state's color.
     State(State),
+    /// A state's glyph, drawn live: `Look::live` swaps in the spinner's frame for a
+    /// working agent and pulses a blocked one. The text holds the still glyph, the
+    /// same width, so a line cuts and pads alike with motion on or off.
+    Live(State),
     /// The warning tone (`status.warn`): a refusal. Not a state.
     Warn,
     /// The accent.
@@ -4847,7 +4865,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
     let key = LineKey::Block(b.id.clone());
     let state = b.rolled_state();
     let glyph = |s: Option<State>| s.map_or(" ", |s| g.state(s));
-    let tone = |s: Option<State>| s.map_or(Tone::Muted, Tone::State);
+    let tone = |s: Option<State>| s.map_or(Tone::Muted, Tone::Live);
     if nav.dense() {
         // One row: glyph, name, agent (+N), age.
         let mut right = Vec::new();
@@ -5203,7 +5221,11 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
         // No state glyph: its last state is not what it is now.
         seg(
             format!("  {} ", st.filter(|_| !a.gone).map_or(" ", |s| g.state(s))),
-            tone,
+            if a.gone {
+                tone
+            } else {
+                st.map_or(Tone::Muted, Tone::Live)
+            },
         ),
         {
             let (glyph, color) = g.named_agent_mark(&a.program);

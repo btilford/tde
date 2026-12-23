@@ -5668,3 +5668,50 @@ fn an_agent_that_needs_you_and_its_card_are_on_the_wash() {
         }
     }
 }
+
+#[test]
+fn the_nav_row_of_a_working_agent_spins_and_the_timer_runs_only_while_one_moves() {
+    use tde_core::{Detail, IconSet};
+    let area = Rect::new(0, 0, 70, 40);
+    let draw = |look: &Look| {
+        let mut n = nav();
+        let mut buf = Buffer::empty(area);
+        render_nav(&mut n, look, area, &mut buf);
+        (0..area.height)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let moving = draw(&Look::new(Theme::default(), IconSet::Unicode));
+    let resting = draw(&Look::new(Theme::default(), IconSet::Unicode).with_motion(false));
+    assert!(resting.contains("◔"), "{resting}");
+    assert!(!crate::section::shows_spinner(&resting), "{resting}");
+    assert!(crate::section::shows_spinner(&moving), "{moving}");
+    assert!(!moving.contains("◔"), "{moving}");
+
+    // The sample has agents that work and ask: the timer runs. With every agent idle
+    // it has nothing to turn.
+    let mut n = nav();
+    assert!(n.animating());
+    let items: Vec<_> = Fake::nav()
+        .snapshot()
+        .expect("snapshot")
+        .into_iter()
+        .map(|mut i| {
+            if matches!(i.detail, Detail::Agent { .. }) {
+                i.state = Some(State::Idle);
+            }
+            i
+        })
+        .collect();
+    let mut d = data();
+    d.graph = Graph::build(items)
+        .expect("valid")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    n.set_data(d);
+    assert!(!n.animating(), "every agent idle: no timer");
+}

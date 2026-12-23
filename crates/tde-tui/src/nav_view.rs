@@ -564,6 +564,7 @@ fn style(tone: Tone, look: &Look) -> Style {
         Tone::Plain => Style::new(),
         Tone::Muted => look.muted(),
         Tone::State(s) => look.state(s),
+        Tone::Live(s) => look.live(s).1,
         Tone::Warn => look.warn(),
         Tone::Accent | Tone::Bar => look.accent(),
         Tone::Header => Style::new().add_modifier(Modifier::BOLD),
@@ -580,7 +581,14 @@ fn style(tone: Tone, look: &Look) -> Style {
 fn spans(l: &NavLine, look: &Look, w: usize) -> Vec<Span<'static>> {
     let to = |segs: &[Seg]| -> Vec<Span<'static>> {
         segs.iter()
-            .map(|s| Span::styled(s.text.clone(), style(s.tone, look)))
+            .map(|s| match s.tone {
+                // The text holds the still glyph: the live one takes its place.
+                Tone::Live(st) => {
+                    let (glyph, style) = look.live(st);
+                    Span::styled(s.text.replacen(look.icons.state(st), glyph, 1), style)
+                }
+                tone => Span::styled(s.text.clone(), style(tone, look)),
+            })
             .collect()
     };
     if l.right.is_empty() {

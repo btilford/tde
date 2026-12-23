@@ -154,6 +154,24 @@ impl Rgb {
         (hi + 0.05) / (lo + 0.05)
     }
 
+    /// This color `t` of the way to `other` (0 is this one, 1 is `other`), channel
+    /// by channel in sRGB: what a glyph easing into its fill is drawn in.
+    pub fn mix(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let step = |a: u8, b: u8| {
+            let v = f32::from(a) + (f32::from(b) - f32::from(a)) * t;
+            // In 0..=255 by construction, so the cast cannot truncate.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let v = v.round() as u8;
+            v
+        };
+        Self(
+            step(self.0, other.0),
+            step(self.1, other.1),
+            step(self.2, other.2),
+        )
+    }
+
     /// The midpoint of two colors: how a terminal's dim attribute is modelled, the
     /// foreground blended halfway to the background it is drawn on.
     pub fn blend_half(self, other: Self) -> Self {

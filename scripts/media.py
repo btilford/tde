@@ -223,6 +223,9 @@ def header(cols: int, rows: int, output: Path, colors: str = DEFAULT[0], bg: str
         # settings.tape names the dark theme; a later Set wins.
         *([f'Set Theme "{THEMES[bg]}"'] if bg != "dark" else []),
         f"Source {env_tape(colors, bg).relative_to(ROOT)}",
+        # Spinners and pulses move with the clock, so a capture that did not pin them
+        # would differ run to run. The demo is hand-written and keeps them.
+        'Env TDE_MOTION "0"',
     ]
 
 

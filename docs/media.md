@@ -37,6 +37,10 @@ as `3 need you` is the same in every shot. Its names are generic (`api`, `web`,
 select a row in a tape by searching for its name, not by its place in the list, so a
 change to the sample cannot move the selection.
 
+Spinners and pulses move with the clock, so the screenshot tapes set `TDE_MOTION=0`
+([Motion](config.md#motion)) and draw every glyph still: the same code gives the same
+pictures. `demo.tape` leaves motion on, so the gif shows them turning.
+
 - `docs/tapes/settings.tape`: font, theme and padding shared by every capture.
 - `docs/tapes/scenes/*.tape`: screenshot scenes. Each `@scene` block runs in a fresh
   portal at each listed width (the design canvas widths: 180, 120, 80 and 50
