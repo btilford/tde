@@ -267,6 +267,9 @@ pub struct Preview {
     pub hooks: Vec<String>,
     /// The theme the answers make, for the swatch.
     pub theme: Theme,
+    /// What depth this terminal draws at and why (`truecolor (COLORTERM)`), for the
+    /// swatch's header. Empty: not said.
+    pub depth: String,
 }
 
 /// Says what the answers would write. The CLI's: it edits a copy of the config.

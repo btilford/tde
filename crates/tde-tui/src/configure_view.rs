@@ -813,17 +813,44 @@ fn swatch_lines(p: &Preview, look: &Look, iw: usize) -> Vec<Spans> {
         Span::raw(" } "),
         Span::styled("// note", sw.syntax(crate::highlight::Class::Comment)),
     ];
-    let mut out = vec![
+    // The depth this terminal draws at, and the 256-color slot each tint lands in
+    // (the left column has the RGB): the swatch is exact only at truecolor.
+    let mut out = vec![fit(
         vec![
             bold(" SWATCH"),
             muted(look, " · these colors, as tde draws them"),
         ],
+        iw,
+    )];
+    if !p.depth.is_empty() {
+        out.push(fit(vec![muted(look, format!(" colors: {}", p.depth))], iw));
+    }
+    let tints: Vec<String> = p
+        .theme
+        .rgb_at_256()
+        .into_iter()
+        .filter_map(|(name, _, slot)| {
+            name.strip_prefix("bg.")
+                .filter(|t| matches!(*t, "selected" | "focus" | "attention"))
+                .map(|t| format!("{t} {slot}"))
+        })
+        .collect();
+    if !tints.is_empty() {
+        out.push(fit(
+            vec![muted(
+                look,
+                format!(" at 256 colors: {}", tints.join(" · ")),
+            )],
+            iw,
+        ));
+    }
+    out.extend([
         fit(row1, iw),
         fit(row2, iw),
         selected,
         fit(others, iw),
         fit(code, iw),
-    ];
+    ]);
     out.extend(focus_swatch(&sw, iw));
     out
 }
@@ -1151,6 +1178,49 @@ mod tests {
         assert!(all.contains("SWATCH"), "{all}");
         assert!(all.contains("? blocked"), "{all}");
         assert!(all.contains("default (red)"), "{all}");
+    }
+
+    #[test]
+    fn the_swatch_header_says_the_depth_and_where_each_tint_lands_at_256_colors() {
+        use tde_core::{Background, ColorDepth};
+        let text = |theme: Theme, depth: &str| {
+            let p = Preview {
+                theme,
+                depth: depth.to_owned(),
+                ..Preview::default()
+            };
+            let look = Look::new(Theme::default(), IconSet::Unicode);
+            swatch_lines(&p, &look, 140)
+                .iter()
+                .take(3)
+                .map(|l| l.iter().map(|s| s.content.as_ref()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let tc = Theme::tde(Background::Dark, ColorDepth::TrueColor);
+        let head = text(tc.clone(), "truecolor (COLORTERM)");
+        assert!(head.contains("SWATCH"), "{head}");
+        assert!(head.contains("colors: truecolor (COLORTERM)"), "{head}");
+        for (token, rgb) in [
+            ("selected", tc.bg_selected),
+            ("focus", tc.bg_focus),
+            ("attention", tc.bg_attention),
+        ] {
+            let tde_core::Color::Rgb(rgb) = rgb else {
+                panic!("{token}")
+            };
+            let want = format!("{token} {}", rgb.nearest_256());
+            assert!(head.contains(&want), "{want}\n{head}");
+        }
+        // At 256 colors the theme holds slots, not RGB: nothing to map, only the depth.
+        let low = text(
+            Theme::tde(Background::Dark, ColorDepth::Indexed256),
+            "256 colors (--colors)",
+        );
+        assert!(low.contains("256 colors (--colors)"), "{low}");
+        assert!(!low.contains("→ color"), "{low}");
+        // No depth said, none shown.
+        assert!(!text(tc, "").contains("colors: truecolor"));
     }
 
     #[test]

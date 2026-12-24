@@ -619,7 +619,7 @@ impl Drafter for Live<'_> {
         } else {
             d.finished()
         };
-        let depth = crate::depth::init_quiet(None);
+        let (depth, source) = crate::depth::depth_why(None);
         // A draft that does not parse previews in the default config's theme, on
         // this terminal's background, never the unknown-background one.
         let theme = serde_json::from_value::<Config>(d.json.clone()).map_or_else(
@@ -640,6 +640,14 @@ impl Drafter for Live<'_> {
                 .map(|a| format!("{}: {}", a.name(), hook_target(*a, self.ctx.home)))
                 .collect(),
             theme,
+            depth: format!(
+                "{} ({})",
+                match depth {
+                    tde_core::ColorDepth::TrueColor => "truecolor",
+                    tde_core::ColorDepth::Indexed256 => "256 colors",
+                },
+                source.why(depth)
+            ),
         }
     }
 }

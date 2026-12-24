@@ -208,6 +208,13 @@ impl Rgb {
         }
     }
 
+    /// The 256-color slot this color becomes ([`Rgb::nearest_256`]) and the RGB that
+    /// slot is: the xterm cube and gray ramp are fixed, so it needs no palette.
+    pub fn quantized(self) -> (u8, Self) {
+        let slot = self.nearest_256();
+        (slot, xterm_256(slot, &Palette::XTERM))
+    }
+
     /// Perceptual distance: Euclidean distance in OKLab, times 100 (black to white
     /// is 100). Unlike RGB distance it does not call a pair of greens far apart and a
     /// pair of blues near.
@@ -701,6 +708,33 @@ impl JsonSchema for Color {
                 { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
             ]
         })
+    }
+}
+
+/// A tint token set as `#rrggbb`, and what a 256-color terminal draws instead
+/// ([`ThemeConfig::quantized_tints`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuantizedTint {
+    /// The token, `bg.selected`.
+    pub token: &'static str,
+    /// What the config says.
+    pub from: Rgb,
+    /// The 256-color slot nearest it.
+    pub slot: u8,
+    /// What that slot is.
+    pub to: Rgb,
+    /// How far apart the two are, in OKLab ([`Rgb::delta_e`]).
+    pub shift: f64,
+}
+
+impl fmt::Display for QuantizedTint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} is {}, but this terminal draws 256 colors: it becomes color{} ({}), \
+             {:.1} away; a tint this faint may shift or fold into the background",
+            self.token, self.from, self.slot, self.to, self.shift
+        )
     }
 }
 
@@ -1516,6 +1550,19 @@ impl Theme {
         self
     }
 
+    /// Every token drawn as `#rrggbb` (so at truecolor), with the 256-color slot it
+    /// becomes at 256 colors. What `tde theme` and the configure swatch show beside
+    /// each RGB value.
+    pub fn rgb_at_256(&self) -> Vec<(&'static str, Rgb, u8)> {
+        self.tokens()
+            .into_iter()
+            .filter_map(|(name, c)| match c {
+                Color::Rgb(rgb) => Some((name, rgb, rgb.nearest_256())),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether `bg.focus` draws a fill: any color but `default` (and the attributes
     /// `dim` and `inverse`, which are not a fill color).
     pub const fn has_focus_fill(&self) -> bool {
@@ -1863,6 +1910,30 @@ impl ThemeConfig {
         self.set_tokens()
             .into_iter()
             .filter_map(|(n, c)| c.map(|_| n))
+            .collect()
+    }
+
+    /// The tint tokens (`bg.selected`, `bg.focus`, `bg.attention`) the config sets as
+    /// `#rrggbb`, each with the slot a 256-color terminal draws it as. A tint is a few
+    /// percent off the background, so the nearest slot can shift it or fold it into the
+    /// background: `tde theme --check` warns when the terminal draws at 256 colors.
+    pub fn quantized_tints(&self) -> Vec<QuantizedTint> {
+        self.set_tokens()
+            .into_iter()
+            .filter(|(name, _)| matches!(*name, "bg.selected" | "bg.focus" | "bg.attention"))
+            .filter_map(|(token, c)| match c {
+                Some(Color::Rgb(from)) => {
+                    let (slot, to) = from.quantized();
+                    Some(QuantizedTint {
+                        token,
+                        from,
+                        slot,
+                        to,
+                        shift: from.delta_e(to),
+                    })
+                }
+                _ => None,
+            })
             .collect()
     }
 
@@ -3597,5 +3668,41 @@ mod tests {
         // A user-set wash survives the preset, as every token does.
         let t = Theme::tde(Background::Dark, ColorDepth::TrueColor).with_config(&config);
         assert_eq!(t.bg_attention.to_string(), "#3b2233");
+    }
+
+    #[test]
+    fn a_tint_set_as_rgb_says_what_a_256_color_terminal_draws() {
+        // The slot is the nearest xterm one, and the shift is measured to it.
+        let (slot, to) = Rgb(0x2e, 0x32, 0x50).quantized();
+        assert_eq!(slot, Rgb(0x2e, 0x32, 0x50).nearest_256());
+        assert_eq!(to, xterm_256(slot, &Palette::XTERM));
+        let cfg: ThemeConfig =
+            serde_saphyr::from_str("bg:\n  selected: \"#2e3250\"\n  attention: \"#3b2233\"\n  focus: color236\naccent: \"#d39cff\"\n")
+                .expect("parses");
+        // Only the tints set as RGB: not `focus` (a slot already), not `accent`.
+        let tints = cfg.quantized_tints();
+        let names: Vec<_> = tints.iter().map(|t| t.token).collect();
+        assert_eq!(names, ["bg.selected", "bg.attention"]);
+        for t in &tints {
+            assert_eq!(t.to, xterm_256(t.slot, &Palette::XTERM));
+            assert!((t.shift - t.from.delta_e(t.to)).abs() < f64::EPSILON);
+            let said = t.to_string();
+            assert!(
+                said.contains(&format!("color{}", t.slot)) && said.contains("256 colors"),
+                "{said}"
+            );
+        }
+        assert!(ThemeConfig::default().quantized_tints().is_empty());
+        // The preset at truecolor lists its RGB tokens with their slots; at 256 none.
+        let tc = Theme::tde(Background::Dark, ColorDepth::TrueColor);
+        let at = tc.rgb_at_256();
+        assert!(at.iter().any(|(n, rgb, slot)| *n == "bg.selected"
+            && *rgb == Rgb(0x2e, 0x32, 0x50)
+            && *slot == rgb.nearest_256()));
+        assert!(
+            Theme::tde(Background::Dark, ColorDepth::Indexed256)
+                .rgb_at_256()
+                .is_empty()
+        );
     }
 }

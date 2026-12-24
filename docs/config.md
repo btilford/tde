@@ -501,6 +501,19 @@ background (light when it is lighter than mid grey) is not the one drawn for. Wi
 background known (outside tmux, nothing says), it lints the defaults for the palette's
 background.
 
+It also says which color depth the surfaces draw at and why (`colors truecolor (tmux
+reports RGB for this client)`, from `--colors`, tmux's `RGB` feature for the client,
+`COLORTERM`, or the 256-color floor) and measures contrast on the colors as drawn at
+that depth. On a 256-color terminal it warns about each tint (`bg.selected`,
+`bg.focus`, `bg.attention`) set as `#rrggbb`, naming the slot it becomes and how far
+that is from what you set (`bg.selected is #2e3250, but this terminal draws 256
+colors: it becomes color237 (#3a3a3a), 5.7 away; a tint this faint may shift or fold
+into the background`): a tint a few percent off the background has little room in the
+cube and gray ramp. `tde theme` (no `--check`) prints the same depth line, and beside
+each `#rrggbb` token at truecolor the slot a 256-color terminal would use
+(`bg.selected  #2e3250  #2e3250 → color237`). The theme swatch in `tde configure`
+shows the depth in its header and, at truecolor, where the three tints land at 256.
+
 **Only a color you set fails the check.** A finding made only of tde's own defaults
 is a warning: tde's text, muted grey and dim on the wrong palette, `text.selected` on
 `bg.selected`, and so on. `default` and `dim` are drawn in `text.body`, so once you

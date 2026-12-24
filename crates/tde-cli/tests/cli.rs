@@ -11916,3 +11916,64 @@ fn status_follow_in_a_hand_opened_pane_restores_its_style_on_exit() {
         t.tmux(&["kill-pane", "-t", &pane]);
     }
 }
+
+/// `tde theme` says which depth it draws at and why, and where each `#rrggbb` lands
+/// at 256 colors; `--check` warns about a tint set as RGB on a 256-color terminal,
+/// and not on a truecolor one.
+#[test]
+fn theme_reports_the_depth_and_where_rgb_lands_at_256_colors() {
+    let dir = scratch("theme-depth");
+    let path = dir.join("config.yaml");
+    fs::write(&path, "theme:\n  bg:\n    selected: \"#2e3250\"\n").expect("write");
+    let run = |colors: &str, extra: &[&str]| {
+        let mut args = vec!["--config", path.to_str().expect("utf-8"), "theme"];
+        args.extend_from_slice(extra);
+        args.extend(["--colors", colors]);
+        bin()
+            .args(&args)
+            .env_remove("TDE_CONFIG")
+            .env_remove("TMUX")
+            .env("HOME", &dir)
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .output()
+            .expect("run tde")
+    };
+    // The plain output: the depth line, and each RGB token's slot.
+    let o = run("truecolor", &[]);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(out.contains("colors: truecolor (--colors)"), "{out}");
+    assert!(
+        out.lines().any(|l| l.starts_with("bg.selected")
+            && l.contains("#2e3250")
+            && l.contains("→ color")),
+        "{out}"
+    );
+    let o = run("256", &[]);
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(out.contains("colors: 256 colors (--colors)"), "{out}");
+    assert!(!out.contains("→ color"), "already slots at 256: {out}");
+    // --check: the depth line either way, the tint warning only at 256.
+    let o = run("truecolor", &["--check"]);
+    assert!(
+        stderr(&o).contains("colors truecolor (--colors)"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(
+        !stderr(&o).contains("this terminal draws 256 colors"),
+        "{}",
+        stderr(&o)
+    );
+    let o = run("256", &["--check"]);
+    let err = stderr(&o);
+    assert!(
+        err.contains("colors 256 colors (--colors); contrast measured at this depth"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "warning: bg.selected is #2e3250, but this terminal draws 256 colors: it becomes color"
+        ),
+        "{err}"
+    );
+}
