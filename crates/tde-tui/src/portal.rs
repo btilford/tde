@@ -743,6 +743,17 @@ impl Portal {
         self.parts.iter().any(|p| p.status.is_loading())
     }
 
+    /// Whether a row's state glyph moves: an agent works (its spinner) or asks (its
+    /// pulse). A cache is still.
+    pub fn animating(&self) -> bool {
+        self.visible().any(|e| {
+            matches!(
+                e.shown_state(),
+                Some(tde_core::State::Working | tde_core::State::Blocked)
+            )
+        })
+    }
+
     /// Replace the frecency, once what seeds it (zoxide's scores) has arrived.
     pub fn set_frecency(&mut self, frecency: impl Frecency + std::fmt::Debug + 'static) {
         self.frecency = Box::new(frecency);

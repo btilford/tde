@@ -1647,3 +1647,22 @@ fn a_card_and_rows_that_need_you_are_on_the_wash() {
         }
     }
 }
+
+#[test]
+fn a_card_whose_agent_works_spins_and_the_timer_runs_only_while_a_card_moves() {
+    let theme = tde_core::Theme::default();
+    let m = model_of(&sample(), None);
+    let glyphs = |look: &crate::view::Look| -> String {
+        m.cards
+            .iter()
+            .flat_map(|c| crate::dash_view::card(c, false, FAKE_NOW, look, 40))
+            .flat_map(|l| l.into_iter().map(|s| s.content.to_string()))
+            .collect::<Vec<_>>()
+            .join("")
+    };
+    let live = crate::view::Look::new(theme.clone(), tde_core::IconSet::Unicode);
+    let still = crate::view::Look::new(theme, tde_core::IconSet::Unicode).with_motion(false);
+    assert!(crate::section::shows_spinner(&glyphs(&live)));
+    assert!(!crate::section::shows_spinner(&glyphs(&still)));
+    assert!(dash_of(&sample()).spinning(), "a card works or asks");
+}

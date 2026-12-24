@@ -920,8 +920,8 @@ impl Dash {
         &self.load
     }
 
-    /// Whether a spinner shows: a part is on its first read, or a host in the
-    /// summary is still loading.
+    /// Whether something turns: a part is on its first read, a host in the summary
+    /// is still loading, or a card has an agent that works or asks (its glyph moves).
     pub fn spinning(&self) -> bool {
         self.load.loading()
             || self
@@ -929,6 +929,11 @@ impl Dash {
                 .hosts
                 .iter()
                 .any(|h| h.status == HostStatus::Loading)
+            || self
+                .model
+                .cards
+                .iter()
+                .any(|c| matches!(c.attention, Attention::Working | Attention::NeedsYou))
     }
 
     /// The quota, read on its own worker: shown from the next frame.

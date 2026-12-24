@@ -38,7 +38,7 @@ use crate::portal::{
     Subject,
 };
 use crate::preview::{Preview, Shown};
-use crate::section::{Load, spinner_now};
+use crate::section::{Load, elapsed, pulse, spinner, spinner_now};
 
 /// A theme color as ratatui draws it. ANSI colors stay ANSI, so the terminal's
 /// palette (Ghostty, Rex, wallust) decides the RGB.
@@ -105,6 +105,22 @@ pub struct Look {
     pub(crate) motion: bool,
 }
 
+/// How far a blocked glyph's color eases toward the wash at the peak of its pulse
+/// (0 is none, 1 is the wash itself, which would hide the glyph): far enough to
+/// read as a breath, not so far that the glyph is lost. At 0.3 the glyph keeps the
+/// 3:1 a glyph needs on the wash in the dark and the light preset; the tests hold it.
+const PULSE_DEPTH: f32 = 0.3;
+
+/// Whether `TDE_MOTION` turns motion off: `0`, `false`, `off` or `no`.
+fn motion_off_by_env(var: impl Fn(&str) -> Option<String>) -> bool {
+    var("TDE_MOTION").is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        )
+    })
+}
+
 impl Look {
     /// Draw with this theme and glyphs: a set, or a set with the config's
     /// overrides ([`tde_core::Icons::glyphs`]).
@@ -121,9 +137,13 @@ impl Look {
 
     /// Turn the spinners of sections still loading, or draw them still
     /// (`ui.motion: false`).
+    ///
+    /// `TDE_MOTION=0` (or `false`, `off`, `no`) in the environment stills them too,
+    /// whatever the config says: for a screen reader, a slow link, or a capture that
+    /// must draw the same frame every run.
     #[must_use]
-    pub const fn with_motion(mut self, motion: bool) -> Self {
-        self.motion = motion;
+    pub fn with_motion(mut self, motion: bool) -> Self {
+        self.motion = motion && !motion_off_by_env(|k| std::env::var(k).ok());
         self
     }
 
@@ -296,6 +316,47 @@ impl Look {
 
     pub(crate) fn state(&self, s: State) -> Style {
         Self::fg(self.theme.status(s))
+    }
+
+    /// The glyph and style an agent in state `s` draws with now. A working agent's
+    /// glyph is the spinner's frame; a blocked one's pulses ([`Look::pulse`]); every
+    /// other state, and every state with motion off, draws still. One clock
+    /// ([`crate::section::elapsed`]) serves every surface, so two rows in the same
+    /// state are always on the same frame.
+    pub(crate) fn live(&self, s: State) -> (&'static str, Style) {
+        self.live_at(s, elapsed())
+    }
+
+    /// [`Look::live`] `at` into the run: the frame is a function of the time, so a
+    /// test names it.
+    pub(crate) fn live_at(&self, s: State, at: std::time::Duration) -> (&'static str, Style) {
+        if !self.motion {
+            return (self.icons.state(s), self.state(s));
+        }
+        match s {
+            State::Working => (spinner(self.icons, at, true), self.state(s)),
+            State::Blocked => (self.icons.state(s), self.pulse(pulse(at))),
+            _ => (self.icons.state(s), self.state(s)),
+        }
+    }
+
+    /// The blocked glyph at `t` into its pulse (0 to 1, [`crate::section::pulse`]).
+    /// At truecolor, with a `bg.attention` wash to fade into, its color eases from
+    /// `status.blocked` toward the wash and back; otherwise (256 colors, or no wash)
+    /// it flips to reverse video for the second half of the beat, since bold alone
+    /// does not show on a glyph.
+    pub(crate) fn pulse(&self, t: f32) -> Style {
+        let base = self.state(State::Blocked);
+        if let (Color::Rgb(from), Color::Rgb(to)) =
+            (self.theme.status(State::Blocked), self.theme.bg_attention)
+        {
+            return Self::fg(Color::Rgb(from.mix(to, t * PULSE_DEPTH)));
+        }
+        if t >= 0.5 {
+            base.add_modifier(Modifier::REVERSED)
+        } else {
+            base
+        }
     }
 
     /// The selected row's fill, with its text in `text.selected`. Dim or palette
@@ -2260,7 +2321,10 @@ fn pane_line(pane: &crate::entry::PaneInfo, look: &Look) -> Vec<Span<'static>> {
     // A pane in a removed worktree is a leftover: no state glyph, muted, and the
     // nav's words for it.
     l.push(match pane.state {
-        Some(st) if !pane.gone => Span::styled(look.icons.state(st), look.state(st)),
+        Some(st) if !pane.gone => {
+            let (glyph, style) = look.live(st);
+            Span::styled(glyph, style)
+        }
         _ => Span::raw(" "),
     });
     l.push(Span::raw(" "));
@@ -2816,7 +2880,16 @@ fn lead(e: &Entry, matches: &[usize], sel: Sel, now: i64, look: &Look) -> Vec<Sp
             look.icons.state(s),
             on(look.state(s)).add_modifier(Modifier::REVERSED),
         ),
-        Some(s) => Span::styled(look.icons.state(s), on(look.state(s))),
+        Some(s) => {
+            // Off the cursor the glyph is live: a working row's spinner, a blocked
+            // row's pulse. Under it the glyph stays still, a chip of its own color.
+            let (glyph, style) = if sel.cursor {
+                (look.icons.state(s), look.state(s))
+            } else {
+                look.live(s)
+            };
+            Span::styled(glyph, on(style))
+        }
         None => Span::raw(" "),
     });
     out.push(Span::raw(" "));

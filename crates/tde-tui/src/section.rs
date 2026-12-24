@@ -74,6 +74,24 @@ fn frame() -> u128 {
     epoch().elapsed().as_millis() / SPIN.as_millis()
 }
 
+/// Frames in one pulse of a blocked agent's glyph: with [`SPIN`] that is once a
+/// second.
+const PULSE_FRAMES: u128 = 10;
+
+/// How far into its pulse a blocked glyph is `elapsed` into the run: 0 at rest, 1 at
+/// the peak, a triangle over [`PULSE_FRAMES`] frames of [`SPIN`] each. It steps with
+/// the spinner's frames, so one clock and one redraw rate serve both.
+pub fn pulse(elapsed: Duration) -> f32 {
+    let n = (elapsed.as_millis() / SPIN.as_millis() % PULSE_FRAMES) as u8;
+    let half = (PULSE_FRAMES / 2) as u8;
+    f32::from(if n > half { 2 * half - n } else { n }) / f32::from(half)
+}
+
+/// How long the process's one clock has run: what every moving glyph turns by.
+pub fn elapsed() -> Duration {
+    epoch().elapsed()
+}
+
 /// When a surface's loop draws, and how long it may wait for an event. One rule for
 /// every loop: draw when something changed ([`Redraw::mark`]: a key, a read that
 /// answered, a status that moved), or, with `motion` on while a spinner shows, when
@@ -557,5 +575,20 @@ mod tests {
             short,
             "never longer than base"
         );
+    }
+
+    #[test]
+    fn the_pulse_is_a_triangle_that_beats_once_a_second() {
+        let at = |ms| pulse(Duration::from_millis(ms));
+        let beat: Vec<_> = (0..10).map(|i| at(i * 100)).collect();
+        // Rests, rises to the peak at half a second, and falls back.
+        assert!((beat[0] - 0.0).abs() < f32::EPSILON, "{beat:?}");
+        assert!((beat[5] - 1.0).abs() < f32::EPSILON, "{beat:?}");
+        assert!(beat[..5].windows(2).all(|w| w[0] < w[1]), "{beat:?}");
+        assert!(beat[5..].windows(2).all(|w| w[0] > w[1]), "{beat:?}");
+        // Whole seconds later it is the same beat, and it holds within a frame.
+        assert!((at(3000) - beat[0]).abs() < f32::EPSILON);
+        assert!((at(3550) - beat[5]).abs() < f32::EPSILON);
+        assert!((at(599) - at(500)).abs() < f32::EPSILON);
     }
 }

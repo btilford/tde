@@ -58,8 +58,8 @@ const fn word(a: Attention) -> &'static str {
 }
 
 fn glyph(a: Attention, look: &Look) -> Span<'static> {
-    let s = state_of(a);
-    Span::styled(look.icons.state(s), look.state(s))
+    let (glyph, style) = look.live(state_of(a));
+    Span::styled(glyph, style)
 }
 
 /// The mark a collapsed card wears: the glyph of what it rolls up (or the quiet one

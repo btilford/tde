@@ -2278,3 +2278,173 @@ fn a_long_count_is_cut_to_the_state_column() {
         s.join("\n")
     );
 }
+
+#[test]
+fn a_working_glyph_spins_and_a_blocked_one_pulses_with_motion_on_and_sits_still_off() {
+    use std::time::Duration;
+    use tde_core::{Background, ColorDepth};
+    let ms = Duration::from_millis;
+    for set in [IconSet::Unicode, IconSet::Nerd, IconSet::Ascii] {
+        let still = Look::new(Theme::default(), set).with_motion(false);
+        let live = Look::new(Theme::default(), set);
+        // Working: the spinner's frame, one cell wide as the still glyph is, so
+        // nothing shifts; with motion off the set's own glyph.
+        let width = |g: &str| unicode_width::UnicodeWidthStr::width(g);
+        let first = live.live_at(State::Working, ms(0)).0;
+        let next = live.live_at(State::Working, ms(100)).0;
+        assert_ne!(first, next, "{set:?} turns every frame");
+        for t in (0..1000).step_by(100) {
+            let (g, st) = live.live_at(State::Working, ms(t));
+            assert_eq!(
+                width(g),
+                width(still.icons.state(State::Working)),
+                "{set:?} {t}"
+            );
+            assert_eq!(st, live.state(State::Working), "{set:?}: the color holds");
+            assert_eq!(
+                still.live_at(State::Working, ms(t)).0,
+                still.icons.state(State::Working),
+                "{set:?} motion off"
+            );
+        }
+        // Every other state, and error above all, draws still at every time.
+        for st in [
+            State::Done,
+            State::Error,
+            State::Silent,
+            State::Idle,
+            State::Quiet,
+        ] {
+            for t in [0, 300, 500, 900] {
+                assert_eq!(
+                    live.live_at(st, ms(t)),
+                    (live.icons.state(st), live.state(st)),
+                    "{set:?} {st:?} {t}"
+                );
+            }
+        }
+        // Blocked keeps its glyph; only its style moves.
+        for t in [0, 500] {
+            assert_eq!(
+                live.live_at(State::Blocked, ms(t)).0,
+                still.icons.state(State::Blocked)
+            );
+        }
+        for t in [0, 500] {
+            assert_eq!(
+                still.live_at(State::Blocked, ms(t)).1,
+                still.state(State::Blocked),
+                "{set:?} motion off"
+            );
+        }
+    }
+    // At truecolor the blocked glyph eases from its color toward the wash and back,
+    // and at the peak is still readable on the wash it fades into.
+    for bg in [Background::Dark, Background::Light] {
+        let theme = Theme::tde(bg, ColorDepth::TrueColor);
+        let look = Look::new(theme.clone(), IconSet::Unicode);
+        let rgb = |c: tde_core::Color| match c {
+            tde_core::Color::Rgb(rgb) => rgb,
+            other => panic!("{other:?}"),
+        };
+        let (blocked, wash) = (rgb(theme.status_blocked), rgb(theme.bg_attention));
+        let fg_at = |t| match look.live_at(State::Blocked, ms(t)).1.fg {
+            Some(ratatui::style::Color::Rgb(r, g, b)) => tde_core::theme::Rgb(r, g, b),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(fg_at(0), blocked, "{bg:?} at rest it is its own color");
+        let peak = fg_at(500);
+        assert_ne!(peak, blocked, "{bg:?} it eases");
+        assert_ne!(peak, wash, "{bg:?} but never into the wash");
+        assert_eq!(fg_at(1000), blocked, "{bg:?} and back");
+        assert!(
+            peak.contrast(wash) >= tde_core::theme::MIN_DIM_CONTRAST,
+            "{bg:?}: {peak} on {wash} is {:.2}",
+            peak.contrast(wash)
+        );
+        // No modifier flips at truecolor: the color does the work.
+        assert!(
+            !look
+                .live_at(State::Blocked, ms(500))
+                .1
+                .add_modifier
+                .contains(Modifier::REVERSED)
+        );
+    }
+    // At 256 colors there is no wash to fade into: the glyph flips to reverse video for
+    // the second half of the beat.
+    for bg in [Background::Dark, Background::Light] {
+        let look = Look::new(Theme::tde(bg, ColorDepth::Indexed256), IconSet::Unicode);
+        let at = |t| look.live_at(State::Blocked, ms(t)).1;
+        assert!(!at(0).add_modifier.contains(Modifier::REVERSED), "{bg:?}");
+        assert!(at(500).add_modifier.contains(Modifier::REVERSED), "{bg:?}");
+        assert!(
+            !at(1000).add_modifier.contains(Modifier::REVERSED),
+            "{bg:?}"
+        );
+    }
+}
+
+#[test]
+fn tde_motion_turns_motion_off_whatever_the_config_says() {
+    let env = |v: &'static str| move |k: &str| (k == "TDE_MOTION").then(|| v.to_owned());
+    for off in ["0", "false", "OFF", " no "] {
+        assert!(super::motion_off_by_env(env(off)), "{off:?}");
+    }
+    for on in ["1", "true", "", "sometimes"] {
+        assert!(!super::motion_off_by_env(env(on)), "{on:?}");
+    }
+    assert!(
+        !super::motion_off_by_env(|_| None),
+        "unset leaves the config's word"
+    );
+}
+
+#[test]
+fn a_portal_row_spins_while_its_agent_works_and_the_loop_runs_only_then() {
+    // The mockup's blocked agent, working instead; or every live agent idle.
+    let portal_with = |from: &[State], to: State| {
+        let items: Vec<_> = Fake::mockup()
+            .snapshot()
+            .expect("snapshot")
+            .into_iter()
+            .map(|mut i| {
+                if i.state.is_some_and(|s| from.contains(&s)) {
+                    i.state = Some(to);
+                }
+                i
+            })
+            .collect();
+        let g = Graph::build(items).expect("graph");
+        Portal::new(
+            Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
+            FAKE_NOW,
+        )
+    };
+    let live = Look::new(Theme::default(), IconSet::Unicode);
+    let still = Look::new(Theme::default(), IconSet::Unicode).with_motion(false);
+    let text = |look: &Look| {
+        let mut p = portal_with(&[State::Blocked], State::Working).with_mode(Mode::Agents);
+        lines(&draw_with(&mut p, look, 80, 30)).join("\n")
+    };
+    let (moving, resting) = (text(&live), text(&still));
+    let row = |s: &str| {
+        s.lines()
+            .find(|l| l.contains("api-refactor"))
+            .map(str::to_owned)
+            .expect("the row")
+    };
+    // Motion off draws the set's working glyph, as before, and never a spinner frame.
+    assert!(row(&resting).contains('◔'), "{resting}");
+    assert!(!crate::section::shows_spinner(&row(&resting)), "{resting}");
+    // Motion on draws a frame of the spinner in its place, on whichever frame.
+    assert!(crate::section::shows_spinner(&row(&moving)), "{moving}");
+    assert!(!row(&moving).contains('◔'), "{moving}");
+    // A working or blocked row keeps the timer running; with neither it stops.
+    assert!(personal().animating(), "the mockup has an agent that asks");
+    assert!(portal_with(&[State::Blocked], State::Working).animating());
+    assert!(
+        !portal_with(&[State::Blocked, State::Working], State::Idle).animating(),
+        "nothing works or asks: no timer"
+    );
+}

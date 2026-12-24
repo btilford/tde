@@ -1201,9 +1201,31 @@ icons:
 
 Surfaces draw at once and fill in as what they read arrives; a part still loading
 shows a spinner (`⠹`, or `|/-\` with ascii icons), and the surface redraws for each
-of its frames. `ui.motion: false` draws the still `working` glyph of the icon set
-instead, and the surface then redraws only as its data changes, or for a key: a read
-that hangs draws nothing.
+of its frames.
+
+The state glyphs of agents move too, on the same clock, in the nav, the portal and
+`tde dash`:
+
+- **Working:** the glyph is the spinner, about ten frames a second, one cell wide
+  every frame so nothing shifts.
+- **Blocked** (waiting on you): the glyph pulses about once a second. At truecolor
+  its color eases from `status.blocked` toward the `bg.attention` wash and back,
+  never far enough to lose the 3:1 a glyph needs on it; at 256 colors, where there
+  is no wash, it flips to reverse video for the second half of the beat.
+- Every other state (error, silent, done, idle, cached) draws still, and the row
+  under the cursor keeps its still glyph.
+
+The timer runs only while a surface shows a working or blocked agent (or something
+still loading), and stops when none does; only the cells that change are redrawn.
+`tde status` is the tmux status line: tmux redraws it on `status-interval`, so it
+stays static.
+
+`ui.motion: false` draws the still `working` glyph of the icon set (and the still
+blocked glyph) instead, and the surface then redraws only as its data changes, or
+for a key: a read that hangs draws nothing. The environment variable `TDE_MOTION=0`
+(or `false`, `off`, `no`) does the same whatever the config says, for a screen
+reader or a slow link; the screenshot captures set it so that a capture draws the
+same frame every run.
 
 ```yaml
 ui:
