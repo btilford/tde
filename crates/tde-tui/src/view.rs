@@ -1195,6 +1195,40 @@ fn tabs(
     }
 }
 
+/// The mode a badge names. One table gives its colour on every surface, so a NORMAL
+/// reads the same in the portal, the nav, the dashboard and the sidebar: it is the
+/// focus border's, the one calm mode; typing, picking and the overlays that take
+/// keys are the accent; a question that waits for a yes is the error colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeBadge {
+    /// `NORMAL`, `NOR`: keys are commands.
+    Normal,
+    /// `INSERT`, `INS`: keys are text.
+    Insert,
+    /// `VISUAL`: a selection is open.
+    Visual,
+    /// `ACTIONS`: the actions menu.
+    Actions,
+    /// `KILL?`, `CLOSE?`, `OVERWRITE?`: a confirm.
+    Confirm,
+}
+
+impl ModeBadge {
+    /// The colour the badge is drawn in.
+    pub fn color(self, theme: &Theme) -> Color {
+        match self {
+            Self::Normal => theme.border_focus,
+            Self::Insert | Self::Visual | Self::Actions => theme.accent,
+            Self::Confirm => theme.status_error,
+        }
+    }
+}
+
+/// A mode badge: `text` in the colour of `mode`.
+pub(crate) fn mode_badge(text: &str, mode: ModeBadge, look: &Look) -> Span<'static> {
+    badge(text, mode.color(&look.theme))
+}
+
 pub(crate) fn badge(name: &str, color: Color) -> Span<'static> {
     Span::styled(
         name.to_owned(),
@@ -1364,7 +1398,7 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
             return (spread(out, right, iw), Some(x));
         }
         Some(Overlay::Actions { .. }) => {
-            out.push(badge(" ACTIONS ", look.theme.accent));
+            out.push(mode_badge(" ACTIONS ", ModeBadge::Actions, look));
             pairs.extend([
                 (k("j k"), "move"),
                 (k("enter"), "run"),
@@ -1382,11 +1416,11 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
             ]);
         }
         Some(Overlay::Confirm(_)) => {
-            out.push(badge(" KILL? ", look.theme.status_error));
+            out.push(mode_badge(" KILL? ", ModeBadge::Confirm, look));
             pairs.extend([(k("y"), "kill"), (k("n"), "cancel"), (k("esc"), "cancel")]);
         }
         Some(Overlay::Overwrite { .. }) => {
-            out.push(badge(" OVERWRITE? ", look.theme.status_error));
+            out.push(mode_badge(" OVERWRITE? ", ModeBadge::Confirm, look));
             pairs.extend([
                 (k("y"), "overwrite"),
                 (k("n"), "cancel"),
@@ -1397,7 +1431,7 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
             let (pending, arg) = portal.pending();
             match portal.input() {
                 InputMode::Insert => {
-                    out.push(badge(" INSERT ", look.theme.status_done));
+                    out.push(mode_badge(" INSERT ", ModeBadge::Insert, look));
                     let ctx = Context::Insert;
                     for (a, what) in [
                         (Action::Normal, "normal"),
@@ -1413,9 +1447,9 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                 InputMode::Normal | InputMode::Visual => {
                     let visual = portal.input() == InputMode::Visual;
                     if visual {
-                        out.push(badge(" VISUAL ", look.theme.accent));
+                        out.push(mode_badge(" VISUAL ", ModeBadge::Visual, look));
                     } else {
-                        out.push(badge(" NORMAL ", look.theme.border_focus));
+                        out.push(mode_badge(" NORMAL ", ModeBadge::Normal, look));
                     }
                     if !pending.is_empty() || arg.is_some() {
                         let mut typed = crate::keys::format_keys(pending);

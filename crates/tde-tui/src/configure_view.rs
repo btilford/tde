@@ -25,7 +25,7 @@ use tde_core::{Color, State};
 use crate::configure::{Answer, Configure, Focus, Kind, Preview, Question, Row};
 use crate::focus::FocusStyle;
 use crate::nav::wrap;
-use crate::view::{Look, badge, fit, pad, spread, width};
+use crate::view::{Look, fit, pad, spread, width};
 
 type Spans = Vec<Span<'static>>;
 
@@ -612,7 +612,15 @@ fn mode_line(c: &Configure, look: &Look, alone: bool) -> Spans {
     let typing = c.input().is_some();
     let mut out = vec![
         Span::raw(" "),
-        badge(if typing { " INS " } else { " NOR " }, look.theme.accent),
+        crate::view::mode_badge(
+            if typing { " INS " } else { " NOR " },
+            if typing {
+                crate::view::ModeBadge::Insert
+            } else {
+                crate::view::ModeBadge::Normal
+            },
+            look,
+        ),
         muted(
             look,
             format!("  step {} of {}", c.section_index() + 1, c.steps()),

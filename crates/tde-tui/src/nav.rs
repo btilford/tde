@@ -4122,8 +4122,8 @@ pub enum Tone {
     Header,
     /// The cursor's bar.
     Bar,
-    /// The mode badge, `NOR` or `INS`.
-    Badge,
+    /// A mode badge (`NOR`, `INS`, `CLOSE?`), in the colour of its mode.
+    Mode(crate::view::ModeBadge),
     /// A padded button on the phone.
     Button,
     /// A glyph's color from the config (`icons.kinds`, `icons.programs`).

@@ -592,3 +592,34 @@ fn your_actions_keys_and_the_nav_menu_are_in_the_tde_group() {
         );
     }
 }
+
+/// The menu's `NOR` is the focus border's colour and its `INS` the accent's, the
+/// same table the portal's badges use.
+#[test]
+fn the_menus_mode_badge_comes_from_the_one_table() {
+    use ratatui::style::Color as TuiColor;
+    let theme = tde_core::Theme {
+        accent: tde_core::Color::Indexed(201),
+        border_focus: tde_core::Color::Indexed(33),
+        ..tde_core::Theme::default()
+    };
+    let look = Look::new(theme, tde_core::IconSet::Unicode);
+    let mut m = menu();
+    let fg = |m: &KeyMenu| m.footer(&look, 80, false)[1].style.fg;
+    // Typing first, so the first Esc leaves insert instead of closing.
+    m.key(Key::Char('s'));
+    m.key(Key::Esc);
+    assert_eq!(
+        fg(&m),
+        Some(TuiColor::Indexed(33)),
+        "{:?}",
+        m.footer(&look, 80, false)
+    );
+    m.key(Key::Char('/'));
+    assert_eq!(
+        fg(&m),
+        Some(TuiColor::Indexed(201)),
+        "{:?}",
+        m.footer(&look, 80, false)
+    );
+}

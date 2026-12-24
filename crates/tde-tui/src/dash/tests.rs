@@ -1684,3 +1684,25 @@ fn a_cards_progress_bar_fills_in_the_accent() {
         assert_eq!(buf[(x, y)].fg, want, "fill at {x},{y}");
     }
 }
+
+/// The dashboard's `NOR` is the focus border's colour, as the portal's NORMAL is.
+#[test]
+fn the_dashboards_normal_badge_is_the_focus_borders_colour() {
+    use ratatui::style::Color as TuiColor;
+    let theme = Theme {
+        accent: tde_core::Color::Indexed(201),
+        border_focus: tde_core::Color::Indexed(33),
+        ..Theme::default()
+    };
+    let mut d = dash_of(&sample());
+    let buf = buffer_in(&mut d, theme);
+    let (x, y) = (0..buf.area.height)
+        .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+        .find(|&(x, y)| {
+            buf[(x, y)].symbol() == "N"
+                && buf[(x + 1, y)].symbol() == "O"
+                && buf[(x + 2, y)].symbol() == "R"
+        })
+        .expect("a NOR badge");
+    assert_eq!(buf[(x, y)].fg, TuiColor::Indexed(33));
+}

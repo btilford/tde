@@ -610,7 +610,7 @@ fn loading_tab_bar(s: &Sidebar, look: &Look) -> Vec<Spans> {
 fn mode_line(s: &Sidebar, look: &Look, w: usize) -> Spans {
     let mut out = vec![
         Span::raw(" "),
-        crate::view::badge(" NOR ", look.theme.accent),
+        crate::view::mode_badge(" NOR ", crate::view::ModeBadge::Normal, look),
     ];
     // A count or a held key: it, then what can follow it (vim's showcmd and
     // which-key).

@@ -27,7 +27,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::nav::{
     Hit, Input, Nav, NavAction, NavLine, Overlay, Seg, Tone, cut, layout, lens_label,
 };
-use crate::view::Look;
+use crate::view::{Look, ModeBadge};
 
 fn seg(text: impl Into<String>, tone: Tone) -> Seg {
     Seg {
@@ -192,12 +192,22 @@ pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine 
         let alarm = Tone::State(tde_core::State::Error);
         let hints = if w >= 24 { "y close  n keep" } else { "y/n" };
         return line(
-            vec![seg(" CLOSE? ", Tone::Badge), seg(" ", Tone::Plain)],
+            vec![
+                seg(" CLOSE? ", Tone::Mode(ModeBadge::Confirm)),
+                seg(" ", Tone::Plain),
+            ],
             vec![seg(hints, alarm)],
         );
     }
     let typing = nav.input().is_some();
-    let badge = seg(if typing { " INS " } else { " NOR " }, Tone::Badge);
+    let badge = seg(
+        if typing { " INS " } else { " NOR " },
+        Tone::Mode(if typing {
+            ModeBadge::Insert
+        } else {
+            ModeBadge::Normal
+        }),
+    );
     let keys = nav.keys();
     let k = |a: NavAction| keys.hint(a).unwrap_or_default();
     // Hints, the first kept longest.
@@ -570,8 +580,8 @@ fn style(tone: Tone, look: &Look) -> Style {
         Tone::Accent | Tone::Bar => look.accent(),
         Tone::Header => Style::new().add_modifier(Modifier::BOLD),
         Tone::Button => look.muted().add_modifier(Modifier::REVERSED),
-        Tone::Badge => {
-            Look::fg(look.theme.accent).add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        Tone::Mode(m) => {
+            Look::fg(m.color(&look.theme)).add_modifier(Modifier::REVERSED | Modifier::BOLD)
         }
         Tone::Color(c) => Look::fg(c),
         Tone::Syntax(class) => look.syntax(class),
