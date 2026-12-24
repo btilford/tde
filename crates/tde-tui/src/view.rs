@@ -473,6 +473,21 @@ pub(crate) fn width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|s| s.content.width()).sum()
 }
 
+/// The least the lead and the name of a row keep (the glyph, the state and a name a
+/// reader can tell from its neighbours) before the host label gives way.
+const NAME_MIN: usize = 24;
+
+/// The word, the age, the margin and the gap the right side of a row always takes.
+const RIGHT_FIXED: usize = 9 + 4 + 1 + 1;
+
+/// The most columns the host label of a row of `iw` columns may take: what is left
+/// once the name has its [`NAME_MIN`], and never under 6. A long host name (a CI
+/// runner's is 30-odd characters) is cut with an ellipsis before it squeezes the
+/// name column to a bare `…`.
+fn host_room(iw: usize) -> usize {
+    iw.saturating_sub(NAME_MIN + RIGHT_FIXED).max(6)
+}
+
 pub(crate) fn pad(s: &str, n: usize) -> String {
     let w = s.width();
     if w >= n {
@@ -2981,7 +2996,10 @@ fn slim(
             ),
             word,
         ),
-        Span::styled(pad(e.host.as_str(), 9), look.muted()),
+        Span::styled(
+            pad(&crate::nav::cut(e.host.as_str(), host_room(iw)), 9),
+            look.muted(),
+        ),
         Span::styled(
             pad_left(&age_s, 4),
             if e.cached() {

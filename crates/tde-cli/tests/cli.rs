@@ -5629,7 +5629,7 @@ fn opening_a_project_is_remembered_and_ranks_it_first_next_time() {
     let path = std::env::var("PATH").unwrap_or_default();
 
     // First run: nothing is known, so alpha leads. Open beta.
-    let Some(t) = PrivateTmux::start_sized("fre1", &projects_portal_cmd(&dir, &cfg, &path), 220)
+    let Some(t) = PrivateTmux::start_sized("fre1", &projects_portal_cmd(&dir, &cfg, &path), 130)
     else {
         return;
     };
@@ -5646,7 +5646,7 @@ fn opening_a_project_is_remembered_and_ranks_it_first_next_time() {
     assert!(text.contains("\"count\": 1"), "{text}");
 
     // Second run loads the file: beta now leads.
-    let Some(t) = PrivateTmux::start_sized("fre2", &projects_portal_cmd(&dir, &cfg, &path), 220)
+    let Some(t) = PrivateTmux::start_sized("fre2", &projects_portal_cmd(&dir, &cfg, &path), 130)
     else {
         return;
     };
@@ -5674,7 +5674,7 @@ fn zoxide_scores_rank_directories_with_no_history_of_their_own() {
         ),
     )
     .expect("config");
-    let Some(t) = PrivateTmux::start_sized("zrank", &projects_portal_cmd(&dir, &cfg, &path), 220)
+    let Some(t) = PrivateTmux::start_sized("zrank", &projects_portal_cmd(&dir, &cfg, &path), 130)
     else {
         return;
     };
