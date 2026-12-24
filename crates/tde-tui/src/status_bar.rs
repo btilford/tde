@@ -488,6 +488,17 @@ pub(crate) const fn quota_tone(percent: u8) -> Tone {
     }
 }
 
+/// The quota bar's fill: the accent well under the limit (a bar is neither a state
+/// nor information in words), warning from 75%, red from 90%. The same on the status
+/// line, the nav bar and the dashboard.
+pub(crate) const fn quota_bar_tone(percent: u8) -> Tone {
+    match percent {
+        0..75 => Tone::Accent,
+        75..90 => Tone::Warn,
+        _ => Tone::Bad,
+    }
+}
+
 /// The key the suggestion segment names: `prefix a !` runs it from any pane.
 pub const SUGGESTED_KEY: &str = "!";
 
@@ -597,7 +608,7 @@ fn segments(bar: &Bar, stage: &Stage, g: Glyphs) -> (Vec<Vec<Span>>, Vec<Vec<Spa
                     g.full.repeat(filled),
                     g.empty.repeat(BAR_CELLS - filled)
                 ),
-                quota_tone(q.percent),
+                quota_bar_tone(q.percent),
             ));
         }
         // The warning outlives the bar: the percent carries it once the bar is gone.

@@ -91,8 +91,10 @@ fn bold() -> Style {
     Style::new().add_modifier(Modifier::BOLD)
 }
 
-/// `██████░░`, `n` cells, `done` of `total` filled.
-fn meter(done: usize, total: usize, n: usize, look: &Look) -> Spans {
+/// `██████░░`, `n` cells, `done` of `total` filled, the filled ones in `fill`: the
+/// accent for work in progress (not `status.done`, which says a state), the quota's
+/// tone for a quota.
+fn meter(done: usize, total: usize, n: usize, fill: Style, look: &Look) -> Spans {
     let filled = (done * n).checked_div(total).unwrap_or(0).min(n);
     let (full, empty) = if look.icons == IconSet::Ascii {
         ("#", "-")
@@ -100,7 +102,7 @@ fn meter(done: usize, total: usize, n: usize, look: &Look) -> Spans {
         ("█", "░")
     };
     vec![
-        Span::styled(full.repeat(filled), look.state(State::Done)),
+        Span::styled(full.repeat(filled), fill),
         Span::styled(empty.repeat(n - filled), look.muted()),
     ]
 }
@@ -111,6 +113,7 @@ fn tone(t: Tone, look: &Look) -> Style {
     match t {
         Tone::Warn => look.warn(),
         Tone::Bad => look.state(State::Error),
+        Tone::Accent => look.accent(),
         _ => look.muted(),
     }
 }
@@ -229,7 +232,8 @@ fn summary_at(dash: &Dash, look: &Look, d: &Detail) -> Spans {
         if d.quota_bar {
             let cells = 8;
             let filled = usize::from(q.percent.min(100)) * cells / 100;
-            out.extend(meter(filled, cells, cells, look));
+            let fill = tone(crate::status_bar::quota_bar_tone(q.percent), look);
+            out.extend(meter(filled, cells, cells, fill, look));
             out.push(Span::raw(" "));
         }
         out.push(Span::styled(format!("{}%", q.percent), st));
@@ -462,7 +466,7 @@ fn time_line(c: &DashCard, now: i64, look: &Look) -> Spans {
     )];
     if let Some((done, total)) = c.progress {
         out.push(Span::raw("  "));
-        out.extend(meter(done, total, 8, look));
+        out.extend(meter(done, total, 8, look.accent(), look));
         out.push(Span::raw(format!(" {done}/{total}")));
     }
     out
@@ -1747,5 +1751,31 @@ mod warn_tests {
             tone(Tone::Warn, &look),
             Look::new(Theme::default(), IconSet::Unicode).warn()
         );
+    }
+
+    /// Progress is the accent, not `status.done`: a bar that fills while work is under
+    /// way says how far, not that it is finished or well.
+    #[test]
+    fn a_progress_fill_is_the_accent_and_not_the_done_color() {
+        let look = Look::new(Theme::default(), IconSet::Unicode);
+        let fills = meter(3, 5, 8, look.accent(), &look);
+        assert_eq!(fills[0].style, look.accent());
+        assert_ne!(fills[0].style, look.state(State::Done));
+        assert_eq!(fills[1].style, look.muted(), "the rest stays muted");
+    }
+
+    /// The quota bar fills in the same tone on the dashboard and the status line:
+    /// the accent, then the warning and the error at their thresholds.
+    #[test]
+    fn the_quota_bar_is_accent_then_warn_then_error() {
+        use crate::status_bar::{Tone as Bar, quota_bar_tone};
+        let look = Look::new(Theme::default(), IconSet::Unicode);
+        assert_eq!(quota_bar_tone(10), Bar::Accent);
+        assert_eq!(quota_bar_tone(74), Bar::Accent);
+        assert_eq!(quota_bar_tone(75), Bar::Warn);
+        assert_eq!(quota_bar_tone(90), Bar::Bad);
+        assert_eq!(tone(quota_bar_tone(10), &look), look.accent());
+        assert_eq!(tone(quota_bar_tone(80), &look), look.warn());
+        assert_eq!(tone(quota_bar_tone(95), &look), look.state(State::Error));
     }
 }

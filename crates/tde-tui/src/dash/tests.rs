@@ -1666,3 +1666,21 @@ fn a_card_whose_agent_works_spins_and_the_timer_runs_only_while_a_card_moves() {
     assert!(!crate::section::shows_spinner(&glyphs(&still)));
     assert!(dash_of(&sample()).spinning(), "a card works or asks");
 }
+
+/// A card's progress bar fills in the accent, not the `status.done` green: it says
+/// how far the plan is, not that it went well.
+#[test]
+fn a_cards_progress_bar_fills_in_the_accent() {
+    let theme = Theme::default();
+    let mut d = dash_of(&sample());
+    let buf = buffer_in(&mut d, theme.clone());
+    let fills: Vec<_> = (0..buf.area.height)
+        .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| buf[(x, y)].symbol() == "█")
+        .collect();
+    assert!(!fills.is_empty(), "the sample has a card with progress");
+    let want = crate::view::tui_color(theme.accent);
+    for (x, y) in fills {
+        assert_eq!(buf[(x, y)].fg, want, "fill at {x},{y}");
+    }
+}

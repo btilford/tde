@@ -208,14 +208,18 @@ impl Look {
         if self.slots.id(program).is_some() {
             return self.slots.spans(program, self.muted());
         }
-        let style = self
-            .icons
-            .program_color(program)
-            .map_or_else(|| self.muted(), Self::fg);
+        let style = |c: Option<Color>| c.map_or_else(|| self.muted(), Self::fg);
         match self.icons.program(program) {
-            // One cell (`Overrides::validate`), padded to the slot's two.
-            Some(g) => vec![Span::styled(format!("{g} "), style)],
-            None => self.slots.spans(program, style),
+            // One cell (`Overrides::validate`), padded to the slot's two. The glyph
+            // wears the program's brand color; a label is text, and only a color the
+            // config gave it draws it (`cl` in clay would read as a state).
+            Some(g) => vec![Span::styled(
+                format!("{g} "),
+                style(self.icons.program_color(program)),
+            )],
+            None => self
+                .slots
+                .spans(program, style(self.icons.configured_program_color(program))),
         }
     }
 

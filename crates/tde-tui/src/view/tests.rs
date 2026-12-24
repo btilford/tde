@@ -2448,3 +2448,20 @@ fn a_portal_row_spins_while_its_agent_works_and_the_loop_runs_only_then() {
         "nothing works or asks: no timer"
     );
 }
+
+/// Claude's clay colors its glyph, never the text that names it: `cl` in clay beside
+/// a warm state reads as one.
+#[test]
+fn the_brand_color_draws_the_glyph_and_not_the_label() {
+    let look = Look::new(tde_core::Theme::default(), IconSet::Unicode);
+    let clay = tde_core::theme::Color::Rgb(tde_core::theme::Rgb(0xd9, 0x77, 0x57));
+    // The glyph the dashboard and the nav draw wears it.
+    assert_eq!(look.icons.agent_mark("claude").1, Some(clay));
+    // A row's two-cell slot, with no glyph configured, is the label: muted.
+    let slot = look.agent("claude");
+    assert_eq!(slot.len(), 1, "{slot:?}");
+    assert_eq!(slot[0].style, look.muted(), "{slot:?}");
+    assert_ne!(slot[0].style.fg, Look::fg(clay).fg);
+    // A color the config gave the program still draws its label.
+    assert_eq!(look.icons.configured_program_color("claude"), None);
+}

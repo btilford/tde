@@ -77,7 +77,7 @@ fn heading(text: &str, right: Option<String>, look: &Look, w: usize) -> Spans {
 fn meter(done: usize, total: usize, n: usize, look: &Look) -> Spans {
     let filled = (done * n).checked_div(total).unwrap_or(0);
     vec![
-        Span::styled("█".repeat(filled), look.state(State::Done)),
+        Span::styled("█".repeat(filled), look.accent()),
         Span::styled("░".repeat(n - filled), look.muted()),
     ]
 }
