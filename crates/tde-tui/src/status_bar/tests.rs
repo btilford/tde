@@ -27,6 +27,7 @@ fn full() -> Bar {
             resets_in: Some(4 * 3600 + 12 * 60),
         }),
         need_you: 2,
+        blocked_today: None,
         suggestion: None,
     }
 }

@@ -64,6 +64,9 @@ suggestion goes when the count shortens to `? N`. In `--json` it is `suggestion`
 opens an [`auto`](actions.md#suggestions-on-and-auto) action: a `--line` or
 `--json` read never opens anything. A segment with no data takes no
 space and leaves no separator. With nothing focused the bar still prints the count.
+In `--json`, `blocked_today` is the seconds you kept an agent waiting since local
+midnight (`null` where the event log was not read); the bar does not draw it yet, the
+[dashboard](dash.md#the-summary-line) does.
 
 A ticket source's `mr` or `pr` link is named by its number, from its URL
 (`…/merge_requests/36` is `MR !36`, `…/pull/12` is `PR #12`), in the bar and in the

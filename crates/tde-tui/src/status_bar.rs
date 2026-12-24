@@ -81,6 +81,8 @@ pub struct Bar {
     pub quota: Option<Quota>,
     /// How many things need you, the nav's count (decision P10).
     pub need_you: usize,
+    /// How long you kept an agent waiting today, seconds: in `--json`, not drawn yet.
+    pub blocked_today: Option<i64>,
     /// The newest suggested action (`on:`), which `prefix a !` runs: `! review ·
     /// agent.done · api` beside the count, `! review` when short.
     pub suggestion: Option<tde_core::custom_actions::suggest::Suggestion>,

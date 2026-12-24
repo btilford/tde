@@ -211,8 +211,20 @@ pub(crate) fn fake_data(filter: ProfileFilter) -> Result<NavData, String> {
         runs,
         talks,
         spawned_by,
+        // The mockup's `blocked on you today 1h 10m`.
+        blocked_today: Some(70 * 60),
         ..NavData::default()
     })
+}
+
+/// The unix time the local day began at, `now` being within it. The zone is read
+/// once: the snapshot asks on every refresh, and a bad zone file warns on a terminal
+/// the dashboard owns.
+pub(crate) fn local_day_start(now: i64) -> i64 {
+    static ZONE: std::sync::OnceLock<tde_core::tz::TzZone> = std::sync::OnceLock::new();
+    let zone = ZONE.get_or_init(|| tde_core::tz::local().0);
+    let today = tde_core::daterange::from_epoch(zone, now).date;
+    tde_core::daterange::to_epoch(zone, tde_core::daterange::LocalDateTime::midnight(today))
 }
 
 /// This machine.
@@ -550,6 +562,7 @@ fn data_with_log(
     let mut talked = std::collections::BTreeSet::new();
     let mut shells = BTreeMap::new();
     let mut suggestions = Vec::new();
+    let mut blocked_today = None;
     if let Some((host, log)) = log {
         match log {
             Ok((s, events)) => {
@@ -586,6 +599,11 @@ fn data_with_log(
                 }
                 // Recomputed on every snapshot, so on the same wake as the agents.
                 suggestions = crate::suggest::live(config, &items, host, &events, now);
+                blocked_today = Some(tde_store::blocked::needs_you_seconds(
+                    &events,
+                    local_day_start(now),
+                    now,
+                ));
                 // The status machine's verdict, silent and done-unseen, for
                 // every row; the lens engine takes it as it is.
                 attention = s.attention(host, now, t);
@@ -616,6 +634,7 @@ fn data_with_log(
         shells,
         spawned_by,
         suggestions,
+        blocked_today,
     })
 }
 
@@ -3070,5 +3089,16 @@ mod tests {
         add_agents(&mut items, &h, &s, 600 + 1300, Timeouts::default());
         assert_eq!(items[1].state, Some(tde_core::State::Silent));
         assert_eq!(items[1].changed_at, Some(600), "since its last output");
+    }
+
+    /// The local day starts at or before now, less than a day and an hour back (a
+    /// day with a clock change is 23 or 25 hours long), and at a local midnight.
+    #[test]
+    fn the_local_day_starts_within_a_day_of_now() {
+        for now in [0, 86_399, 86_400, 1_800_000_000, 1_800_043_200] {
+            let start = local_day_start(now);
+            assert!(start <= now, "{now}: {start}");
+            assert!(now - start < 25 * 3600, "{now}: {start}");
+        }
     }
 }
