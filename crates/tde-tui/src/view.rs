@@ -665,7 +665,7 @@ pub fn render(
     rule(2, "├", "━", "┤", Look::fg(look.theme.border_focus), buf);
 
     // Search line.
-    let total = portal.count(portal.mode());
+    let total = portal.total(portal.mode());
     let mut left = vec![
         Span::raw(" "),
         Span::styled("/ ", look.accent().add_modifier(Modifier::BOLD)),

@@ -483,6 +483,9 @@ pub struct Portal {
     live_window: i64,
     clock: Option<Clock>,
     search: Search,
+    /// What each tab holds under the typed query: the rows of that mode the query
+    /// matches. Empty while no query is typed (the tabs then count the default list).
+    matched: Vec<(Mode, usize)>,
     keymap: Keymap,
     cursor: usize,
     /// The first row drawn; the view keeps the cursor in sight.
@@ -650,6 +653,7 @@ impl Portal {
             live_window: tde_core::agents::LiveWindow::DEFAULT_SECS.cast_signed(),
             clock: None,
             search: Search::new(),
+            matched: Vec::new(),
             keymap: Keymap::default(),
             cursor: 0,
             top: 0,
@@ -939,16 +943,57 @@ impl Portal {
         self.live_window
     }
 
-    /// The rows of `mode` in the list now: the live ones, or every one while a
-    /// query is typed (it searches all saved conversations).
+    /// The tab's count: the rows of `mode` in the list now, the live ones, or, while a
+    /// query is typed, the ones it matches ([`Portal::total`] is what it searched).
     pub fn count(&self, mode: Mode) -> usize {
         if mode == Mode::History {
             return self.entries.count(mode);
         }
         if self.query.trim().is_empty() {
-            self.entries.count_listed(mode, self.now, self.live_window)
-        } else {
+            return self.entries.count_listed(mode, self.now, self.live_window);
+        }
+        // A typed query: the rows of the tab it matches, as the list under it shows.
+        self.matched
+            .iter()
+            .find(|(m, _)| *m == mode)
+            .map_or_else(|| self.entries.count(mode), |&(_, n)| n)
+    }
+
+    /// The rows a search of `mode` goes through: the live ones, or every one while a
+    /// query is typed. The search line's `n of total` reads against it.
+    pub fn total(&self, mode: Mode) -> usize {
+        if mode == Mode::History || !self.query.trim().is_empty() {
             self.entries.count(mode)
+        } else {
+            self.entries.count_listed(mode, self.now, self.live_window)
+        }
+    }
+
+    /// What each tab holds under the typed query, so the tab counts and the list
+    /// under the query agree: a search that matches 3 agents reads `Agents 3`, not
+    /// every saved conversation.
+    fn recount(&mut self) {
+        self.matched.clear();
+        if self.query.trim().is_empty() {
+            return;
+        }
+        let signals = Signals {
+            current: self.current.as_ref(),
+            viewed: &self.viewed,
+            frecency: self.frecency.as_ref(),
+            now: self.now,
+            live_window: self.live_window,
+        };
+        for mode in Mode::ALL.into_iter().filter(|m| *m != Mode::History) {
+            let n = rank(
+                &self.entries.rows,
+                mode,
+                &self.query,
+                &signals,
+                &mut self.search,
+            )
+            .len();
+            self.matched.push((mode, n));
         }
     }
 
@@ -1209,6 +1254,7 @@ impl Portal {
     fn refresh(&mut self) {
         // The agent that leads a session row depends on which results were seen.
         self.entries.relead(&self.viewed);
+        self.recount();
         let keep = self.cursor_entry().map(|e| e.id.clone());
         if self.mode == Mode::History {
             self.order = self.history.arrange(&self.entries, &self.query);

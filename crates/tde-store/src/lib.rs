@@ -22,6 +22,7 @@
 //! - [`lineage`]: spawn lineage, in the same database.
 //! - [`suggested`]: suggested actions acted on or dismissed, and `auto` claims.
 
+pub mod blocked;
 pub mod event;
 pub mod frecency;
 pub mod hermes;

@@ -61,7 +61,7 @@ impl IconSet {
                 K::Root => "◫",
                 K::Project => "▣",
                 K::Worktree => "⑂",
-                K::WorkItem => "☰",
+                K::WorkItem => "▤",
                 K::Session => "❯",
                 K::Window => "□",
                 K::Pane => "▯",
@@ -807,6 +807,25 @@ mod tests {
             );
             assert!(kinds.iter().chain(&states).all(|g| !g.is_empty()));
         }
+    }
+
+    /// Every kind's glyph takes one column in the plain sets: a wide one (the work item's
+    /// `☰` was East Asian Wide) pushes the text after it a column out of line in a row
+    /// and in the status bar, where the glyph leads the line. The work item's does not
+    /// read as a menu button either.
+    #[test]
+    fn a_kind_glyph_is_one_column_wide_and_the_work_item_is_not_a_menu_button() {
+        for set in [IconSet::Unicode, IconSet::Ascii] {
+            for k in EntityKind::ALL {
+                let g = set.kind(k);
+                assert_eq!(
+                    unicode_width::UnicodeWidthStr::width(g),
+                    1,
+                    "{set:?} {k:?} {g}"
+                );
+            }
+        }
+        assert_ne!(IconSet::Unicode.kind(EntityKind::WorkItem), "☰");
     }
 
     #[test]

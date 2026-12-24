@@ -1839,3 +1839,42 @@ fn a_seen_done_agent_does_not_lead_over_one_not_seen() {
         row.pane
     );
 }
+
+/// Under a search every tab counts the rows of its mode the query matches, so the
+/// tab you are on agrees with the list under it, and no tab reads more than it held
+/// before the search (the counts used to jump to every saved conversation).
+#[test]
+fn a_search_counts_each_tab_by_the_rows_it_matches() {
+    let mut p = portal();
+    let before: Vec<(Mode, usize)> = Mode::ALL.into_iter().map(|m| (m, p.count(m))).collect();
+    typed(&mut p, "dotf");
+    for m in Mode::ALL.into_iter().filter(|m| *m != Mode::History) {
+        p.set_mode(m);
+        assert_eq!(p.count(m), p.shown(), "{m:?}: the tab and its list agree");
+    }
+    let held = |m: Mode| before.iter().find(|(x, _)| *x == m).map_or(0, |&(_, n)| n);
+    assert!(
+        Mode::ALL
+            .into_iter()
+            .filter(|m| *m != Mode::History)
+            .any(|m| p.count(m) < held(m)),
+        "a search narrows at least one tab: {before:?}"
+    );
+    // Clearing the search puts the counts back.
+    for _ in 0..4 {
+        p.handle(Key::Backspace);
+    }
+    let after: Vec<(Mode, usize)> = Mode::ALL.into_iter().map(|m| (m, p.count(m))).collect();
+    assert_eq!(before, after);
+}
+
+/// The search line's `n of total` still reads against what the search goes through
+/// (every row of the mode), while the tab counts the matches.
+#[test]
+fn the_total_a_search_goes_through_is_the_whole_mode() {
+    let mut p = portal();
+    typed(&mut p, "dotf");
+    assert!(p.total(Mode::All) >= p.shown());
+    assert_eq!(p.total(Mode::All), p.entries().count(Mode::All));
+    assert!(p.count(Mode::All) <= p.total(Mode::All));
+}
