@@ -41,7 +41,7 @@ use tde_core::ticket::printable;
 use tde_core::{SignalKind, State};
 
 use crate::observe::{Hit, Input, Kept, Observe, ObserveAction, Phase};
-use crate::view::{Look, badge, fit, spread, width};
+use crate::view::{Look, fit, spread, width};
 
 type Spans = Vec<Span<'static>>;
 
@@ -617,7 +617,12 @@ fn footer(o: &Observe, look: &Look, w: usize) -> Spans {
         Input::Edit(..) => (" INS ", own(&[("⏎", "open"), ("esc", "normal")])),
     };
     let keys: Vec<(String, &str)> = keys.into_iter().filter(|(k, _)| !k.is_empty()).collect();
-    let mut left = vec![badge(mode, look.theme.accent)];
+    let kind = if mode == " NOR " {
+        crate::view::ModeBadge::Normal
+    } else {
+        crate::view::ModeBadge::Insert
+    };
+    let mut left = vec![crate::view::mode_badge(mode, kind, look)];
     let right = match (o.message(), down) {
         (Some(Ok(m)), _) => vec![Span::styled(printable(m), look.state(State::Done))],
         (Some(Err(m)), _) => vec![Span::styled(printable(m), look.state(State::Error))],

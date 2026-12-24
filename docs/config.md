@@ -444,7 +444,9 @@ see [layouts.md](layouts.md#unfocused-panes).
   a `▌` in it down the section's left column, and every edge stays muted (Tab moves
   the focus). The dashboard below 120 columns marks the focused section's heading
   the same way. The configure preview is never
-  focused. It also colors the portal's rule under its tabs and the `NORMAL` badge.
+  focused. It also colors the portal's rule under its tabs and the `NORMAL` badge, which every surface
+  draws in it (`NOR` in the nav, the dashboard, the sidebar, the key menu, the configure form and the
+  picker). `INSERT`, `VISUAL` and `ACTIONS` are the `accent`; a confirm (`KILL?`, `CLOSE?`) is `status.error`.
 - `bg.focus` (default: the preset's panel at truecolor, else `default`, no fill) is the background of the focused section,
   inside its frame (never the frame itself). A 256-color slot (`color236`) or an RGB
   color is drawn as set. No fill is right for a light or a dark palette; on a dark

@@ -33,7 +33,7 @@ use ratatui::text::{Line, Span};
 use crate::bindfiles::{BindSource, Exports, MuxBinds, NAV_TABLE, to_rex, to_tmux};
 use crate::keys::{Action, Context, Key, Keymap};
 use crate::nav::{NavAction, NavKeys};
-use crate::view::{Look, Sel, badge, bar, fit, pad, select, spread, width};
+use crate::view::{Look, Sel, bar, fit, pad, select, spread, width};
 
 /// Below this many columns the menu drops the command column and the group notes
 /// (board SurfPhoneMore).
@@ -941,8 +941,12 @@ impl KeyMenu {
 
     /// The footer: the mode, then what the keys do, widest first to go.
     fn footer(&self, look: &Look, w: usize, narrow: bool) -> Vec<Span<'static>> {
-        let mode = if self.insert { " INS " } else { " NOR " };
-        let mut out = vec![Span::raw(" "), badge(mode, look.theme.accent)];
+        let (mode, kind) = if self.insert {
+            (" INS ", crate::view::ModeBadge::Insert)
+        } else {
+            (" NOR ", crate::view::ModeBadge::Normal)
+        };
+        let mut out = vec![Span::raw(" "), crate::view::mode_badge(mode, kind, look)];
         if let Some(n) = &self.note {
             out.push(Span::styled(format!(" {n}"), look.muted()));
             return fit(out, w);

@@ -1685,6 +1685,28 @@ fn a_cards_progress_bar_fills_in_the_accent() {
     }
 }
 
+/// The dashboard's `NOR` is the focus border's colour, as the portal's NORMAL is.
+#[test]
+fn the_dashboards_normal_badge_is_the_focus_borders_colour() {
+    use ratatui::style::Color as TuiColor;
+    let theme = Theme {
+        accent: tde_core::Color::Indexed(201),
+        border_focus: tde_core::Color::Indexed(33),
+        ..Theme::default()
+    };
+    let mut d = dash_of(&sample());
+    let buf = buffer_in(&mut d, theme);
+    let (x, y) = (0..buf.area.height)
+        .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+        .find(|&(x, y)| {
+            buf[(x, y)].symbol() == "N"
+                && buf[(x + 1, y)].symbol() == "O"
+                && buf[(x + 2, y)].symbol() == "R"
+        })
+        .expect("a NOR badge");
+    assert_eq!(buf[(x, y)].fg, TuiColor::Indexed(33));
+}
+
 /// The summary line says how long you kept an agent waiting today, between the quota
 /// and the hosts, and `0m` for a quiet day. It goes after the quota's bar and before
 /// the quota, and the counts always stay.

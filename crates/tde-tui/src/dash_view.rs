@@ -40,7 +40,7 @@ use crate::focus::{self, FocusStyle, bottom, side, top};
 use crate::keys::{Action, format_keys};
 use crate::section::{Load, loading_spans, progress, spinner, spinner_now, status_spans};
 use crate::status_bar::{Tone, duration, quota_tone};
-use crate::view::{Look, age, badge, fit, spread, width};
+use crate::view::{Look, age, fit, spread, width};
 
 type Spans = Vec<Span<'static>>;
 
@@ -340,7 +340,10 @@ fn footer(dash: &Dash, look: &Look, w: usize) -> Spans {
     let room = w.saturating_sub(width(&right) + 1);
     let mut last = Vec::new();
     for short in [false, true] {
-        let mut left = vec![Span::raw(" "), badge(" NOR ", look.theme.accent)];
+        let mut left = vec![
+            Span::raw(" "),
+            crate::view::mode_badge(" NOR ", crate::view::ModeBadge::Normal, look),
+        ];
         if !dash.pending().is_empty() {
             left.push(Span::raw("  "));
             left.push(Span::styled(
@@ -1614,7 +1617,10 @@ fn render_stacked(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) -> Hit
 
 /// The phone's footer: tap first, the keys after.
 fn phone_footer(dash: &Dash, look: &Look, w: usize) -> Spans {
-    let mut left = vec![Span::raw(" "), badge(" NOR ", look.theme.accent)];
+    let mut left = vec![
+        Span::raw(" "),
+        crate::view::mode_badge(" NOR ", crate::view::ModeBadge::Normal, look),
+    ];
     let mut hint = vec!["tap"];
     if dash
         .picked_entry()
