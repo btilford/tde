@@ -3742,6 +3742,21 @@ fn prune_closes_only_the_gone_panes_of_a_session_that_still_has_live_ones() {
     );
 }
 
+/// The footer's count leads with the icon set's blocked glyph, as the status line's
+/// does: `?` in the plain sets, the Nerd set's own mark.
+#[test]
+fn the_footer_count_wears_the_sets_blocked_glyph() {
+    let n = nav();
+    for icons in [IconSet::Unicode, IconSet::Ascii, IconSet::Nerd] {
+        let mark = icons.state(State::Blocked);
+        let line = mode_line_with(&n, icons, 80).text(80);
+        assert!(
+            line.contains(&format!("{mark} 2 need you")),
+            "{icons:?}: {line}"
+        );
+    }
+}
+
 /// Beside `? N need you`, where every hint still fits: what wants a look, never in
 /// the count. A narrow footer keeps its hints and drops these first.
 #[test]
@@ -3757,8 +3772,9 @@ fn the_footer_says_what_wants_a_look_beside_the_count_when_there_is_room() {
     for icons in [IconSet::Unicode, IconSet::Ascii, IconSet::Nerd] {
         let mid = mode_line_with(&n, icons, 40).text(40);
         let done = icons.state(State::Done);
+        let blocked = icons.state(State::Blocked);
         assert!(
-            mid.contains(&format!("? 2 need you {done}1")),
+            mid.contains(&format!("{blocked} 2 need you {done}1")),
             "{icons:?}: {mid}"
         );
         assert!(mid.contains("? keys") && mid.contains("]a next"), "{mid}");
