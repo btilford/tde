@@ -65,7 +65,7 @@ fn every_width_is_filled_exactly() {
 fn wide_shows_every_segment_with_long_labels() {
     assert_eq!(
         squeezed(&full(), 160),
-        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ pipeline │ stack 2/3 │ local :3000 · stage ↗ │ ✓ health quota █████░░░ 62% ↻4h12m │ ? 2 need you"
+        "▤ Move v1 handlers to v2 routes │ MR !42 ✓ pipeline │ stack 2/3 │ local :3000 · stage ↗ │ ✓ health quota █████░░░ 62% ↻4h12m │ ? 2 need you"
     );
 }
 
@@ -75,11 +75,11 @@ fn labels_shorten_before_any_segment_drops() {
     // the title whole and the env links shown.
     assert_eq!(
         squeezed(&full(), 140),
-        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ local :3000 · stage ↗ │ ✓ health quota █████░░░ 62% ↻4h12m │ ? 2 need you"
+        "▤ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ local :3000 · stage ↗ │ ✓ health quota █████░░░ 62% ↻4h12m │ ? 2 need you"
     );
     assert_eq!(
         squeezed(&full(), 125),
-        "☰ Move v1 handlers to v2 routes │ !42 ✓ │ 2/3 │ local :3000 · stage ↗ │ ✓ health ◔ █████░░░ 62% ↻4h12m │ ? 2 need you"
+        "▤ Move v1 handlers to v2 routes │ !42 ✓ │ 2/3 │ local :3000 · stage ↗ │ ✓ health ◔ █████░░░ 62% ↻4h12m │ ? 2 need you"
     );
 }
 
@@ -88,7 +88,7 @@ fn at_120_the_env_links_give_way_to_the_whole_title() {
     // The mockup's 120 row: env links gone, labels long again, title whole.
     assert_eq!(
         squeezed(&full(), 120),
-        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ ✓ health quota █████░░░ 62% ↻4h12m │ ? 2 need you"
+        "▤ Move v1 handlers to v2 routes │ MR !42 ✓ pipeline │ stack 2/3 │ ✓ health quota █████░░░ 62% ↻4h12m │ ? 2 need you"
     );
     // Right-aligned: the chip ends one column from the edge.
     assert!(line(&full(), 120).ends_with(" ? 2 need you  "));
@@ -136,7 +136,7 @@ fn where_the_whole_title_fits_once_env_links_drop_it_is_not_cut() {
 fn at_80_env_links_and_health_have_dropped_and_the_stack_stays() {
     assert_eq!(
         squeezed(&full(), 80),
-        "☰ Move v1 handlers to… │ !42 ✓ │ 2/3 ◔ █████░░░ 62% ↻4h12m │ ? 2 need you"
+        "▤ Move v1 handlers to v… │ !42 ✓ │ 2/3 ◔ █████░░░ 62% ↻4h12m │ ? 2 need you"
     );
 }
 
@@ -144,7 +144,7 @@ fn at_80_env_links_and_health_have_dropped_and_the_stack_stays() {
 fn at_50_the_quota_bar_is_gone_and_its_percent_stays_labelled() {
     assert_eq!(
         squeezed(&full(), 50),
-        "☰ Move v1 hand… │ !42 ✓ ◔ 62% │ ? 2 need you"
+        "▤ Move v1 handl… │ !42 ✓ ◔ 62% │ ? 2 need you"
     );
 }
 
@@ -152,7 +152,7 @@ fn at_50_the_quota_bar_is_gone_and_its_percent_stays_labelled() {
 fn below_50_the_title_goes_with_its_glyph_then_quota_then_mr() {
     assert_eq!(
         squeezed(&full(), 45),
-        "☰ Move v1… │ !42 ✓ ◔ 62% │ ? 2 need you"
+        "▤ Move v1… │ !42 ✓ ◔ 62% │ ? 2 need you"
     );
     // No lone glyph: the title and its glyph go together, and the MR stays.
     assert_eq!(squeezed(&full(), 40), "!42 ✓ ◔ 62% │ ? 2 need you");
@@ -163,7 +163,7 @@ fn below_50_the_title_goes_with_its_glyph_then_quota_then_mr() {
     assert_eq!(line(&full(), 2), "?");
     for w in 9..=60 {
         let l = line(&full(), w);
-        let glyph = l.contains('☰');
+        let glyph = l.contains('▤');
         assert_eq!(glyph, l.contains("Move"), "{w}: {l}");
     }
 }
@@ -212,7 +212,7 @@ fn an_absent_segment_leaves_no_separator() {
     };
     assert_eq!(
         squeezed(&bar, 160),
-        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ pipeline quota █████░░░ 62% ↻4h12m │ ? 2 need you"
+        "▤ Move v1 handlers to v2 routes │ MR !42 ✓ pipeline quota █████░░░ 62% ↻4h12m │ ? 2 need you"
     );
     let only_mr = Bar {
         work: None,
@@ -331,7 +331,7 @@ fn a_blank_title_is_no_title_and_never_panics() {
         for w in 0..=200 {
             let got = plain(&fit(&bar, w, IconSet::Unicode));
             assert!(got.width() <= w.max(1), "{w}: {got:?}");
-            assert!(!got.contains('☰'), "{w}: {got:?}");
+            assert!(!got.contains('▤'), "{w}: {got:?}");
         }
     }
     let work = WorkItem {

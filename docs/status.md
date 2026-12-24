@@ -49,7 +49,7 @@ From the left:
 
 | Segment | Example | From |
 | --- | --- | --- |
-| work item | `☰ Move v1 handlers to v2 routes` | the focused pane's work item, found the way the [context sidebar](context.md) finds it |
+| work item | `▤ Move v1 handlers to v2 routes` | the focused pane's work item, found the way the [context sidebar](context.md) finds it |
 | MR and pipeline | `MR !42 ✓ pipeline` | the work item's MR (or PR) and `pipeline …` links, else the branch's change (git-spice's, else gh stack's); the check is the pipeline's, from the forge when no link gives it |
 | stack | `stack 2/3` | git-spice, else gh stack, for the focused worktree's branch |
 | environment links | `local :3000 · stage ↗` | the work item's environment links that are not down |

@@ -2,7 +2,7 @@
 //! bottom of the window, printed by `tde status --line`.
 //!
 //! ```text
-//!  ☰ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ ✓ health   quota █████░░░ 62% 4h12m │  ? 2 need you
+//!  ▤ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ ✓ health   quota █████░░░ 62% 4h12m │  ? 2 need you
 //! ```
 //!
 //! [`Bar`] is what the line says: the focused work item, its MR and pipeline, its
