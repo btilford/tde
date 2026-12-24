@@ -853,20 +853,20 @@ fn card(label: &str, body: Vec<Spans>, look: &Look, w: usize) -> Vec<Spans> {
     let fill = w.saturating_sub(left.width() + 1);
     let mut out = vec![vec![Span::styled(
         format!("{left}{}╮", "─".repeat(fill)),
-        look.muted(),
+        look.faint(),
     )]];
     for row in body {
         let row = fit(row, inner);
         let pad = inner.saturating_sub(width(&row));
-        let mut line = vec![Span::styled("│ ", look.muted())];
+        let mut line = vec![Span::styled("│ ", look.faint())];
         line.extend(row);
         line.push(Span::raw(" ".repeat(pad)));
-        line.push(Span::styled(" │", look.muted()));
+        line.push(Span::styled(" │", look.faint()));
         out.push(line);
     }
     out.push(vec![Span::styled(
         format!("╰{}╯", "─".repeat(w.saturating_sub(2))),
-        look.muted(),
+        look.faint(),
     )]);
     out
 }

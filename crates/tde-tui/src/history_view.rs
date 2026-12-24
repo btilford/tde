@@ -32,7 +32,7 @@ type Hits = Vec<(usize, usize, usize, Hit)>;
 /// The line under the search: week, grouping, sort, then the filter chips.
 pub(crate) fn status(portal: &Portal, look: &Look, iw: usize) -> Spans {
     let h = portal.history();
-    let sep = || Span::styled(" · ", look.muted());
+    let sep = || Span::styled(" · ", look.faint());
     // The left part, widest first: with the week's dates, without them, the bare
     // values, the week alone.
     let forms = [
@@ -279,12 +279,12 @@ pub(crate) fn body(
 /// `─ Today 3 ─────`.
 fn header(label: &str, count: usize, look: &Look, iw: usize) -> Spans {
     let mut l = vec![
-        Span::styled("─ ", look.muted()),
+        Span::styled("─ ", look.faint()),
         Span::styled(label.to_owned(), Style::new().add_modifier(Modifier::BOLD)),
         Span::styled(format!(" · {count} "), look.muted()),
     ];
     let fill = iw.saturating_sub(width(&l));
-    l.push(Span::styled("─".repeat(fill), look.muted()));
+    l.push(Span::styled("─".repeat(fill), look.faint()));
     l
 }
 
@@ -453,7 +453,7 @@ pub(crate) fn preview(portal: &Portal, look: &Look, w: usize, rows: usize) -> Pa
     };
     let h = portal.history();
     let meta = portal.conversation(e).cloned().unwrap_or_default();
-    let sep = || Span::styled(" · ", look.muted());
+    let sep = || Span::styled(" · ", look.faint());
     let mut who = vec![Span::styled(e.program.clone().unwrap_or_default(), bold)];
     if let Some(m) = &meta.model {
         who.push(sep());

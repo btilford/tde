@@ -485,3 +485,26 @@ fn a_suggestion_sits_beside_the_count_and_shortens_before_it_goes() {
     assert!(wide.contains("! review-the-whol… · agent.done"), "{wide:?}");
     assert!(wide.ends_with("? 1 need you"), "{wide:?}");
 }
+
+/// The separators between segments are decoration (`text.faint`); the labels they
+/// separate are information and stay `text.muted`.
+#[test]
+fn the_separators_are_faint_and_the_labels_muted() {
+    let bar = Bar {
+        need_you: 0,
+        quota: Some(Quota {
+            percent: 10,
+            resets_in: None,
+        }),
+        ..Bar::default()
+    };
+    let spans = fit(&bar, 80, IconSet::Unicode);
+    let tone_of = |needle: &str| {
+        spans
+            .iter()
+            .find(|s| s.text.contains(needle))
+            .map(|s| s.tone)
+    };
+    assert_eq!(tone_of("│"), Some(Tone::Faint), "{spans:?}");
+    assert_eq!(tone_of("quota"), Some(Tone::Muted), "{spans:?}");
+}

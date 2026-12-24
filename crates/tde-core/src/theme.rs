@@ -945,6 +945,11 @@ pub struct Theme {
     pub text: Color,
     /// `text.muted`
     pub text_muted: Color,
+    /// `text.faint`: decoration only, never information: frames, rules and the `·`
+    /// and `│` between fields. Fainter than `text.muted`, measured at 3:1 (a part of
+    /// the UI) and not the 4.5:1 of text. Follows `text.muted` unless tde's own
+    /// palette is at truecolor, or it is set.
+    pub text_faint: Color,
     /// `bg.selected`: the selected row.
     pub bg_selected: Color,
     /// `bg.focus`: the background of the focused section, inside its frame. `default`
@@ -1026,6 +1031,7 @@ impl Theme {
             selection: Color::Default,
             mark: Color::Ansi(3),
             text_muted,
+            text_faint: text_muted,
             bg_selected: Color::Inverse,
             bg_focus: Color::Default,
             bg_attention: Color::Default,
@@ -1127,6 +1133,9 @@ impl Theme {
         let mut t = Self {
             text: rgb(0xd4_d4_dc, 0x26_26_2c),
             text_muted: muted,
+            // Fainter than the muted grey: 3.2:1 on the dark background, 3.4:1 on the
+            // light one. At 256 colors it is the muted slot (below).
+            text_faint: rgb(0x6c_6c_78, 0x8a_8a_96),
             status_blocked: blocked,
             status_error: blocked,
             status_done: rgb(0x2f_d6_b4, 0x00_7c_67),
@@ -1159,6 +1168,7 @@ impl Theme {
             let slot = |d: u8, l: u8| Color::Indexed(if dark { d } else { l });
             t.text = slot(252, 235);
             t.text_muted = slot(247, 240);
+            t.text_faint = t.text_muted;
             t.syntax_comment = t.text_muted;
             t.status_blocked = slot(204, 161);
             t.status_error = t.status_blocked;
@@ -1202,7 +1212,7 @@ impl Theme {
     }
 
     /// Every token with its color, in display order.
-    pub fn tokens(&self) -> [(&'static str, Color); 24] {
+    pub fn tokens(&self) -> [(&'static str, Color); 25] {
         [
             ("status.blocked", self.status_blocked),
             ("status.done", self.status_done),
@@ -1218,6 +1228,7 @@ impl Theme {
             ("mark", self.mark),
             ("text.body", self.text),
             ("text.muted", self.text_muted),
+            ("text.faint", self.text_faint),
             ("bg.selected", self.bg_selected),
             ("bg.focus", self.bg_focus),
             ("bg.attention", self.bg_attention),
@@ -1266,6 +1277,12 @@ impl Theme {
         set(&mut t.mark, config.mark);
         set(&mut t.text, config.text.body);
         set(&mut t.text_muted, config.text.muted);
+        // A muted color the user chose is the grey they read by: frames follow it
+        // unless they set `text.faint` too.
+        if config.text.muted.is_some() {
+            t.text_faint = t.text_muted;
+        }
+        set(&mut t.text_faint, config.text.faint);
         set(&mut t.bg_selected, config.bg.selected);
         set(&mut t.bg_focus, config.bg.focus);
         set(&mut t.bg_attention, config.bg.attention);
@@ -1367,7 +1384,8 @@ impl Theme {
         // (4.5:1); a border is a part of the UI (3:1).
         for (name, color) in self.tokens() {
             let min = match name {
-                "border.focus" => MIN_DIM_CONTRAST,
+                // Parts of the UI, not words: 3:1.
+                "border.focus" | "text.faint" => MIN_DIM_CONTRAST,
                 "status.quiet" => continue, // measured above, with `text.muted`
                 n if n.starts_with("status.") || n == "accent" || n == "mark" => MIN_MUTED_CONTRAST,
                 _ => continue,
@@ -1534,6 +1552,7 @@ impl Theme {
             &mut self.mark,
             &mut self.text,
             &mut self.text_muted,
+            &mut self.text_faint,
             &mut self.bg_selected,
             &mut self.bg_focus,
             &mut self.bg_attention,
@@ -1876,7 +1895,7 @@ pub struct ThemeConfig {
 
 impl ThemeConfig {
     /// Every token the config sets, with its key as written (`status.silent`).
-    fn set_tokens(&self) -> [(&'static str, Option<Color>); 24] {
+    fn set_tokens(&self) -> [(&'static str, Option<Color>); 25] {
         [
             ("status.blocked", self.status.blocked),
             ("status.done", self.status.done),
@@ -1892,6 +1911,7 @@ impl ThemeConfig {
             ("mark", self.mark),
             ("text.body", self.text.body),
             ("text.muted", self.text.muted),
+            ("text.faint", self.text.faint),
             ("bg.selected", self.bg.selected),
             ("bg.focus", self.bg.focus),
             ("bg.attention", self.bg.attention),
@@ -2023,6 +2043,12 @@ pub struct TextColors {
     /// selected row's fill).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted: Option<Color>,
+    /// Decoration only: frames, rules and the `·` and `│` between fields, never
+    /// information. Fainter than `muted`; checked at 3:1, not 4.5:1. Default tde's
+    /// own grey (`#6c6c78`, `#8a8a96` on a light background) at truecolor, otherwise
+    /// `text.muted`; setting `text.muted` alone makes this follow it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub faint: Option<Color>,
     /// Text on the selected row's fill, muted and status text included (default
     /// `default`: the terminal's foreground). Pick one that reads on `bg.selected`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2209,7 +2235,8 @@ mod tests {
                     Color::Default | Color::Dim | Color::Inverse | Color::Ansi(0..16)
                 ) || (token == "status.silent" && color == DEFAULT_SILENT)
                     || (token == "status.warn" && color == DEFAULT_WARN)
-                    || (matches!(token, "text.muted" | "syntax.comment") && color == DEFAULT_MUTED),
+                    || (matches!(token, "text.muted" | "text.faint" | "syntax.comment")
+                        && color == DEFAULT_MUTED),
                 "{token} is {color}"
             );
         }
@@ -3523,6 +3550,88 @@ mod tests {
                 .collect();
             assert_eq!(loud, vec![], "{bg:?}");
         }
+    }
+
+    #[test]
+    fn text_faint_is_fainter_than_muted_and_still_a_part_of_the_ui() {
+        let rgb = |t: &Theme, c: Color| match c {
+            Color::Rgb(r) => r,
+            other => panic!("not an rgb: {other:?} in {t:?}"),
+        };
+        for (bg, want) in [
+            (Background::Dark, 0x6c_6c_78),
+            (Background::Light, 0x8a_8a_96),
+        ] {
+            let t = Theme::tde(bg, ColorDepth::TrueColor);
+            let faint = rgb(&t, t.text_faint);
+            assert_eq!(
+                faint,
+                Rgb((want >> 16) as u8, (want >> 8) as u8, want as u8)
+            );
+            let on = Palette::stand_in(bg).background;
+            let (f, m) = (faint.contrast(on), rgb(&t, t.text_muted).contrast(on));
+            // Decoration: under the 4.5:1 of words, over the 3:1 of a part of the UI.
+            assert!(
+                (MIN_DIM_CONTRAST..MIN_MUTED_CONTRAST).contains(&f),
+                "{bg:?} {f}"
+            );
+            assert!(f < m, "{bg:?}: faint {f} is not under muted {m}");
+        }
+    }
+
+    #[test]
+    fn text_faint_is_the_muted_slot_where_tde_has_no_rgb() {
+        // At 256 colors, and for the terminal's own palette.
+        for bg in [Background::Dark, Background::Light] {
+            let t = Theme::tde(bg, ColorDepth::Indexed256);
+            assert_eq!(t.text_faint, t.text_muted);
+            let on = Theme::on(Some(bg));
+            assert_eq!(on.text_faint, on.text_muted);
+        }
+        assert_eq!(Theme::default().text_faint, Theme::default().text_muted);
+    }
+
+    #[test]
+    fn a_muted_you_set_is_what_faint_follows_unless_you_set_faint_too() {
+        let resolve = |yaml: &str| {
+            Theme::resolve(&config(yaml), Some(Background::Dark), ColorDepth::TrueColor).0
+        };
+        let preset = Theme::tde(Background::Dark, ColorDepth::TrueColor);
+        assert_eq!(resolve("accent: red\n").text_faint, preset.text_faint);
+        let t = resolve("text:\n  muted: default\n");
+        assert_eq!(
+            (t.text_muted, t.text_faint),
+            (Color::Default, Color::Default)
+        );
+        let t = resolve("text:\n  muted: default\n  faint: \"#445566\"\n");
+        assert_eq!(t.text_muted, Color::Default);
+        assert_eq!(t.text_faint.to_string(), "#445566");
+    }
+
+    #[test]
+    fn text_faint_is_measured_at_3_to_1_not_4_5() {
+        let mut t = Theme::on(Some(Background::Dark));
+        let palette = Palette::XTERM;
+        let named = |t: &Theme| {
+            t.check(&palette)
+                .into_iter()
+                .filter(|f| f.fg == "text.faint")
+                .collect::<Vec<_>>()
+        };
+        // 3.3:1 on black would fail the bar for words, and passes the one for decoration.
+        t.text_faint = Color::Rgb(Rgb(0x60, 0x60, 0x60));
+        let ratio = Rgb(0x60, 0x60, 0x60).contrast(palette.background);
+        assert!(
+            (MIN_DIM_CONTRAST..MIN_MUTED_CONTRAST).contains(&ratio),
+            "{ratio}"
+        );
+        assert_eq!(named(&t), vec![]);
+        // Under 3:1 it is named, with the 3:1 bar.
+        t.text_faint = Color::Rgb(Rgb(0x40, 0x40, 0x40));
+        let f = named(&t);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!((f[0].min - MIN_DIM_CONTRAST).abs() < 1e-9);
+        assert!(f[0].ratio < MIN_DIM_CONTRAST);
     }
 
     #[test]

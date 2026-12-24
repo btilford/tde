@@ -44,7 +44,7 @@ fn hint_spans(look: &Look, set: &[(&str, &str)]) -> Vec<Span<'static>> {
     let mut out = Vec::new();
     for (i, (k, what)) in set.iter().enumerate() {
         if i > 0 {
-            out.push(Span::styled(" · ", look.muted()));
+            out.push(Span::styled(" · ", look.faint()));
         }
         out.push(Span::styled((*k).to_owned(), look.accent()));
         if !what.is_empty() {
@@ -156,7 +156,7 @@ pub fn lines(
     w: usize,
     now: i64,
 ) -> (Vec<Vec<Span<'static>>>, usize) {
-    let rule = || vec![Span::styled("─".repeat(w), look.muted())];
+    let rule = || vec![Span::styled("─".repeat(w), look.faint())];
     let inner = w.saturating_sub(1);
     let row = |spans: Vec<Span<'static>>| {
         let mut l = vec![Span::raw(" ")];
@@ -214,7 +214,7 @@ pub fn lines(
         if let Some(c) = &count {
             r.push(c.clone());
             if !set.is_empty() {
-                r.push(Span::styled(" · ", look.muted()));
+                r.push(Span::styled(" · ", look.faint()));
             }
         }
         r.extend(hint_spans(look, set));

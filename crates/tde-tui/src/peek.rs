@@ -157,7 +157,7 @@ pub fn head_lines(
         if after_gap {
             open = None;
         }
-        let mut left = vec![seg("│ ".to_owned(), Tone::Muted)];
+        let mut left = vec![seg("│ ".to_owned(), Tone::Faint)];
         left.extend(styled(&text, said_tone, &mut open));
         NavLine {
             left,
@@ -181,7 +181,7 @@ pub fn head_lines(
     out.extend(lines.into_iter().map(&mut guide));
     out.extend(std::iter::repeat_with(|| guide((String::new(), false))).take(pad));
     out.push(NavLine {
-        left: vec![seg("─".repeat(w), Tone::Muted)],
+        left: vec![seg("─".repeat(w), Tone::Faint)],
         ..NavLine::default()
     });
     out

@@ -313,6 +313,7 @@ truecolor`), and lists its values.
 | --- | --- | --- |
 | `text.body` | `#d4d4dc` | `#26262c` |
 | `text.muted` | `#9e9ea8` | `#5c5c66` |
+| `text.faint` | `#6c6c78` | `#8a8a96` |
 | `status.blocked`, `status.error` | `#ff6b9a` | `#c8144f` |
 | `status.done` | `#2fd6b4` | `#007c67` |
 | `status.working` | `#f4cf57` | `#8a6100` |
@@ -396,6 +397,13 @@ see [layouts.md](layouts.md#unfocused-panes).
   3.9:1 on that background. Its RGB is fixed, so it is 2.7:1 on white: with
   `theme.background: light` (or a light background detected) the default is
   `color240` (7.1:1 on white) instead. A value you set wins.
+- `text.faint` is decoration only, never information: frames, rules and the `·` and `│`
+  between fields. It is one step under `text.muted`, so a frame does not weigh as much
+  as the paths and ages beside it. It is a part of the UI, so it is held to 3:1, not the
+  4.5:1 of text. In tde's palette it is `#6c6c78` (3.2:1 on the dark background) or
+  `#8a8a96` (3.4:1 on the light one). At 256 colors it is the `text.muted` slot, as is
+  any palette that is not tde's. Set `text.muted` alone and `text.faint` follows it, so
+  a grey you raised for contrast raises the frames too; set `text.faint` to split them.
 - `status.quiet` defaults to `dim`: `text.body` with the dim attribute (SGR 2). It needs no palette slot, so it stays readable on a palette that
   shifts ANSI 7 and 8 (some invert them), and the cached and quiet rows it colors
   say their state in a word as well.
@@ -428,7 +436,7 @@ see [layouts.md](layouts.md#unfocused-panes).
 - `border.focus` (default: blue) marks the focused section where a surface has more
   than one to move between: the dashboard's cards and its "needs a decision" column,
   and `tde configure`'s section list and questions. The focused section's frame and
-  title are drawn in it, the title bold; the other frames are `text.muted`. The
+  title are drawn in it, the title bold; the other frames are `text.faint`. The
   focused dashboard card used to be framed in `accent`: it is `border.focus` now,
   like every other focused section. The date picker's sections share their edges,
   so there it colors a name, not a frame: `Date` (the input), `Presets` and `Month`
@@ -520,7 +528,7 @@ is a warning: tde's text, muted grey and dim on the wrong palette, `text.selecte
 set `text.body` they count as yours. It checks
 `text.body` (when it is a color, 4.5:1), `text.muted` and `status.quiet` on the terminal
 background: a color
-needs 4.5:1, `dim` 3:1. Every color that carries a state, the accent or a mark
+needs 4.5:1, `dim` 3:1. `text.faint`, which is decoration, needs 3:1 on it. Every color that carries a state, the accent or a mark
 (`status.*`, `accent`, `mark`, ANSI and `default` ones included) is measured on the
 background too: the words and letters they color need 4.5:1, and `border.focus`, a
 line, needs 3:1. A palette's own green, yellow or blue can fail on its own

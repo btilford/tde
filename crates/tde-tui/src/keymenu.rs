@@ -1021,7 +1021,7 @@ pub fn render_key_menu(m: &KeyMenu, look: &Look, area: Rect, buf: &mut Buffer) {
             crate::section::spinner(look.icons, since.elapsed(), look.motion()),
             look.state(tde_core::State::Working),
         ));
-        count.push(Span::styled(" · ", look.muted()));
+        count.push(Span::styled(" · ", look.faint()));
     }
     count.push(Span::styled(
         format!("{} of {total}   ", m.shown.len()),
