@@ -49,7 +49,7 @@ From the left:
 
 | Segment | Example | From |
 | --- | --- | --- |
-| work item | `☰ Move v1 handlers to v2 routes` | the focused pane's work item, found the way the [context sidebar](context.md) finds it |
+| work item | `▤ Move v1 handlers to v2 routes` | the focused pane's work item, found the way the [context sidebar](context.md) finds it |
 | MR and pipeline | `MR !42 ✓ pipeline` | the work item's MR (or PR) and `pipeline …` links, else the branch's change (git-spice's, else gh stack's); the check is the pipeline's, from the forge when no link gives it |
 | stack | `stack 2/3` | git-spice, else gh stack, for the focused worktree's branch |
 | environment links | `local :3000 · stage ↗` | the work item's environment links that are not down |
@@ -64,6 +64,9 @@ suggestion goes when the count shortens to `? N`. In `--json` it is `suggestion`
 opens an [`auto`](actions.md#suggestions-on-and-auto) action: a `--line` or
 `--json` read never opens anything. A segment with no data takes no
 space and leaves no separator. With nothing focused the bar still prints the count.
+In `--json`, `blocked_today` is the seconds you kept an agent waiting since local
+midnight (`null` where the event log was not read); the bar does not draw it yet, the
+[dashboard](dash.md#the-summary-line) does.
 
 A ticket source's `mr` or `pr` link is named by its number, from its URL
 (`…/merge_requests/36` is `MR !36`, `…/pull/12` is `PR #12`), in the bar and in the

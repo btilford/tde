@@ -2465,3 +2465,110 @@ fn the_brand_color_draws_the_glyph_and_not_the_label() {
     // A color the config gave the program still draws its label.
     assert_eq!(look.icons.configured_program_color("claude"), None);
 }
+
+/// A theme whose accent, focus border, error and done colours are four different
+/// indexed colours, so a badge's colour says which token it was drawn from.
+fn badge_theme() -> Theme {
+    Theme {
+        accent: tde_core::Color::Indexed(201),
+        border_focus: tde_core::Color::Indexed(33),
+        status_error: tde_core::Color::Indexed(196),
+        status_done: tde_core::Color::Indexed(40),
+        ..Theme::default()
+    }
+}
+
+/// The colour of the cell where `word` starts, on the line that has it.
+fn word_fg(buf: &Buffer, word: &str) -> TuiColor {
+    let rows = lines(buf);
+    let (y, line) = rows
+        .iter()
+        .enumerate()
+        .find(|(_, l)| l.contains(word))
+        .unwrap_or_else(|| panic!("no {word:?} in\n{}", rows.join("\n")));
+    let x = line.find(word).map_or(0, |at| line[..at].chars().count());
+    buf[(u16::try_from(x).expect("x"), u16::try_from(y).expect("y"))].fg
+}
+
+/// The portal's mode badge takes its colour from the one table: NORMAL is the focus
+/// border's, INSERT and VISUAL the accent.
+#[test]
+fn the_portals_mode_badge_comes_from_the_one_table() {
+    let theme = badge_theme();
+    let look = Look::new(theme.clone(), IconSet::Unicode);
+    let draw = |p: &mut Portal| {
+        let mut t = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+        t.draw(|f| {
+            let area = f.area();
+            render(p, &look, area, f.buffer_mut());
+        })
+        .expect("draw");
+        t.backend().buffer().clone()
+    };
+    let mut p = personal();
+    let insert = draw(&mut p);
+    assert_eq!(
+        word_fg(&insert, " INSERT "),
+        crate::view::tui_color(theme.accent)
+    );
+    p.handle(Key::Esc);
+    let normal = draw(&mut p);
+    assert_eq!(
+        word_fg(&normal, " NORMAL "),
+        crate::view::tui_color(theme.border_focus)
+    );
+    p.handle(Key::Char('v'));
+    let visual = draw(&mut p);
+    assert_eq!(
+        word_fg(&visual, " VISUAL "),
+        crate::view::tui_color(theme.accent)
+    );
+}
+
+/// Every mode maps to its token: NORMAL the focus border, INSERT, VISUAL and ACTIONS
+/// the accent, a confirm the error colour.
+#[test]
+fn the_mode_table_maps_each_mode_to_its_token() {
+    use crate::view::ModeBadge::{Actions, Confirm, Insert, Normal, Visual};
+    let t = badge_theme();
+    assert_eq!(Normal.color(&t), t.border_focus);
+    for m in [Insert, Visual, Actions] {
+        assert_eq!(m.color(&t), t.accent, "{m:?}");
+    }
+    assert_eq!(Confirm.color(&t), t.status_error);
+}
+
+/// A project on a host with a 37-character name (a CI runner's), in the one-line
+/// row the preview leaves room for: the name column keeps its room and the host label is cut, with an
+/// ellipsis, instead of squeezing the name to a bare `…`.
+#[test]
+fn a_long_host_label_gives_way_before_the_project_name_does() {
+    let long = "runner-abc123-project-53-concurrent-0";
+    let h = HostId::new(long);
+    let host = Item::new(
+        ItemId::host(&h),
+        long,
+        h.clone(),
+        Profile::Personal,
+        Detail::host(true),
+    );
+    let project = Item::new(
+        ItemId::local_project(&h, "/path/to/src/long-project-name"),
+        "long-project-name",
+        h,
+        Profile::Personal,
+        Detail::Project { remote: None },
+    );
+    let g = Graph::build([host, project]).expect("graph");
+    let mut p = Portal::new(Entries::build(&g), FAKE_NOW);
+    p.handle(Key::Esc);
+    p.handle(Key::Char('P'));
+    p.preview = true;
+    let s = draw(&mut p, 70, 24);
+    let (_, line) = line_with(&s, "long-project-name");
+    assert!(line.contains('…'), "the host label is cut: {line}");
+    assert!(!line.contains(long), "{line}");
+    // Roomy, the host reads whole.
+    let s = draw(&mut p, 200, 24);
+    line_with(&s, long);
+}

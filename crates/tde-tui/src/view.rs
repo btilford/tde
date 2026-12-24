@@ -473,6 +473,21 @@ pub(crate) fn width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|s| s.content.width()).sum()
 }
 
+/// The least the lead and the name of a row keep (the glyph, the state and a name a
+/// reader can tell from its neighbours) before the host label gives way.
+const NAME_MIN: usize = 24;
+
+/// The word, the age, the margin and the gap the right side of a row always takes.
+const RIGHT_FIXED: usize = 9 + 4 + 1 + 1;
+
+/// The most columns the host label of a row of `iw` columns may take: what is left
+/// once the name has its [`NAME_MIN`], and never under 6. A long host name (a CI
+/// runner's is 30-odd characters) is cut with an ellipsis before it squeezes the
+/// name column to a bare `…`.
+fn host_room(iw: usize) -> usize {
+    iw.saturating_sub(NAME_MIN + RIGHT_FIXED).max(6)
+}
+
 pub(crate) fn pad(s: &str, n: usize) -> String {
     let w = s.width();
     if w >= n {
@@ -650,7 +665,7 @@ pub fn render(
     rule(2, "├", "━", "┤", Look::fg(look.theme.border_focus), buf);
 
     // Search line.
-    let total = portal.count(portal.mode());
+    let total = portal.total(portal.mode());
     let mut left = vec![
         Span::raw(" "),
         Span::styled("/ ", look.accent().add_modifier(Modifier::BOLD)),
@@ -1195,6 +1210,40 @@ fn tabs(
     }
 }
 
+/// The mode a badge names. One table gives its colour on every surface, so a NORMAL
+/// reads the same in the portal, the nav, the dashboard and the sidebar: it is the
+/// focus border's, the one calm mode; typing, picking and the overlays that take
+/// keys are the accent; a question that waits for a yes is the error colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeBadge {
+    /// `NORMAL`, `NOR`: keys are commands.
+    Normal,
+    /// `INSERT`, `INS`: keys are text.
+    Insert,
+    /// `VISUAL`: a selection is open.
+    Visual,
+    /// `ACTIONS`: the actions menu.
+    Actions,
+    /// `KILL?`, `CLOSE?`, `OVERWRITE?`: a confirm.
+    Confirm,
+}
+
+impl ModeBadge {
+    /// The colour the badge is drawn in.
+    pub fn color(self, theme: &Theme) -> Color {
+        match self {
+            Self::Normal => theme.border_focus,
+            Self::Insert | Self::Visual | Self::Actions => theme.accent,
+            Self::Confirm => theme.status_error,
+        }
+    }
+}
+
+/// A mode badge: `text` in the colour of `mode`.
+pub(crate) fn mode_badge(text: &str, mode: ModeBadge, look: &Look) -> Span<'static> {
+    badge(text, mode.color(&look.theme))
+}
+
 pub(crate) fn badge(name: &str, color: Color) -> Span<'static> {
     Span::styled(
         name.to_owned(),
@@ -1364,7 +1413,7 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
             return (spread(out, right, iw), Some(x));
         }
         Some(Overlay::Actions { .. }) => {
-            out.push(badge(" ACTIONS ", look.theme.accent));
+            out.push(mode_badge(" ACTIONS ", ModeBadge::Actions, look));
             pairs.extend([
                 (k("j k"), "move"),
                 (k("enter"), "run"),
@@ -1382,11 +1431,11 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
             ]);
         }
         Some(Overlay::Confirm(_)) => {
-            out.push(badge(" KILL? ", look.theme.status_error));
+            out.push(mode_badge(" KILL? ", ModeBadge::Confirm, look));
             pairs.extend([(k("y"), "kill"), (k("n"), "cancel"), (k("esc"), "cancel")]);
         }
         Some(Overlay::Overwrite { .. }) => {
-            out.push(badge(" OVERWRITE? ", look.theme.status_error));
+            out.push(mode_badge(" OVERWRITE? ", ModeBadge::Confirm, look));
             pairs.extend([
                 (k("y"), "overwrite"),
                 (k("n"), "cancel"),
@@ -1397,7 +1446,7 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
             let (pending, arg) = portal.pending();
             match portal.input() {
                 InputMode::Insert => {
-                    out.push(badge(" INSERT ", look.theme.status_done));
+                    out.push(mode_badge(" INSERT ", ModeBadge::Insert, look));
                     let ctx = Context::Insert;
                     for (a, what) in [
                         (Action::Normal, "normal"),
@@ -1413,9 +1462,9 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                 InputMode::Normal | InputMode::Visual => {
                     let visual = portal.input() == InputMode::Visual;
                     if visual {
-                        out.push(badge(" VISUAL ", look.theme.accent));
+                        out.push(mode_badge(" VISUAL ", ModeBadge::Visual, look));
                     } else {
-                        out.push(badge(" NORMAL ", look.theme.border_focus));
+                        out.push(mode_badge(" NORMAL ", ModeBadge::Normal, look));
                     }
                     if !pending.is_empty() || arg.is_some() {
                         let mut typed = crate::keys::format_keys(pending);
@@ -2981,7 +3030,10 @@ fn slim(
             ),
             word,
         ),
-        Span::styled(pad(e.host.as_str(), 9), look.muted()),
+        Span::styled(
+            pad(&crate::nav::cut(e.host.as_str(), host_room(iw)), 9),
+            look.muted(),
+        ),
         Span::styled(
             pad_left(&age_s, 4),
             if e.cached() {

@@ -3742,6 +3742,21 @@ fn prune_closes_only_the_gone_panes_of_a_session_that_still_has_live_ones() {
     );
 }
 
+/// The footer's count leads with the icon set's blocked glyph, as the status line's
+/// does: `?` in the plain sets, the Nerd set's own mark.
+#[test]
+fn the_footer_count_wears_the_sets_blocked_glyph() {
+    let n = nav();
+    for icons in [IconSet::Unicode, IconSet::Ascii, IconSet::Nerd] {
+        let mark = icons.state(State::Blocked);
+        let line = mode_line_with(&n, icons, 80).text(80);
+        assert!(
+            line.contains(&format!("{mark} 2 need you")),
+            "{icons:?}: {line}"
+        );
+    }
+}
+
 /// Beside `? N need you`, where every hint still fits: what wants a look, never in
 /// the count. A narrow footer keeps its hints and drops these first.
 #[test]
@@ -3757,8 +3772,9 @@ fn the_footer_says_what_wants_a_look_beside_the_count_when_there_is_room() {
     for icons in [IconSet::Unicode, IconSet::Ascii, IconSet::Nerd] {
         let mid = mode_line_with(&n, icons, 40).text(40);
         let done = icons.state(State::Done);
+        let blocked = icons.state(State::Blocked);
         assert!(
-            mid.contains(&format!("? 2 need you {done}1")),
+            mid.contains(&format!("{blocked} 2 need you {done}1")),
             "{icons:?}: {mid}"
         );
         assert!(mid.contains("? keys") && mid.contains("]a next"), "{mid}");
@@ -5714,4 +5730,31 @@ fn the_nav_row_of_a_working_agent_spins_and_the_timer_runs_only_while_one_moves(
         .view(ProfileFilter::only(tde_core::Profile::Personal));
     n.set_data(d);
     assert!(!n.animating(), "every agent idle: no timer");
+}
+
+/// The nav's badges come from the one mode table: `NOR` the focus border's, `INS`
+/// the accent, and the close question the error colour.
+#[test]
+fn the_navs_mode_badges_come_from_the_one_table() {
+    use crate::view::ModeBadge::{Confirm, Insert, Normal};
+    let mut n = nav();
+    let badge = |n: &Nav| mode_line(n, 80).left.first().map(|s| s.tone);
+    assert_eq!(badge(&n), Some(Tone::Mode(Normal)));
+    n.key(Key::Char('/'));
+    assert_eq!(badge(&n), Some(Tone::Mode(Insert)));
+    n.key(Key::Esc);
+    let agent = n
+        .block(&id(SILENT_BLOCK))
+        .expect("cli")
+        .agents
+        .iter()
+        .find(|a| a.pane.is_some())
+        .expect("an agent with a pane")
+        .id
+        .as_str()
+        .to_owned();
+    on_agent(&mut n, SILENT_BLOCK, &agent);
+    n.key(Key::Char('x'));
+    assert!(n.confirm().is_some(), "x asks before it closes");
+    assert_eq!(badge(&n), Some(Tone::Mode(Confirm)));
 }

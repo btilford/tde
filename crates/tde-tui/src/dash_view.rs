@@ -40,7 +40,7 @@ use crate::focus::{self, FocusStyle, bottom, side, top};
 use crate::keys::{Action, format_keys};
 use crate::section::{Load, loading_spans, progress, spinner, spinner_now, status_spans};
 use crate::status_bar::{Tone, duration, quota_tone};
-use crate::view::{Look, age, badge, fit, spread, width};
+use crate::view::{Look, age, fit, spread, width};
 
 type Spans = Vec<Span<'static>>;
 
@@ -132,28 +132,31 @@ struct Detail {
     words: bool,
     quota_bar: bool,
     quota: bool,
+    blocked: bool,
     hosts: bool,
     updated: bool,
 }
 
 /// The summary line: counts, quota, hosts and the snapshot's age, as much as fits
 /// in `w` columns. Words go first, then the snapshot's age, the quota's bar, the
-/// quota, and the hosts; the counts always stay.
+/// time blocked on you, the quota, and the hosts; the counts always stay.
 pub fn summary(dash: &Dash, look: &Look, w: usize) -> Spans {
     let all = [
-        (true, true, true, true, true),
-        (false, true, true, true, true),
-        (false, true, true, true, false),
-        (false, false, true, true, false),
-        (false, false, false, true, false),
-        (false, false, false, false, false),
+        (true, true, true, true, true, true),
+        (false, true, true, true, true, true),
+        (false, true, true, true, true, false),
+        (false, false, true, true, true, false),
+        (false, false, true, false, true, false),
+        (false, false, false, false, true, false),
+        (false, false, false, false, false, false),
     ];
     let mut last = Vec::new();
-    for (words, quota_bar, quota, hosts, updated) in all {
+    for (words, quota_bar, quota, blocked, hosts, updated) in all {
         let d = Detail {
             words,
             quota_bar,
             quota,
+            blocked,
             hosts,
             updated,
         };
@@ -251,6 +254,18 @@ fn summary_at(dash: &Dash, look: &Look, d: &Detail) -> Spans {
             ));
         }
     }
+    if d.blocked
+        && let Some(secs) = m.blocked_today
+    {
+        out.push(sep(look));
+        let label = if d.words {
+            "blocked on you today "
+        } else {
+            "blocked "
+        };
+        out.push(Span::styled(label, look.muted()));
+        out.push(Span::raw(duration(secs)));
+    }
     if d.hosts && !m.hosts.is_empty() {
         out.push(sep(look));
         out.push(Span::styled("hosts", look.muted()));
@@ -325,7 +340,10 @@ fn footer(dash: &Dash, look: &Look, w: usize) -> Spans {
     let room = w.saturating_sub(width(&right) + 1);
     let mut last = Vec::new();
     for short in [false, true] {
-        let mut left = vec![Span::raw(" "), badge(" NOR ", look.theme.accent)];
+        let mut left = vec![
+            Span::raw(" "),
+            crate::view::mode_badge(" NOR ", crate::view::ModeBadge::Normal, look),
+        ];
         if !dash.pending().is_empty() {
             left.push(Span::raw("  "));
             left.push(Span::styled(
@@ -1599,7 +1617,10 @@ fn render_stacked(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) -> Hit
 
 /// The phone's footer: tap first, the keys after.
 fn phone_footer(dash: &Dash, look: &Look, w: usize) -> Spans {
-    let mut left = vec![Span::raw(" "), badge(" NOR ", look.theme.accent)];
+    let mut left = vec![
+        Span::raw(" "),
+        crate::view::mode_badge(" NOR ", crate::view::ModeBadge::Normal, look),
+    ];
     let mut hint = vec!["tap"];
     if dash
         .picked_entry()

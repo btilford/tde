@@ -219,6 +219,7 @@ fn fake_bar(config: &Config, filter: ProfileFilter) -> Result<Bar> {
     bar.suggestion = crate::suggest::sample(&config.actions).into_iter().next();
     // The count is the fake nav's own, over its own sample, so the two agree.
     let data = crate::nav::fake_data(filter).map_err(anyhow::Error::msg)?;
+    bar.blocked_today = data.blocked_today;
     bar.need_you = need_you(config, data, FAKE_NOW)?;
     Ok(bar)
 }
@@ -298,6 +299,7 @@ pub(crate) fn live_bar(
             branch_segments(&mut bar, &dir);
         }
     }
+    bar.blocked_today = data.blocked_today;
     bar.need_you = need_you(config, data, unix_now())?;
     bar.suggestion = suggestion;
     Ok((bar, problem))
@@ -494,6 +496,7 @@ fn to_json(bar: &Bar) -> Value {
         "health": bar.health.as_ref().map(|h| json!({"ok": h.ok, "label": h.label})),
         "quota": bar.quota.map(|q| json!({"percent": q.percent, "resets_in": q.resets_in})),
         "need_you": bar.need_you,
+        "blocked_today": bar.blocked_today,
         "suggestion": bar.suggestion.as_ref().map(|s| json!({
             "action": s.action,
             "event": s.event.name(),
@@ -774,5 +777,16 @@ mod tests {
         );
         assert_eq!(sgr(Color::Indexed(208)), "\x1b[38;5;208m");
         assert_eq!(sgr(Color::Ansi(9)), "\x1b[91m");
+    }
+
+    /// `--json` carries the seconds blocked on you today, for a bar that shows it
+    /// later: the sample's `1h 10m` is 4200.
+    #[test]
+    fn json_has_the_time_blocked_on_you_today() {
+        let bar = fake_bar(&Config::default(), ProfileFilter::ALL).expect("fake");
+        assert_eq!(bar.blocked_today, Some(4200));
+        assert_eq!(to_json(&bar)["blocked_today"], 4200);
+        // No log read: null, not zero.
+        assert!(to_json(&Bar::default())["blocked_today"].is_null());
     }
 }

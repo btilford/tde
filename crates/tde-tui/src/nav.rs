@@ -77,6 +77,10 @@ pub struct NavData {
     /// The actions suggested on events (`on:`), newest first: the footer offers
     /// the first on `!` ([`NavAction::Suggested`]).
     pub suggestions: Vec<Suggestion>,
+    /// The seconds today (the local day so far) that at least one agent waited on
+    /// you: the wall time, overlapping waits counted once. `None` where the event log
+    /// was not read (no host, or the read failed), `Some(0)` for a quiet day.
+    pub blocked_today: Option<i64>,
 }
 
 /// A pane's shell, from its hooks ([`tde_store`]'s `ShellCommand`): the shell's
@@ -4122,8 +4126,8 @@ pub enum Tone {
     Header,
     /// The cursor's bar.
     Bar,
-    /// The mode badge, `NOR` or `INS`.
-    Badge,
+    /// A mode badge (`NOR`, `INS`, `CLOSE?`), in the colour of its mode.
+    Mode(crate::view::ModeBadge),
     /// A padded button on the phone.
     Button,
     /// A glyph's color from the config (`icons.kinds`, `icons.programs`).

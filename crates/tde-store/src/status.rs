@@ -257,6 +257,16 @@ pub struct Statuses {
 impl Statuses {
     /// Replay `events` (any order; sorted here by time, stably).
     pub fn fold<'a>(events: impl IntoIterator<Item = &'a Event>) -> Self {
+        Self::fold_observed(events, |_, _, _| {})
+    }
+
+    /// [`Statuses::fold`], telling `observe` each time an event moves a status in or
+    /// out of the blocked phase: the key, whether it is blocked now, and when. An
+    /// event that leaves a status blocked (a second ask) is not reported.
+    pub fn fold_observed<'a>(
+        events: impl IntoIterator<Item = &'a Event>,
+        mut observe: impl FnMut(&str, bool, i64),
+    ) -> Self {
         let mut events: Vec<&Event> = events.into_iter().collect();
         events.sort_by_key(|e| e.at);
         let mut by_key: BTreeMap<String, Status> = BTreeMap::new();
@@ -301,7 +311,12 @@ impl Statuses {
             if e.cwd.is_some() {
                 s.cwd.clone_from(&e.cwd);
             }
+            let was = matches!(s.phase, Phase::Blocked { .. });
             s.apply(&e.signal, e.at);
+            let is = matches!(s.phase, Phase::Blocked { .. });
+            if was != is {
+                observe(&e.key(), is, e.at);
+            }
         }
         Self { by_key }
     }
