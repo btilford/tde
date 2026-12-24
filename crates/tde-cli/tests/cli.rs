@@ -378,6 +378,40 @@ fn theme_lists_icons_for_the_configured_set() {
     assert!(out.contains("  ? blocked"), "{out}");
 }
 
+/// `tde theme` shows what a token drawn in `default` really is: the body text, not the
+/// terminal's own foreground, as `tde theme --check` measures it. `text.body` is its
+/// own `#d0d0d0` here while the palette's foreground is `#e5e5e5`.
+#[test]
+fn theme_resolves_default_through_the_body_text() {
+    let dir = scratch("default-through-body");
+    let palette = dir.join("dark.json");
+    fs::write(&palette, palette_on("#000000", "#e5e5e5")).expect("write");
+    let path = dir.join("config.yaml");
+    fs::write(
+        &path,
+        "theme:\n  text:\n    body: \"#d0d0d0\"\n  status:\n    quiet: default\n",
+    )
+    .expect("write");
+    let o = tde(&[
+        "--config",
+        path.to_str().expect("utf-8"),
+        "theme",
+        "--palette",
+        palette.to_str().expect("utf-8"),
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    let row = |token: &str| {
+        out.lines()
+            .find(|l| l.starts_with(token))
+            .unwrap_or_else(|| panic!("no {token} row in\n{out}"))
+            .to_owned()
+    };
+    assert!(row("status.quiet").contains("#d0d0d0"), "{out}");
+    assert!(!row("status.quiet").contains("#e5e5e5"), "{out}");
+    assert!(row("text.body").contains("#d0d0d0"), "{out}");
+}
+
 /// Config that draws text in the palette's own foreground (`text.body: default`),
 /// so [`flat_palette`] makes every pair 1:1.
 const FLAT_TEXT: &str = "theme:\n  text:\n    body: default\n";
@@ -7795,7 +7829,7 @@ fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {
     else {
         return;
     };
-    let screen = t.wait_for("%0", "? 3 ");
+    let screen = t.wait_for("%0", "\u{f256} 3 ");
     assert!(screen.contains("lens host › project"), "{screen}");
     // Full: the deploy agent's permission card, inline, its command wrapped (under
     // the site project's heading, two columns in): the command starts on one row
@@ -7837,10 +7871,10 @@ fn nav_fake_lens_picker_and_filter_answer_their_keys() {
     let Some(t) = PrivateTmux::start_sized("navl", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    t.wait_for("%0", "? 3 ");
+    t.wait_for("%0", "\u{f256} 3 ");
     t.tmux(&["send-keys", "-t", "%0", "L"]);
     let screen = t.wait_for("%0", "esc close");
-    assert!(screen.contains("NOR  ? 3"), "{screen}");
+    assert!(screen.contains("NOR  \u{f256} 3"), "{screen}");
     assert!(screen.contains("LENSES"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "2"]);
     t.wait_for("%0", "? keys");
@@ -7871,7 +7905,7 @@ fn nav_fake_reply_sends_nothing_until_enter() {
         return;
     };
     // `NOR` is on the first frame too, before the snapshot: wait for the count.
-    t.wait_for("%0", "? 3 ");
+    t.wait_for("%0", "\u{f256} 3 ");
     // The first row is web's block, with one agent: r replies to it, once its
     // screen is read and shows no numbered menu.
     t.wait_for("%0", "r reply");
@@ -7927,7 +7961,7 @@ fn nav_reply_types_into_the_agents_pane_on_a_private_tmux() {
         &nav_cmd(&dir, ""),
     ]);
     // The first frame is drawn before the first snapshot lands: wait for it.
-    let screen = t.wait_for("%1", "? 1 need you");
+    let screen = t.wait_for("%1", "\u{f256} 1 need you");
     assert!(screen.contains("blocked"), "{screen}");
     // Focus on the agent's pane folds its card; back on the nav, it opens again
     // (the live source reports the nav's own pane as the focus, review R4).
@@ -8530,7 +8564,7 @@ fn nav_fake_paste_stays_in_the_reply_line() {
     else {
         return;
     };
-    t.wait_for("%0", "? 3 ");
+    t.wait_for("%0", "\u{f256} 3 ");
     t.tmux(&["set-buffer", "-b", "navp", "looks fine\r1"]);
     // A paste with no line open is dropped whole.
     t.tmux(&["paste-buffer", "-p", "-b", "navp", "-t", "%0"]);
@@ -8859,7 +8893,7 @@ fn nav_fake_bracket_a_steps_through_what_needs_you() {
     let Some(t) = PrivateTmux::start_sized("navc", &nav_cmd(&dir, "--fake"), 60) else {
         return;
     };
-    t.wait_for("%0", "? 3 need you");
+    t.wait_for("%0", "\u{f256} 3 need you");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
     t.wait_for("%0", "1 of 3 need you · site-deploy");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
@@ -9172,8 +9206,8 @@ fn status_line_drops_segments_as_the_width_shrinks() {
         (30, &at("30")),
         (16, &at("16")),
     ] {
-        // The fake nav's count: `tde nav --fake` shows `? 3 need you` too.
-        assert!(l.ends_with("? 3 need you  "), "{l}");
+        // The fake nav's count: `tde nav --fake` shows `3 need you`, led by the blocked glyph, too.
+        assert!(l.ends_with("\u{f256} 3 need you  "), "{l}");
         assert_eq!(l.width(), w, "{l}");
     }
     assert_eq!(at("5000").width(), 1000, "clamped");
@@ -9263,7 +9297,7 @@ fn status_never_sets_the_multiplexer_status_line() {
         .output()
         .expect("run tde");
     assert!(o.status.success(), "{}", stderr(&o));
-    assert!(stdout(&o).contains("? 0 need you"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("\u{f256} 0 need you"), "{}", stdout(&o));
     let log = fs::read_to_string(&log).expect("tde ran tmux at least once");
     let calls: Vec<Vec<&str>> = log
         .split("--\n")
@@ -9341,7 +9375,10 @@ fn status_with_nothing_focused_prints_only_the_count() {
         .output()
         .expect("run tde");
     assert!(o.status.success(), "{}", stderr(&o));
-    assert_eq!(stdout(&o), format!("{}? 0 need you \n", " ".repeat(27)));
+    assert_eq!(
+        stdout(&o),
+        format!("{}\u{f256} 0 need you \n", " ".repeat(27))
+    );
 }
 
 /// `tde layout ARGS` in a pane of a scratch home: TMUX comes from the private server.

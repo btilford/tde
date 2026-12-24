@@ -241,6 +241,9 @@ struct Glyphs {
     work: &'static str,
     good: &'static str,
     bad: &'static str,
+    /// What leads `N need you`: the set's blocked state glyph, so the count wears
+    /// the same mark as the agents it counts.
+    blocked: &'static str,
     quota: &'static str,
     reset: &'static str,
     sep: &'static str,
@@ -259,6 +262,7 @@ impl Glyphs {
             work: g.kind(EntityKind::WorkItem),
             good: g.state(State::Done),
             bad: g.state(State::Error),
+            blocked: g.state(State::Blocked),
             quota: match set {
                 IconSet::Nerd => "\u{f0e4}", // nf-fa-gauge (tachometer)
                 IconSet::Unicode => "◔",
@@ -506,12 +510,14 @@ pub const SUGGESTED_KEY: &str = "!";
 /// long one is cut, so the segment never pushes the count off the line.
 const SUGGESTED_NAME_MAX: usize = 16;
 
-/// `? N need you` (or `? N`): a chip, padded, while N > 0; muted at 0.
-fn need_span(n: usize, long: bool) -> Span {
+/// `? N need you` (or `? N`): a chip, padded, while N > 0; muted at 0. The `?` is the
+/// icon set's blocked glyph, which is `?` in the Unicode and ASCII sets.
+fn need_span(n: usize, long: bool, g: Glyphs) -> Span {
+    let mark = g.blocked;
     let text = if long {
-        format!("? {n} need you")
+        format!("{mark} {n} need you")
     } else {
-        format!("? {n}")
+        format!("{mark} {n}")
     };
     if n > 0 {
         Span::new(format!(" {text} "), Tone::Chip)
@@ -651,7 +657,7 @@ fn segments(bar: &Bar, stage: &Stage, g: Glyphs) -> (Vec<Vec<Span>>, Vec<Vec<Spa
             Span::new(format!(" {text}"), Tone::Plain),
         ]);
     }
-    right.push(vec![need_span(bar.need_you, stage.need_long)]);
+    right.push(vec![need_span(bar.need_you, stage.need_long, g)]);
     (left, right)
 }
 

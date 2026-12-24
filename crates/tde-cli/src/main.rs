@@ -2415,6 +2415,12 @@ fn render_theme(
     let _ = writeln!(out, "preset: {used}");
     let _ = writeln!(out, "palette: {palette_name}");
     let _ = writeln!(out, "colors: {depth_line}");
+    // `default` and `dim` as a foreground are drawn in `text.body`, not in the
+    // terminal's own foreground, as `Theme::similar_with` measures them.
+    let drawn = Palette {
+        foreground: theme.text.resolve(palette, Layer::Foreground),
+        ..palette.clone()
+    };
     for (token, color) in theme.tokens() {
         let layer = if token.starts_with("bg.") {
             Layer::Background
@@ -2432,7 +2438,7 @@ fn render_theme(
             out,
             "{token:<16} {:<14} {}{at_256}",
             color.to_string(),
-            color.resolve(palette, layer)
+            color.resolve(&drawn, layer)
         );
     }
     let _ = writeln!(out, "icons: {}", icons.name());
