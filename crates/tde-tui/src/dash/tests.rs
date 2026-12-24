@@ -1686,8 +1686,8 @@ fn a_cards_progress_bar_fills_in_the_accent() {
 }
 
 /// The summary line says how long you kept an agent waiting today, between the quota
-/// and the hosts, and `0m` for a quiet day. It is the first thing to go when the line
-/// is short, ahead of the quota's bar and the counts.
+/// and the hosts, and `0m` for a quiet day. It goes after the quota's bar and before
+/// the quota, and the counts always stay.
 #[test]
 fn the_summary_says_how_long_you_have_kept_an_agent_waiting_today() {
     let mut data = sample();
