@@ -118,7 +118,9 @@ pub fn lens_line(nav: &Nav, w: usize) -> NavLine {
     line(vec![seg(left, Tone::Plain)], right)
 }
 
-fn need_you(nav: &Nav, long: bool) -> Vec<Seg> {
+/// `? N need you`, where the `?` is the icon set's blocked glyph (`?` in the plain
+/// sets, the Nerd set's own mark): the count wears the mark of what it counts.
+fn need_you(nav: &Nav, icons: Glyphs, long: bool) -> Vec<Seg> {
     // Before the first snapshot there is no count to give, not a zero: the
     // spinner while it is read, a dash once it failed. No `?`, which is the help key.
     if nav.loading() || nav.failed().is_some() {
@@ -136,10 +138,11 @@ fn need_you(nav: &Nav, long: bool) -> Vec<Seg> {
     } else {
         Tone::Muted
     };
+    let mark = icons.state(tde_core::State::Blocked);
     let text = if long {
-        format!("? {n} need you")
+        format!("{mark} {n} need you")
     } else {
-        format!("? {n}")
+        format!("{mark} {n}")
     };
     vec![seg(text, tone)]
 }
@@ -288,7 +291,7 @@ pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine 
     // never in it: in words (`· 3 done`), in glyphs (` ✓3`), or not.
     let left = |long: bool, more: More| {
         let mut l = vec![badge.clone(), seg(" ", Tone::Plain)];
-        l.extend(need_you(nav, long));
+        l.extend(need_you(nav, icons, long));
         match more {
             More::Words => l.extend(wants_a_look(nav, icons, true)),
             More::Glyphs => l.extend(wants_a_look(nav, icons, false)),

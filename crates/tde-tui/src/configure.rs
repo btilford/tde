@@ -566,7 +566,7 @@ impl Configure {
     }
 
     /// A section's line in the list: its answers, short. Colors are summed up as one
-    /// palette first (`ANSI 16`), then the answers named (`nav full`), then the bare
+    /// palette first (`terminal colors`), then the answers named (`nav full`), then the bare
     /// ones; a choice adds its note (`tmux (found)`).
     pub fn summary(&self, section: usize) -> String {
         let Some(s) = self.form.sections.get(section) else {
@@ -602,9 +602,9 @@ impl Configure {
         parts.join(", ")
     }
 
-    /// The colors a section's [`Kind::Color`] answers need: `ANSI 16` while every
+    /// The colors a section's [`Kind::Color`] answers need: `terminal colors` while every
     /// one is unset or one of the 16 (or `default`, `dim`, `inverse`), `256 colors`
-    /// once one is `color16` or above, `custom RGB` once one is `#rrggbb`.
+    /// once one is `color16` or above, `RGB` once one is `#rrggbb`.
     fn palette(&self, s: &Section) -> Option<String> {
         let colors: Vec<&Question> = s
             .questions
@@ -627,7 +627,7 @@ impl Configure {
             })
             .max()
             .unwrap_or(0);
-        Some(["ANSI 16", "256 colors", "custom RGB"][depth].to_owned())
+        Some(["terminal colors", "256 colors", "RGB"][depth].to_owned())
     }
 
     fn question(&self, qi: usize) -> Option<&Question> {
@@ -1092,16 +1092,16 @@ mod tests {
         // zellij has no note; the prefix at C-b is not said; one color, unset.
         keys(&mut c, "l");
         assert_eq!(c.summary(0), "zellij");
-        assert_eq!(c.summary(2), "ANSI 16");
+        assert_eq!(c.summary(2), "terminal colors");
         keys(&mut c, "3iUC-a\n");
-        assert_eq!(c.summary(2), "ANSI 16, C-a");
+        assert_eq!(c.summary(2), "terminal colors, C-a");
         keys(&mut c, "GiUcolor208\n");
         assert_eq!(c.summary(2), "256 colors, C-a");
         keys(&mut c, "iU#102030\n");
-        assert_eq!(c.summary(2), "custom RGB, C-a");
-        // A color named among the 16 is still ANSI 16.
+        assert_eq!(c.summary(2), "RGB, C-a");
+        // A color named among the 16 still reads as terminal colors.
         keys(&mut c, "iUred\n");
-        assert_eq!(c.summary(2), "ANSI 16, C-a");
+        assert_eq!(c.summary(2), "terminal colors, C-a");
         // A section with no questions has nothing yet.
         let mut empty = form();
         empty.sections[1].questions.clear();

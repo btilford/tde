@@ -104,8 +104,8 @@ install and any answer that cannot be written. Each section's line in the list s
 its answers as the board does: `tmux (found)` (the multiplexer, and whether it is on
 the PATH), `nav full, ctx on`, `prefix a` (tde's sub-prefix; the multiplexer's prefix
 is added only when it is not `C-b`, the preset only when it is not `vi`), and for the
-theme the colors the answers need (`ANSI 16`; `256 colors` once one is `color16` or
-above; `custom RGB` once one is `#rrggbb`) and the icon set. Hosts and dispatch say
+theme the colors the answers need (`terminal colors`; `256 colors` once one is `color16` or
+above; `RGB` once one is `#rrggbb`) and the icon set. Hosts and dispatch say
 `nothing yet`. Under 120 columns the section list goes: a one-line strip of its marks
 (`3/10 layout ✓✓◔○○○○○○○`) heads the questions instead, and under 80 the preview moves
 below the questions.
@@ -1481,8 +1481,8 @@ counts them: `2 running, 1 done, 1 ended 12m ago` (running means working, idle o
 blocked on a host that answers). A bookmarked conversation stays
 listed in All and Bookmarks whatever its age; Agents holds only what is live. A portal left open
 re-reads the clock every 15 seconds, so rows age out and `(ended 12m)` moves. A typed search still matches every saved
-conversation, so older ones stay reachable; the tab counts show the whole set while
-you type.
+conversation, so older ones stay reachable; while you type, each tab counts the rows
+it holds that match, and the `n of total` on the search line reads against the whole set.
 
 ```yaml
 agents:

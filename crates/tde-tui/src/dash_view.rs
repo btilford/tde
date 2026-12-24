@@ -132,28 +132,31 @@ struct Detail {
     words: bool,
     quota_bar: bool,
     quota: bool,
+    blocked: bool,
     hosts: bool,
     updated: bool,
 }
 
 /// The summary line: counts, quota, hosts and the snapshot's age, as much as fits
 /// in `w` columns. Words go first, then the snapshot's age, the quota's bar, the
-/// quota, and the hosts; the counts always stay.
+/// time blocked on you, the quota, and the hosts; the counts always stay.
 pub fn summary(dash: &Dash, look: &Look, w: usize) -> Spans {
     let all = [
-        (true, true, true, true, true),
-        (false, true, true, true, true),
-        (false, true, true, true, false),
-        (false, false, true, true, false),
-        (false, false, false, true, false),
-        (false, false, false, false, false),
+        (true, true, true, true, true, true),
+        (false, true, true, true, true, true),
+        (false, true, true, true, true, false),
+        (false, false, true, true, true, false),
+        (false, false, true, false, true, false),
+        (false, false, false, false, true, false),
+        (false, false, false, false, false, false),
     ];
     let mut last = Vec::new();
-    for (words, quota_bar, quota, hosts, updated) in all {
+    for (words, quota_bar, quota, blocked, hosts, updated) in all {
         let d = Detail {
             words,
             quota_bar,
             quota,
+            blocked,
             hosts,
             updated,
         };
@@ -250,6 +253,18 @@ fn summary_at(dash: &Dash, look: &Look, d: &Detail) -> Spans {
                 look.muted(),
             ));
         }
+    }
+    if d.blocked
+        && let Some(secs) = m.blocked_today
+    {
+        out.push(sep(look));
+        let label = if d.words {
+            "blocked on you today "
+        } else {
+            "blocked "
+        };
+        out.push(Span::styled(label, look.muted()));
+        out.push(Span::raw(duration(secs)));
     }
     if d.hosts && !m.hosts.is_empty() {
         out.push(sep(look));

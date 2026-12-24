@@ -2673,7 +2673,7 @@ mod tests {
         assert_eq!(at("layout"), "nav full, ctx on");
         assert_eq!(at("keys"), "prefix a");
         // `theme.background` unset reads `auto`; Enter keeps it out of the file.
-        assert_eq!(at("theme"), "ANSI 16, icons nerd, background auto");
+        assert_eq!(at("theme"), "terminal colors, icons nerd, background auto");
         assert_eq!(at("dispatch"), "nothing yet");
     }
 

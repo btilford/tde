@@ -77,6 +77,10 @@ pub struct NavData {
     /// The actions suggested on events (`on:`), newest first: the footer offers
     /// the first on `!` ([`NavAction::Suggested`]).
     pub suggestions: Vec<Suggestion>,
+    /// The seconds today (the local day so far) that at least one agent waited on
+    /// you: the wall time, overlapping waits counted once. `None` where the event log
+    /// was not read (no host, or the read failed), `Some(0)` for a quiet day.
+    pub blocked_today: Option<i64>,
 }
 
 /// A pane's shell, from its hooks ([`tde_store`]'s `ShellCommand`): the shell's

@@ -1706,3 +1706,40 @@ fn the_dashboards_normal_badge_is_the_focus_borders_colour() {
         .expect("a NOR badge");
     assert_eq!(buf[(x, y)].fg, TuiColor::Indexed(33));
 }
+
+/// The summary line says how long you kept an agent waiting today, between the quota
+/// and the hosts, and `0m` for a quiet day. It goes after the quota's bar and before
+/// the quota, and the counts always stay.
+#[test]
+fn the_summary_says_how_long_you_have_kept_an_agent_waiting_today() {
+    let mut data = sample();
+    data.blocked_today = Some(70 * 60);
+    let wide = draw(&mut dash_of(&data), 180, 30);
+    let line = wide
+        .lines()
+        .find(|l| l.contains("need you") && l.contains("quota"))
+        .expect("the summary line");
+    assert!(line.contains("blocked on you today 1h10m"), "{line}");
+    let (q, b, h) = (
+        line.find("quota").unwrap_or(0),
+        line.find("blocked on you").unwrap_or(0),
+        line.find("hosts").unwrap_or(0),
+    );
+    assert!(q < b && b < h, "quota, blocked, hosts in order: {line}");
+    // A quiet day reads 0m: not a gap.
+    data.blocked_today = Some(0);
+    let zero = draw(&mut dash_of(&data), 180, 30);
+    assert!(zero.contains("blocked on you today 0m"), "{zero}");
+    // Nothing read: nothing said.
+    data.blocked_today = None;
+    let none = draw(&mut dash_of(&data), 180, 30);
+    assert!(!none.contains("blocked"), "{none}");
+    // A short line drops it and keeps the counts.
+    data.blocked_today = Some(70 * 60);
+    let narrow = draw(&mut dash_of(&data), 60, 30);
+    let line = narrow
+        .lines()
+        .find(|l| l.contains("need you"))
+        .expect("the counts stay");
+    assert!(!line.contains("blocked"), "{line}");
+}
