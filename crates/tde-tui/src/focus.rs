@@ -45,7 +45,7 @@ impl FocusStyle {
     /// The frame of a section, `focused` or not.
     pub fn of(theme: &Theme, focused: bool) -> Self {
         if !focused {
-            return Self::plain(Look::fg(theme.text_muted));
+            return Self::plain(Look::fg(theme.text_faint));
         }
         let fill = if theme.has_focus_fill() {
             Style::new().bg(tui_color(theme.bg_focus))
@@ -61,13 +61,13 @@ impl FocusStyle {
     }
 
     /// A section whose edges are shared with its neighbours (the date picker's):
-    /// the edges stay `text.muted` whatever has the focus, and only the inside
+    /// the edges stay `text.faint` whatever has the focus, and only the inside
     /// shows it, on `bg.focus` when `focused` and that is set. Name the section
     /// with [`Self::title`] of [`Self::of`].
     pub fn fill_only(theme: &Theme, focused: bool) -> Self {
         Self {
             fill: Self::of(theme, focused).fill,
-            ..Self::plain(Look::fg(theme.text_muted))
+            ..Self::plain(Look::fg(theme.text_faint))
         }
     }
 
@@ -218,6 +218,15 @@ mod tests {
 
     use super::*;
 
+    /// tde's own palette: its faint grey is not its muted one, so a frame drawn in the
+    /// wrong one shows.
+    fn preset() -> Theme {
+        use tde_core::theme::{Background, ColorDepth};
+        let t = Theme::tde(Background::Dark, ColorDepth::TrueColor);
+        assert_ne!(t.text_faint, t.text_muted);
+        t
+    }
+
     #[test]
     fn plain_is_its_border_and_nothing_else() {
         let edge = Style::new().fg(TuiColor::Magenta);
@@ -226,20 +235,20 @@ mod tests {
         assert_eq!(p.title, Style::new());
         assert_eq!(p.fill, Style::new());
         assert_eq!(
-            FocusStyle::of(&Theme::default(), false),
-            FocusStyle::plain(Look::fg(Theme::default().text_muted))
+            FocusStyle::of(&preset(), false),
+            FocusStyle::plain(Look::fg(preset().text_faint))
         );
     }
 
     #[test]
-    fn focused_is_border_focus_and_bold_unfocused_is_muted() {
-        let theme = Theme::default();
+    fn focused_is_border_focus_and_bold_unfocused_is_faint() {
+        let theme = preset();
         let on = FocusStyle::of(&theme, true);
         assert_eq!(on.border.fg, Some(tui_color(theme.border_focus)));
         assert_eq!(on.title.fg, Some(tui_color(theme.border_focus)));
         assert!(on.title.add_modifier.contains(Modifier::BOLD));
         let off = FocusStyle::of(&theme, false);
-        assert_eq!(off.border, Look::fg(theme.text_muted));
+        assert_eq!(off.border, Look::fg(theme.text_faint));
         assert_eq!(off.title, Style::new());
         assert_eq!(off.fill, Style::new());
     }
@@ -282,18 +291,18 @@ mod tests {
     }
 
     #[test]
-    fn fill_only_keeps_muted_edges_and_the_fill() {
+    fn fill_only_keeps_faint_edges_and_the_fill() {
         let theme = Theme {
             bg_focus: Color::Indexed(236),
-            ..Theme::default()
+            ..preset()
         };
         let on = FocusStyle::fill_only(&theme, true);
-        assert_eq!(on.border, Look::fg(theme.text_muted));
+        assert_eq!(on.border, Look::fg(theme.text_faint));
         assert_eq!(on.title, Style::new());
         assert_eq!(on.fill.bg, Some(TuiColor::Indexed(236)));
         assert_eq!(
             FocusStyle::fill_only(&theme, false),
-            FocusStyle::plain(Look::fg(theme.text_muted))
+            FocusStyle::plain(Look::fg(theme.text_faint))
         );
     }
 

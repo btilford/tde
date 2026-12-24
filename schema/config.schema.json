@@ -2445,6 +2445,17 @@
           ],
           "description": "Body text, and every token set to `default` or `dim` as a foreground.\nDefault: `color252` on a dark background, `color235` on a light one (see\n`theme.background`), an explicit color so tmux's inactive `window-style`\ncannot grey it. `default` draws the terminal's own foreground."
         },
+        "faint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Decoration only: frames, rules and the `·` and `│` between fields, never\ninformation. Fainter than `muted`; checked at 3:1, not 4.5:1. Default tde's\nown grey (`#6c6c78`, `#8a8a96` on a light background) at truecolor, otherwise\n`text.muted`; setting `text.muted` alone makes this follow it."
+        },
         "muted": {
           "anyOf": [
             {

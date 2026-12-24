@@ -157,11 +157,11 @@ pub fn render_which_key(w: &WhichKey, look: &Look, area: Rect, buf: &mut Buffer)
     let title = format!(" which-key · after prefix {} ", w.sub);
     put(
         vec![
-            Span::styled("╭─", look.muted()),
+            Span::styled("╭─", look.faint()),
             Span::styled(title.clone(), Style::new().add_modifier(Modifier::BOLD)),
             Span::styled(
                 format!("{}╮", "─".repeat(inner.saturating_sub(title.width() + 1))),
-                look.muted(),
+                look.faint(),
             ),
         ],
         buf,
@@ -169,16 +169,16 @@ pub fn render_which_key(w: &WhichKey, look: &Look, area: Rect, buf: &mut Buffer)
     for row in rows {
         let row = fit(row, inner);
         let gap = inner.saturating_sub(width(&row));
-        let mut line = vec![Span::styled("│", look.muted())];
+        let mut line = vec![Span::styled("│", look.faint())];
         line.extend(row);
         line.push(Span::raw(" ".repeat(gap)));
-        line.push(Span::styled("│", look.muted()));
+        line.push(Span::styled("│", look.faint()));
         put(line, buf);
     }
     put(
         vec![Span::styled(
             format!("╰{}╯", "─".repeat(inner)),
-            look.muted(),
+            look.faint(),
         )],
         buf,
     );
@@ -186,6 +186,7 @@ pub fn render_which_key(w: &WhichKey, look: &Look, area: Rect, buf: &mut Buffer)
 
 #[cfg(test)]
 mod tests {
+    use tde_core::theme::{Background, ColorDepth};
     use tde_core::{IconSet, Theme};
 
     use super::*;
@@ -232,6 +233,32 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn the_frame_is_faint_and_the_words_in_it_are_not() {
+        let theme = Theme::tde(Background::Dark, ColorDepth::TrueColor);
+        let look = Look::new(theme.clone(), IconSet::Unicode);
+        let area = Rect::new(0, 0, 100, 10);
+        let mut buf = Buffer::empty(area);
+        render_which_key(&sample(), &look, area, &mut buf);
+        let fg = |x, y| buf[(x, y)].style().fg;
+        let find = |sym: &str, next: &str| {
+            (0..100)
+                .flat_map(|x| (0..10).map(move |y| (x, y)))
+                .find(|&(x, y)| buf[(x, y)].symbol() == sym && buf[(x + 1, y)].symbol() == next)
+                .unwrap_or_else(|| panic!("`{sym}{next}` is drawn"))
+        };
+        let faint = look.faint().fg;
+        assert_ne!(faint, look.muted().fg, "the preset's two greys differ");
+        // The frame: the top-left corner, and the bottom-left one.
+        let (cx, cy) = find("╭", "─");
+        assert_eq!(fg(cx, cy), faint, "top-left corner");
+        let (bx, by) = find("╰", "─");
+        assert_eq!(fg(bx, by), faint, "bottom-left corner");
+        // The grid's words are not decoration.
+        let (x, y) = find("j", "u");
+        assert_ne!(fg(x, y), faint);
     }
 
     #[test]

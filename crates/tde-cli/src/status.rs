@@ -531,6 +531,7 @@ const fn tone_color(theme: &Theme, tone: Tone) -> Color {
     match tone {
         Tone::Plain => Color::Default,
         Tone::Muted => theme.text_muted,
+        Tone::Faint => theme.text_faint,
         Tone::Accent => theme.accent,
         Tone::Good => theme.status_done,
         Tone::Warn => theme.status_warn,

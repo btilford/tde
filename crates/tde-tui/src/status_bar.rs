@@ -200,8 +200,10 @@ fn env_text(label: &str, detail: Option<&str>) -> String {
 pub enum Tone {
     /// The default foreground.
     Plain,
-    /// `text.muted`: separators, labels, a quota well under its limit.
+    /// `text.muted`: labels, a quota well under its limit.
     Muted,
+    /// `text.faint`: the separators between segments, decoration only.
+    Faint,
     /// `accent`: the work item glyph.
     Accent,
     /// `status.done`: a green check.
@@ -565,7 +567,7 @@ fn segments(bar: &Bar, stage: &Stage, g: Glyphs) -> (Vec<Vec<Span>>, Vec<Vec<Spa
         let mut s = Vec::new();
         for (i, e) in bar.envs.iter().enumerate() {
             if i > 0 {
-                s.push(Span::new(g.env_sep, Tone::Muted));
+                s.push(Span::new(g.env_sep, Tone::Faint));
             }
             s.push(Span::new(g.env(&e.text), Tone::Plain));
         }
@@ -647,7 +649,7 @@ fn join(parts: Vec<Vec<Span>>, g: Glyphs) -> Vec<Span> {
     let mut out = Vec::new();
     for (i, p) in parts.into_iter().enumerate() {
         if i > 0 {
-            out.push(Span::new(format!(" {} ", g.sep), Tone::Muted));
+            out.push(Span::new(format!(" {} ", g.sep), Tone::Faint));
         }
         out.extend(p);
     }

@@ -563,6 +563,7 @@ fn style(tone: Tone, look: &Look) -> Style {
     match tone {
         Tone::Plain => Style::new(),
         Tone::Muted => look.muted(),
+        Tone::Faint => look.faint(),
         Tone::State(s) => look.state(s),
         Tone::Live(s) => look.live(s).1,
         Tone::Warn => look.warn(),
@@ -606,6 +607,7 @@ fn bar_span(s: crate::status_bar::Span, look: &Look) -> Span<'static> {
     let style = match s.tone {
         BarTone::Plain => Style::new(),
         BarTone::Muted => look.muted(),
+        BarTone::Faint => look.faint(),
         BarTone::Accent => look.accent(),
         BarTone::Good => look.state(State::Done),
         BarTone::Warn => look.warn(),

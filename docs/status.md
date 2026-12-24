@@ -117,8 +117,9 @@ ends at column 24.
 
 ## Look
 
-Colors are theme tokens: the work item glyph is `accent`, separators and labels
-`text.muted`, checks `status.done` and `status.error`. The quota bar is `text.muted`
+Colors are theme tokens: the work item glyph is `accent`, labels `text.muted`, the
+separators between segments `text.faint` (decoration, 3:1), checks `status.done` and
+`status.error`. The quota bar is `text.muted`
 below 75%, `status.warn` from 75% and `status.error` from 90%. While something
 needs you the count is a chip, reversed on `status.blocked`; at zero it is muted. From
 75% the quota percent takes the bar's warning color too, so the warning stays once the

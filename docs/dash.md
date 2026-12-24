@@ -219,7 +219,7 @@ The focused card or entry has a `▌` down its left edge as well as a focused fr
 bold name, so focus never rests on color alone. The focused card, or the "needs a decision" column
 while an entry has the focus, has its frame and title in `theme.border.focus`, and its
 inside on `theme.bg.focus` when that is set (a 256-color slot or RGB needs a
-256-color or truecolor terminal); the other frames are `theme.text.muted` (see
+256-color or truecolor terminal); the other frames are `theme.text.faint` (see
 [config.md](config.md#theme)). In the list, the grid and the phone the entries and
 the cards share one frame, so Tab shows on their headings instead: `NEEDS A
 DECISION` (on the phone, `NEEDS YOU` and `ERRORS`) and `WORK ITEMS`. The focused

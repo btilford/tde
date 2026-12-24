@@ -4106,6 +4106,8 @@ pub enum Tone {
     Plain,
     /// Quiet text.
     Muted,
+    /// Decoration only (`text.faint`): a rule, a guide.
+    Faint,
     /// A state's color.
     State(State),
     /// A state's glyph, drawn live: `Look::live` swaps in the spinner's frame for a

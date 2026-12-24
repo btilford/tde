@@ -97,10 +97,10 @@ fn side(line: Spans, look: &Look, w: usize) -> Spans {
     let inner = w.saturating_sub(4);
     let line = fit(line, inner);
     let pad = inner.saturating_sub(width(&line));
-    let mut out = vec![Span::styled("│ ", look.muted())];
+    let mut out = vec![Span::styled("│ ", look.faint())];
     out.extend(line);
     out.push(Span::raw(" ".repeat(pad)));
-    out.push(Span::styled(" │", look.muted()));
+    out.push(Span::styled(" │", look.faint()));
     out
 }
 

@@ -262,6 +262,11 @@ impl Look {
         Self::fg(self.theme.text_muted)
     }
 
+    /// Decoration only: a rule, a `│` or `·` between fields. Never information.
+    pub(crate) fn faint(&self) -> Style {
+        Self::fg(self.theme.text_faint)
+    }
+
     /// The `●` on rows in the selection: its own token, bold, so it never depends on
     /// telling two palette colors apart.
     fn selection(&self) -> Style {
@@ -792,7 +797,7 @@ pub fn render(
                 let mut l = fit(spans, list_w);
                 let pad_n = list_w.saturating_sub(width(&l));
                 l.push(Span::raw(" ".repeat(pad_n)));
-                l.push(Span::styled(" │ ", look.muted()));
+                l.push(Span::styled(" │ ", look.faint()));
                 l.extend(fit(panel.lines.get(i).cloned().unwrap_or_default(), side_w));
                 if let Some(hit) = hit {
                     portal
@@ -941,7 +946,7 @@ fn arranged(
             }
         }
     }
-    let rule = || vec![Span::styled("─".repeat(iw), look.muted())];
+    let rule = || vec![Span::styled("─".repeat(iw), look.faint())];
     let mut out: Vec<Vec<Span<'static>>> = Vec::new();
     if above > 0 {
         for i in 0..above {
@@ -982,14 +987,14 @@ fn arranged(
             let n = pane_w.saturating_sub(width(&cell));
             l.extend(cell);
             l.push(Span::raw(" ".repeat(n)));
-            l.push(Span::styled(" │ ", look.muted()));
+            l.push(Span::styled(" │ ", look.faint()));
         }
         let cell = fit(spans, list_w);
         let n = list_w.saturating_sub(width(&cell));
         l.extend(cell);
         if beside > 0 {
             l.push(Span::raw(" ".repeat(n)));
-            l.push(Span::styled(" │ ", look.muted()));
+            l.push(Span::styled(" │ ", look.faint()));
             l.extend(fit(
                 preview.lines.get(i).cloned().unwrap_or_default(),
                 beside,
@@ -1020,7 +1025,7 @@ fn header(portal: &Portal, look: &Look, w: usize) -> Vec<Span<'static>> {
     let down = e.hosts_with(HostStatus::Down).count();
     let loading = e.hosts_with(HostStatus::Loading).count();
     let need = portal.need_you();
-    let sep = Span::styled(" · ", look.muted());
+    let sep = Span::styled(" · ", look.faint());
     let mut alerts = Vec::new();
     if down > 0 {
         alerts.push(vec![Span::styled(
@@ -2024,7 +2029,7 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
                 let mut line = Vec::new();
                 for (i, a) in about.into_iter().enumerate() {
                     if i > 0 {
-                        line.push(Span::styled(" · ", look.muted()));
+                        line.push(Span::styled(" · ", look.faint()));
                     }
                     line.extend(a);
                 }
@@ -2616,9 +2621,9 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
     };
     let tw = title.width();
     p.lines.push(vec![
-        Span::styled("── ".to_owned(), look.muted()),
+        Span::styled("── ".to_owned(), look.faint()),
         Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
-        Span::styled("─".repeat(w.saturating_sub(tw + 3)), look.muted()),
+        Span::styled("─".repeat(w.saturating_sub(tw + 3)), look.faint()),
     ]);
     let menu = portal.menu_items();
     let items: Vec<(String, &str, Hit, Btn)> = match overlay {
@@ -2745,11 +2750,11 @@ fn which_key(portal: &Portal, look: &Look, w: usize) -> Panel {
         None => format!(" {} … ", crate::keys::format_keys(pending)),
     };
     p.lines.push(vec![
-        Span::styled("── ".to_owned(), look.muted()),
+        Span::styled("── ".to_owned(), look.faint()),
         Span::styled(title.clone(), look.accent().add_modifier(Modifier::BOLD)),
         Span::styled(
             "─".repeat(w.saturating_sub(title.width() + 3)),
-            look.muted(),
+            look.faint(),
         ),
     ]);
     let cw = 26.min(w);
@@ -2873,7 +2878,7 @@ fn lead(e: &Entry, matches: &[usize], sel: Sel, now: i64, look: &Look) -> Vec<Sp
     out.push(match e.shown_state() {
         // An answer sent or being checked: the agent no longer asks, so its row does
         // not keep the blocked glyph.
-        Some(_) if e.note.is_some() && !dim => Span::styled("·", on(look.muted())),
+        Some(_) if e.note.is_some() && !dim => Span::styled("·", on(look.faint())),
         // On the selected row the glyph is a chip of its own state color, kept by
         // `select` (reverse video of its color): bold alone does not show on a glyph.
         Some(s) if sel.cursor && !look.keeps_state_on_selected() => Span::styled(
@@ -3034,7 +3039,7 @@ fn rich(
         parts.push(vec![Span::styled(word.to_owned(), style)]);
     }
     let mut second = vec![bar(), Span::raw("      ")];
-    second.extend(join(parts, &Span::styled(" · ", look.muted())));
+    second.extend(join(parts, &Span::styled(" · ", look.faint())));
     let mut out = vec![first, fit(second, iw)];
     if let (true, Some(State::Blocked), Some(msg)) = (message, e.shown_state(), &e.message) {
         out.push(fit(
