@@ -1202,8 +1202,11 @@ icons:
   wins over it.
 - **Colors** are written as theme colors are (an ANSI name, `color0` to `color255`,
   a quoted `"#rrggbb"`). A glyph with no color of yours stays muted, as before.
-- **Claude** is drawn in its brand color, `"#d97757"`, unless `programs.claude.color`
-  says otherwise. tde knows no other agent's brand color.
+- **Claude's glyph** is drawn in its brand color, `"#d97757"`, unless
+  `programs.claude.color` says otherwise. tde knows no other agent's brand color. The
+  color is for the glyph: the short text label (`cl`) that stands in for a glyph is
+  drawn muted, or in the color you gave the program, never in the brand's. Clay sits
+  close to `status.warn` and `status.silent`, so on text it would read as a state.
 - **A glyph is one character, one cell**, so no column shifts. Anything else, or
   an unknown kind or state, is a config error that names the key.
 - **Logos** drawn as images keep their own colors; `agents.<name>.logo` still says

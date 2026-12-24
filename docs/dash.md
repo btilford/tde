@@ -95,7 +95,9 @@ Font glyphs by default):
 - **`next:`** is the first plan task that is open or active. A card with no open
   task has no `next:` line: the dashboard never makes up a step.
 - **Progress** is plan tasks done over all of them, as a bar and `done/total`, only
-  when there are tasks.
+  when there are tasks. The bar fills in the `accent`, not the `status.done` green: it
+  says how far, not that the work is well. The quota bar in the header is the same
+  until it warns (`status.warn` from 75%, `status.error` from 90%).
 
 A card's **state** is what it rolls up, by the rule the nav and the portal use
 (see [the nav's rows](nav.md#rows)): the most urgent of its agents that needs you

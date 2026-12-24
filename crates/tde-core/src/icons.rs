@@ -447,6 +447,16 @@ impl Glyphs {
             .and_then(|s| s.glyph.as_deref())
     }
 
+    /// A program's color the config gives it, never its brand's: for text, which the
+    /// brand color does not draw (only the glyph).
+    pub fn configured_program_color(self, program: &str) -> Option<Color> {
+        self.over
+            .programs
+            .get(program)
+            .and_then(|s| s.color)
+            .map(|c| c.for_depth(self.depth))
+    }
+
     /// A program's color: the config's, else its brand's for an agent tde knows.
     pub fn program_color(self, program: &str) -> Option<Color> {
         self.over

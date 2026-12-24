@@ -382,8 +382,9 @@ fn the_quota_bar_warns_as_it_fills() {
             .find(|s| s.text.contains('░') || s.text.contains('█'))
             .map(|s| s.tone)
     };
-    assert_eq!(at(10), Some(Tone::Muted));
-    assert_eq!(at(74), Some(Tone::Muted));
+    // The fill is the accent, neither a state nor grey, until it warns.
+    assert_eq!(at(10), Some(Tone::Accent));
+    assert_eq!(at(74), Some(Tone::Accent));
     assert_eq!(at(75), Some(Tone::Warn));
     assert_eq!(at(89), Some(Tone::Warn));
     assert_eq!(at(90), Some(Tone::Bad));
