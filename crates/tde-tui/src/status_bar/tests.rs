@@ -521,6 +521,9 @@ fn the_need_you_count_wears_the_sets_blocked_glyph() {
             got.trim_end().ends_with(&format!("{mark} 2 need you")),
             "{set:?}: {got:?}"
         );
+        // Too narrow for the chip: as much of `<mark> N` as fits, still the set's mark.
+        let tiny = plain(&fit(&full(), 4, set));
+        assert!(tiny.trim_start().starts_with(mark), "{set:?}: {tiny:?}");
         // Short or long, at every width, the count leads with the mark.
         for w in 9..=200 {
             let got = plain(&fit(&full(), w, set));

@@ -757,7 +757,7 @@ pub fn fit(bar: &Bar, w: usize, set: impl Into<tde_core::Glyphs>) -> Vec<Span> {
     }
     // Narrower than ` ? N `: as much of `? N` as fits.
     let n = bar.need_you;
-    let text = shorten(&format!("? {n}"), w, "");
+    let text = shorten(&format!("{} {n}", g.blocked), w, "");
     vec![Span::new(
         text,
         if n > 0 { Tone::Chip } else { Tone::Muted },
