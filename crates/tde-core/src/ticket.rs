@@ -629,7 +629,10 @@ fn drop_bad_activity(obj: &mut serde_json::Map<String, Value>) -> Vec<String> {
     entries.retain(|e| match Activity::deserialize(e) {
         Ok(_) => true,
         Err(why) => {
-            warnings.push(format!("an activity entry is skipped: {why}"));
+            warnings.push(format!(
+                "an activity entry is skipped: {}",
+                layout::printable(&why.to_string())
+            ));
             false
         }
     });
@@ -649,8 +652,8 @@ impl Ticket {
         id: &TicketId,
         source: &SourceConfig,
     ) -> Result<Self, TicketError> {
-        let v: Value =
-            serde_json::from_str(stdout).map_err(|e| TicketError::Invalid(e.to_string()))?;
+        let v: Value = serde_json::from_str(stdout)
+            .map_err(|e| TicketError::Invalid(layout::printable(&e.to_string())))?;
         let t = Self::from_value(v, Some(id), source)?;
         if &t.id != id {
             return Err(TicketError::WrongId {
@@ -690,15 +693,15 @@ impl Ticket {
                 .or_insert_with(|| Value::from(id.as_str().to_owned()));
         }
         let skipped = drop_bad_activity(obj);
-        let mut t: Self =
-            serde_json::from_value(v).map_err(|e| TicketError::Invalid(e.to_string()))?;
+        let mut t: Self = serde_json::from_value(v)
+            .map_err(|e| TicketError::Invalid(layout::printable(&e.to_string())))?;
         t.warnings = skipped;
         let mut seen = BTreeSet::new();
         for f in &t.fields {
             if !seen.insert(f.name.as_str()) {
                 return Err(TicketError::Invalid(format!(
                     "two fields are named `{}`",
-                    f.name
+                    layout::printable(&f.name)
                 )));
             }
         }
@@ -706,7 +709,7 @@ impl Ticket {
         source
             .layout
             .apply(&mut t)
-            .map_err(|e| TicketError::Invalid(e.to_string()))?;
+            .map_err(|e| TicketError::Invalid(layout::printable(&e.to_string())))?;
         Ok(t)
     }
 

@@ -99,8 +99,9 @@ fi
 exec awk -v id="$id" '
 BEGIN {
   d = "[0-9][0-9]"
-  # YYYY-MM-DD, then an optional THH:MM[:SS][.frac][Z|+HH:MM|-HH:MM].
-  stamp = d d "-" d "-" d "(T" d ":" d "(:" d "(\\.[0-9]+)?)?(Z|[+-]" d ":?" d ")?)?"
+  # YYYY-MM-DD, then an optional [T or space]HH:MM[:SS][.frac][Z|+HH:MM|-HH:MM], the
+  # shapes a tde Timestamp reads.
+  stamp = d d "-" d "-" d "([T ]" d ":" d "(:" d "(\\.[0-9]+)?)?(Z|[+-]" d ":?" d ")?)?"
 }
 function esc(s) {
   gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\t/, "\\t", s); gsub(/\r/, "", s)
@@ -218,9 +219,17 @@ body && inact && /^[-*] / {
     actor = (n >= 2) ? p[1] : "note"
     text = ""
     for (i = (n >= 2 ? 2 : 1); i <= n; i++) text = text (text == "" ? "" : " · ") p[i]
-  } else if (rest ~ /^(:|[ \t]+(—|–|-|:))([ \t]|$)/ || rest ~ /^[ \t]|^$/) {
-    # `date: text`, `date — text`, `date - text`, or `date text`.
-    sub(/^(:|[ \t]+(—|–|-|:))?[ \t]*/, "", rest)
+  } else if (rest ~ /^(:|[ \t]+(—|–|-|:))([ \t]|$)/) {
+    # `date: text`, `date — text`, `date - text`: a separator followed by a space.
+    sub(/^(:|[ \t]+(—|–|-|:))[ \t]*/, "", rest)
+    actor = "note"; text = rest
+  } else if (rest ~ /^:[^ \t]/) {
+    # `date:text`: a colon with no space is still the separator.
+    sub(/^:/, "", rest)
+    actor = "note"; text = rest
+  } else if (rest ~ /^[ \t]|^$/) {
+    # `date text`: only the blank is the separator, so `date -3 degrees` keeps its `-`.
+    sub(/^[ \t]+/, "", rest)
     actor = "note"; text = rest
   } else {
     # Something stuck to the date (`2026-01-311 x`): passed on as it is, so tde

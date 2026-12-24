@@ -986,3 +986,23 @@ fn only_activity_is_lenient() {
     assert!(e.contains("not a valid ticket"), "{e}");
     assert!(read(r#"{"activity": []}"#).expect("ok").warnings.is_empty());
 }
+
+/// What a source's output makes tde print, a skipped entry's warning and the
+/// "not a valid ticket" error, is cleared of control characters first: a source
+/// controls that text, and an escape sequence in it would drive the terminal.
+#[test]
+fn text_a_source_controls_is_printed_without_control_characters() {
+    // An unknown field name carrying an escape sequence: serde quotes it in the error.
+    let t = read(
+        "{\"title\": \"t\", \"activity\": [{\"time\": \"2026-01-01\", \"actor\": \"a\", \
+                  \"text\": \"b\", \"bad\\u001b[31mkey\": 1}]}",
+    )
+    .expect("the ticket loads");
+    assert!(t.activity.is_empty());
+    let w = t.warnings.join("\n");
+    assert!(w.contains("badkey") || w.contains("bad[31mkey"), "{w:?}");
+    assert!(!w.chars().any(char::is_control), "{w:?}");
+    // The error for output that is not a ticket.
+    let e = err("{\"title\": 1, \"bad\\u001b[31mkey\": 1}");
+    assert!(!e.chars().any(char::is_control), "{e:?}");
+}
