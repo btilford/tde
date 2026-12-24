@@ -2465,3 +2465,38 @@ fn the_brand_color_draws_the_glyph_and_not_the_label() {
     // A color the config gave the program still draws its label.
     assert_eq!(look.icons.configured_program_color("claude"), None);
 }
+
+/// A project on a host with a 37-character name (a CI runner's), in the one-line
+/// row the preview leaves room for: the name column keeps its room and the host label is cut, with an
+/// ellipsis, instead of squeezing the name to a bare `…`.
+#[test]
+fn a_long_host_label_gives_way_before_the_project_name_does() {
+    let long = "runner-abc123-project-53-concurrent-0";
+    let h = HostId::new(long);
+    let host = Item::new(
+        ItemId::host(&h),
+        long,
+        h.clone(),
+        Profile::Personal,
+        Detail::host(true),
+    );
+    let project = Item::new(
+        ItemId::local_project(&h, "/path/to/src/long-project-name"),
+        "long-project-name",
+        h,
+        Profile::Personal,
+        Detail::Project { remote: None },
+    );
+    let g = Graph::build([host, project]).expect("graph");
+    let mut p = Portal::new(Entries::build(&g), FAKE_NOW);
+    p.handle(Key::Esc);
+    p.handle(Key::Char('P'));
+    p.preview = true;
+    let s = draw(&mut p, 70, 24);
+    let (_, line) = line_with(&s, "long-project-name");
+    assert!(line.contains('…'), "the host label is cut: {line}");
+    assert!(!line.contains(long), "{line}");
+    // Roomy, the host reads whole.
+    let s = draw(&mut p, 200, 24);
+    line_with(&s, long);
+}
