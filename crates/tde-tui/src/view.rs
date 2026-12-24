@@ -223,6 +223,38 @@ impl Look {
         }
     }
 
+    /// An agent's slot with its program's whole name (`claude`, not `cl`), padded to
+    /// `wide` cells and a space, so the column after it lines up. A logo, or a glyph
+    /// the config gave the program, stays what it is: the name only stands in for the
+    /// label. `wide` 0 is the plain slot.
+    pub(crate) fn agent_spelled(&self, program: &str, wide: usize) -> Vec<Span<'static>> {
+        if wide == 0 || !self.spellable(program) {
+            return self.agent(program);
+        }
+        let style = self
+            .icons
+            .configured_program_color(program)
+            .map_or_else(|| self.muted(), Self::fg);
+        vec![Span::styled(format!("{program:<wide$} "), style)]
+    }
+
+    /// The widest name among `programs` that [`Look::agent_spelled`] would write out,
+    /// or 0 when none would be (every one has a logo or a glyph), or all are empty.
+    pub(crate) fn spelled_width<'a>(&self, programs: impl Iterator<Item = &'a str>) -> usize {
+        programs
+            .filter(|p| self.spellable(p))
+            .map(|p| p.chars().count())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Whether the slot for `program` is text: no logo, no configured glyph, and a name.
+    fn spellable(&self, program: &str) -> bool {
+        !program.is_empty()
+            && self.slots.id(program).is_none()
+            && self.icons.program(program).is_none()
+    }
+
     /// [`Look::agent`] muted, for a leftover's row: a glyph or label in the muted
     /// style; a logo as it is, which has no muted form.
     pub(crate) fn agent_muted(&self, program: &str) -> Vec<Span<'static>> {

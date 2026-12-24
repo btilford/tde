@@ -1474,6 +1474,13 @@ Ghostty) is not done yet.
 
 ## Agents
 
+An agent's program is drawn in a two-cell slot: its logo, a glyph from `icons.programs`,
+or a text label. The label is the two letters `cl`, `he`, `op`, `pi` in the portal's
+rows; the context sidebar's Agents tab and the History list spell the whole name
+(`claude`) when the rows still fit with it, padded so the names after it line up, and
+go back to the two letters when a row of the sidebar would overflow, or a History list is
+under 64 columns wide. A logo or a glyph is never replaced by the name.
+
 The Agents tab, and the agent rows in All, list what is live: agents running in a
 pane now, plus saved conversations whose last activity is within `agents.live_window`
 (default `1h`). An ended one reads `(ended 12m)` and resumes on Enter. The header

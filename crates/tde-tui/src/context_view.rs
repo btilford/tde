@@ -184,9 +184,7 @@ fn ticket(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
         if !s.agents().is_empty() {
             out.push(Vec::new());
             out.push(heading("AGENTS", None, look, w));
-            for a in s.agents() {
-                out.push(agent_row(a, s.now(), look, w));
-            }
+            out.extend(agent_rows(s.agents(), s.now(), look, w));
         }
         return out;
     }
@@ -370,7 +368,9 @@ fn links(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     out
 }
 
-fn agent_row(a: &crate::context::AgentRow, now: i64, look: &Look, w: usize) -> Spans {
+/// One agent's row: the left and right halves, before they are spread to a width.
+/// `wide` is the width the program's name is spelled to, 0 for the two-letter slot.
+fn agent_parts(a: &crate::context::AgentRow, now: i64, look: &Look, wide: usize) -> (Spans, Spans) {
     // A leftover in a removed worktree: no state glyph, muted, the nav's words for
     // it. Its program's icon stays, muted too, so a named row still says which.
     if a.gone {
@@ -381,13 +381,12 @@ fn agent_row(a: &crate::context::AgentRow, now: i64, look: &Look, w: usize) -> S
         let mut left = vec![Span::raw("  ")];
         left.extend(look.agent_muted(&a.program));
         push_after_icon(&mut left, a.label(), look.muted());
-        return spread(
+        return (
             left,
             vec![Span::styled(
                 format!("{}{when}", crate::nav::GONE),
                 look.muted(),
             )],
-            w,
         );
     }
     let st = a.state.unwrap_or(State::Quiet);
@@ -396,7 +395,7 @@ fn agent_row(a: &crate::context::AgentRow, now: i64, look: &Look, w: usize) -> S
         Span::raw(" "),
     ];
     let mut left = left;
-    left.extend(look.agent(&a.program));
+    left.extend(look.agent_spelled(&a.program, wide));
     if let Some(n) = &a.name {
         push_after_icon(&mut left, n, Style::new());
     }
@@ -404,11 +403,36 @@ fn agent_row(a: &crate::context::AgentRow, now: i64, look: &Look, w: usize) -> S
         .changed_at
         .map(|t| format!(" {}", age(now, t)))
         .unwrap_or_default();
-    spread(
+    (
         left,
         vec![Span::styled(format!("{}{when}", st.name()), look.state(st))],
-        w,
     )
+}
+
+/// The agents' rows, `w` columns wide. Each program is spelled out (`claude`) when
+/// every row still fits with it, and all of them keep the two-letter slot when any
+/// would overflow, so the names stay in one column either way.
+pub(crate) fn agent_rows(
+    agents: &[crate::context::AgentRow],
+    now: i64,
+    look: &Look,
+    w: usize,
+) -> Vec<Spans> {
+    let wide = look.spelled_width(agents.iter().map(|a| a.program.as_str()));
+    let spelled: Vec<(Spans, Spans)> = agents
+        .iter()
+        .map(|a| agent_parts(a, now, look, wide))
+        .collect();
+    let fits = spelled.iter().all(|(l, r)| width(l) + width(r) < w);
+    let parts = if fits || wide == 0 {
+        spelled
+    } else {
+        agents
+            .iter()
+            .map(|a| agent_parts(a, now, look, 0))
+            .collect()
+    };
+    parts.into_iter().map(|(l, r)| spread(l, r, w)).collect()
 }
 
 /// `text` after an agent's icon, a space apart: a glyph comes padded, a two-letter
@@ -429,8 +453,9 @@ fn agents(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
         look,
         w,
     ));
-    for a in s.agents() {
-        out.push(agent_row(a, s.now(), look, w));
+    let rows = agent_rows(s.agents(), s.now(), look, w);
+    for (a, row) in s.agents().iter().zip(rows) {
+        out.push(row);
         // What it is working on, by its title, above where it runs: in italics,
         // so it does not read as a second heading, and left out when it only
         // repeats the work item's title.
