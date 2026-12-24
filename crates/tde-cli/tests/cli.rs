@@ -4618,6 +4618,60 @@ fn the_markdown_example_is_a_working_source() {
     assert!(stderr(&o).contains("no note for NOPE-1"), "{}", stderr(&o));
 }
 
+/// An activity line's separator is taken only as a separator: a `-` or `:` stuck to
+/// the text is the text's (`date -3 degrees`), a colon with no space is still a
+/// separator (`date:text`), and the time of day may follow a space as well as a `T`.
+#[cfg(unix)]
+#[test]
+fn the_vault_example_strips_an_activity_separator_only_when_it_is_one() {
+    let dir = scratch("vault-separators");
+    fs::create_dir_all(dir.join("Tasks")).expect("tasks");
+    fs::write(
+        dir.join("Tasks").join("t1.md"),
+        "---\ntitle: T\nstatus: Project.todo\n---\n# T\n\n## Activity Log\n\
+         - 2026-01-05 -3 degrees overnight\n\
+         - 2026-01-03:colon without a space\n\
+         - 2026-01-08 14:30 a time after a space\n\
+         - 2026-01-08T09:00 a time after a T\n\
+         - 2026-01-09 — an em dash\n\
+         - 2026-01-10: a colon\n\
+         - 2026-01-11 - a hyphen\n\
+         - 2026-01-12 plain\n",
+    )
+    .expect("note");
+    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let o = std::process::Command::new(format!("{root}/examples/ticket-sources/vault-ticket"))
+        .arg(&dir)
+        .arg("t1")
+        .output()
+        .expect("run vault-ticket");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    let got: Vec<(String, String)> = v["activity"]
+        .as_array()
+        .expect("activity")
+        .iter()
+        .map(|a| {
+            (
+                a["time"].as_str().unwrap_or_default().to_owned(),
+                a["text"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    let want = [
+        ("2026-01-05", "-3 degrees overnight"),
+        ("2026-01-03", "colon without a space"),
+        ("2026-01-08 14:30", "a time after a space"),
+        ("2026-01-08T09:00", "a time after a T"),
+        ("2026-01-09", "an em dash"),
+        ("2026-01-10", "a colon"),
+        ("2026-01-11", "a hyphen"),
+        ("2026-01-12", "plain"),
+    ]
+    .map(|(a, b)| (a.to_owned(), b.to_owned()));
+    assert_eq!(got, want);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_vault_example_reads_stories_operon_tasks_and_wiki_pages() {

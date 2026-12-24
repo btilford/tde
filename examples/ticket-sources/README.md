@@ -108,10 +108,13 @@ a file named `<id>.md`. A note outside `Archive/` wins, and dot directories
   and assignee (`assignee:` or `assigned_to:`);
 - the description, acceptance criteria (an `## Acceptance` section, or every
   checkbox, for Operon subtasks) and an `## Activity Log`. An activity line starts
-  with a date or a date-time (`2026-01-31`, `2026-01-31T09:30`, optionally with
-  seconds, `Z` or `+01:00`), then either `· actor · text` or one of `: `, ` — `,
-  ` - ` and the text, with `note` as the actor. A line whose date is not a real one
-  (`2026-13-45: x`) is skipped by tde with a warning; the rest of the note loads;
+  with a date or a date-time (`2026-01-31`, `2026-01-31T09:30` or `2026-01-31 09:30`,
+  optionally with seconds, `Z` or `+01:00`), then either `· actor · text` or one of
+  `:`, ` — `, ` - ` and the text, with `note` as the actor. A separator counts only
+  when it is followed by a space (or the colon by anything): `2026-01-05 -3 degrees`
+  keeps its `-3`. tde skips an activity entry that is not valid, for any reason (a
+  date that is not a real one such as `2026-13-45: x`, a missing actor, an unknown
+  key), with a warning; the rest of the note loads;
 - `mr:` and `url:` links, and `[[wiki links]]` in `epic:`, `depends_on:`,
   `sources:` and the other relationship keys;
 - points, estimate, area, due, updated and tags.
