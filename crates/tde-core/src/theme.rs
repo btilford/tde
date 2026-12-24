@@ -2657,6 +2657,42 @@ mod tests {
         );
     }
 
+    /// The near-same-color check resolves `dim` as the foreground halfway to the
+    /// background (as the contrast check does), so `default` against `dim` has a real
+    /// distance on a real palette. It once read 0 (both as the foreground), which made
+    /// `status.idle` and `status.quiet` warn "distance 0" on tde's own defaults.
+    #[test]
+    fn default_and_dim_are_far_apart_on_a_real_palette_and_do_not_warn() {
+        for bg in [Background::Dark, Background::Light] {
+            let palette = Palette::stand_in(bg);
+            let fg = |c: Color| c.resolve(&palette, Layer::Foreground);
+            let distance = fg(Color::Default).delta_e(fg(Color::Dim));
+            assert!(
+                distance >= SIMILAR_DELTA_E,
+                "{bg:?}: default and dim are {distance:.1} apart"
+            );
+            // Dim is the midpoint the contrast check models, not the foreground.
+            assert_eq!(
+                fg(Color::Dim),
+                palette.foreground.blend_half(palette.background),
+                "{bg:?}"
+            );
+            assert_ne!(fg(Color::Dim), fg(Color::Default), "{bg:?}");
+            // With the defaults, idle (default) and quiet (dim) are not reported, on
+            // any depth of the preset: neither as a warning nor as a note.
+            for depth in [ColorDepth::Indexed256, ColorDepth::TrueColor] {
+                let theme = Theme::tde(bg, depth);
+                let all = theme.similar_with(&palette, &[]);
+                assert!(
+                    !all.iter().any(|w| {
+                        [w.a, w.b].contains(&"status.idle") && [w.a, w.b].contains(&"status.quiet")
+                    }),
+                    "{bg:?} {depth:?}: {all:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn similar_colors_warn_naming_both_tokens() {
         let warnings = alike(Theme::default().similar(&inverted()));
