@@ -1479,8 +1479,8 @@ counts them: `2 running, 1 done, 1 ended 12m ago` (running means working, idle o
 blocked on a host that answers). A bookmarked conversation stays
 listed in All and Bookmarks whatever its age; Agents holds only what is live. A portal left open
 re-reads the clock every 15 seconds, so rows age out and `(ended 12m)` moves. A typed search still matches every saved
-conversation, so older ones stay reachable; the tab counts show the whole set while
-you type.
+conversation, so older ones stay reachable; while you type, each tab counts the rows
+it holds that match, and the `n of total` on the search line reads against the whole set.
 
 ```yaml
 agents:
