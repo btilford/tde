@@ -278,6 +278,8 @@ pub struct DashModel {
     pub decisions: Vec<Decision>,
     /// [`DashModel::decisions`] per attention level: the column's section counts.
     pub decision_counts: Counts,
+    /// How long you kept an agent waiting today ([`NavData::blocked_today`]), seconds.
+    pub blocked_today: Option<i64>,
 }
 
 /// The rows of a view at any depth, each once, in order.
@@ -630,6 +632,7 @@ impl DashModel {
             quota,
             decisions,
             decision_counts: Counts(decision_counts),
+            blocked_today: data.blocked_today,
         }
     }
 }
