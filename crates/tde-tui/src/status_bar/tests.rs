@@ -510,3 +510,29 @@ fn the_separators_are_faint_and_the_labels_muted() {
     assert_eq!(tone_of("│"), Some(Tone::Faint), "{spans:?}");
     assert_eq!(tone_of("quota"), Some(Tone::Muted), "{spans:?}");
 }
+
+/// `? N need you` leads with the icon set's blocked glyph, as the agents it counts
+/// do: `?` in the plain sets, the Nerd set's own mark.
+#[test]
+fn the_need_you_count_wears_the_sets_blocked_glyph() {
+    for set in [IconSet::Unicode, IconSet::Ascii, IconSet::Nerd] {
+        let mark = set.state(tde_core::State::Blocked);
+        let got = plain(&fit(&full(), 120, set));
+        assert!(
+            got.trim_end().ends_with(&format!("{mark} 2 need you")),
+            "{set:?}: {got:?}"
+        );
+        // Too narrow for the chip: as much of `<mark> N` as fits, still the set's mark.
+        let tiny = plain(&fit(&full(), 4, set));
+        assert!(tiny.trim_start().starts_with(mark), "{set:?}: {tiny:?}");
+        // Short or long, at every width, the count leads with the mark.
+        for w in 9..=200 {
+            let got = plain(&fit(&full(), w, set));
+            let t = got.trim_end();
+            assert!(
+                t.ends_with(&format!("{mark} 2 need you")) || t.ends_with(&format!("{mark} 2")),
+                "{set:?} {w}: {got:?}"
+            );
+        }
+    }
+}
