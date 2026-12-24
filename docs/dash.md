@@ -42,7 +42,7 @@ tde-dashboard-dispatch, Metrics: tde-dashboard-metrics).
 ## The summary line
 
 ```text
-? 3 need you  ◔ 2 working  ◌ 1 silent  ✓ 1 done  ✗ 1 error │ quota ████░░░░ 62% ↻4h12m │ hosts ● ● ◔ ✗ │ updated now
+? 3 need you  ◔ 2 working  ◌ 1 silent  ✓ 1 done  ✗ 1 error │ quota ████░░░░ 62% ↻4h12m │ blocked on you today 1h10m │ hosts ● ● ◔ ✗ │ updated now
 ```
 
 - **Counts** are reporters per attention level, not cards: every agent at its
@@ -63,13 +63,19 @@ tde-dashboard-dispatch, Metrics: tde-dashboard-metrics).
 - **Quota** shows only when a source reports one. The sample has one; a real
   machine has no quota source yet (story tde-status-quota-source), so the segment
   is left out rather than shown empty.
+- **Blocked on you today** is how long you kept an agent waiting since local
+  midnight: the wall time during which at least one agent was blocked on you, so
+  three agents waiting through the same ten minutes count ten. It comes from the
+  event log (the last two days of it), a wait still open counts up to now, and a
+  quiet day reads `0m`. Where the log cannot be read the segment is left out.
 - **Hosts** are one dot each, the local one first: `●` up (or local), `◔` still
   loading, `✗` down.
 - **updated** is the age of the snapshot shown. Snapshots are read every five
   seconds, the nav's way, so the two agree on every agent.
 
 As the screen narrows, the words go first (`✓ 1` for `✓ 1 done`; `need you` stays),
-then `updated`, the quota's bar, the quota, and the hosts. The counts always stay.
+then `updated`, the quota's bar, the time blocked on you, the quota, and the hosts.
+The counts always stay.
 
 ## Cards
 
