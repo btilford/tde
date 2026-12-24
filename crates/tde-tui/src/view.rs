@@ -291,6 +291,13 @@ impl Look {
         Self::fg(self.theme.accent)
     }
 
+    /// The tab that is open, on every surface: the accent, bold and underlined, so it
+    /// reads as the current one without the fill a selected row has.
+    pub(crate) fn active_tab(&self) -> Style {
+        self.accent()
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    }
+
     /// A highlighted class's style: its `syntax.*` token; a heading in the accent,
     /// bold; strong text bold.
     pub(crate) fn syntax(&self, class: Class) -> Style {
@@ -1190,10 +1197,9 @@ fn tabs(
             let n = crate::portal_feed::pending_mark(look, portal.parts(), m)
                 .map_or_else(|| portal.count(m).to_string(), str::to_owned);
             if m == portal.mode() {
-                // In brackets, so it never reads as the selected row's fill; the
-                // same width as the plain tab, so nothing moves.
-                let s = look.selected().add_modifier(Modifier::BOLD);
-                out.push(Span::styled(format!("[{label} {n}]"), s));
+                // In brackets and the tab style, so it never reads as the selected
+                // row's fill; the same width as the plain tab, so nothing moves.
+                out.push(Span::styled(format!("[{label} {n}]"), look.active_tab()));
             } else {
                 out.push(Span::styled(format!(" {label} "), look.muted()));
                 out.push(Span::raw(format!("{n} ")));

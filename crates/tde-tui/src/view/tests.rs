@@ -112,15 +112,19 @@ fn narrow_tabs_use_glyphs_not_abbreviations() {
 }
 
 #[test]
-fn the_current_tab_is_filled_and_follows_gt() {
+fn the_current_tab_is_underlined_and_follows_gt() {
     let mut p = personal();
     p.handle(Key::Esc);
     type_str(&mut p, "gt");
     let buf = draw_buf(&mut p, 80, 24);
     let s = lines(&buf);
     let (y, _) = line_with(&s, "Sessions 5");
-    assert!(filled(cell_at(&buf, &s, y, "Sessions")));
-    assert!(!filled(cell_at(&buf, &s, y, "All")));
+    let on = cell_at(&buf, &s, y, "Sessions");
+    assert_eq!(on.fg, TuiColor::Magenta, "the accent");
+    assert!(on.modifier.contains(Modifier::BOLD | Modifier::UNDERLINED));
+    assert!(!filled(on), "a tab is not a selected row's fill");
+    let off = cell_at(&buf, &s, y, "All");
+    assert!(!off.modifier.contains(Modifier::UNDERLINED));
 }
 
 #[test]
@@ -1342,9 +1346,9 @@ fn the_selected_row_draws_muted_and_status_text_in_text_selected() {
     // Off the selection the status keeps its color.
     let (y, _) = line_with(&s, "cl · host-a · done");
     assert_eq!(cell_at(&buf, &s, y, "done").fg, TuiColor::Green);
-    // The active mode tab reads the same way.
+    // The active mode tab is not on the fill: it keeps the accent.
     let (y, _) = line_with(&s, "All 10");
-    assert_eq!(cell_at(&buf, &s, y, "All").fg, TuiColor::White);
+    assert_eq!(cell_at(&buf, &s, y, "All").fg, TuiColor::Magenta);
 }
 
 #[test]
@@ -1591,12 +1595,12 @@ fn the_selected_rows_state_is_bold_and_the_active_tab_bracketed() {
             .modifier
             .contains(Modifier::BOLD)
     );
-    // The active tab is in brackets, so it never reads as a selected row.
+    // The active tab is in brackets and the tab style, so it never reads as a selected row.
     let (y, _) = line_with(&s, "[All 10]");
     assert!(
         cell_at(&buf, &s, y, "All")
             .modifier
-            .contains(Modifier::BOLD)
+            .contains(Modifier::BOLD | Modifier::UNDERLINED)
     );
     // The selected row's state glyph is a chip of its own color.
     let (y, _) = line_with(&s, "? ◆ api-refactor");

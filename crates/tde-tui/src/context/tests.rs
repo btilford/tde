@@ -1193,3 +1193,34 @@ fn a_key_keys_context_unbinds_does_nothing() {
     s.key(Key::Char('r'));
     assert!(s.take_refresh());
 }
+
+/// The open tab in the sidebar is in the accent, bold and underlined; the next one is not.
+#[test]
+fn the_open_sidebar_tab_is_the_accent_bold_and_underlined() {
+    use ratatui::style::{Color as TuiColor, Modifier};
+    let s = grouped();
+    let theme = Theme {
+        accent: tde_core::Color::Indexed(201),
+        ..Theme::default()
+    };
+    let area = Rect::new(0, 0, 42, 30);
+    let mut buf = Buffer::empty(area);
+    render_context(&s, &Look::new(theme, IconSet::Unicode), area, &mut buf);
+    let row = |y: u16| {
+        (0..42)
+            .map(|x| buf[(x, y)].symbol().to_owned())
+            .collect::<String>()
+    };
+    let y = (0..30)
+        .find(|&y| row(y).contains("[Ticket]"))
+        .expect("the tab row");
+    let col = |needle: &str| u16::try_from(row(y).find(needle).expect("a tab")).expect("a column");
+    let on = &buf[(col("[Ticket]") + 1, y)];
+    assert_eq!(on.fg, TuiColor::Indexed(201));
+    assert!(on.modifier.contains(Modifier::BOLD | Modifier::UNDERLINED));
+    assert!(
+        !buf[(col("Checks"), y)]
+            .modifier
+            .contains(Modifier::UNDERLINED)
+    );
+}
