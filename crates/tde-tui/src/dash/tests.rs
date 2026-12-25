@@ -1743,3 +1743,36 @@ fn the_summary_says_how_long_you_have_kept_an_agent_waiting_today() {
         .expect("the counts stay");
     assert!(!line.contains("blocked"), "{line}");
 }
+
+/// The open tab on the dashboard, at full width and in the phone list, is in the
+/// accent, bold and underlined, as the portal's and the sidebar's are; the others are
+/// plain and muted.
+#[test]
+fn the_open_dash_tab_is_the_accent_bold_and_underlined() {
+    use ratatui::style::{Color as TuiColor, Modifier};
+    let theme = Theme {
+        accent: tde_core::Color::Indexed(201),
+        ..Theme::default()
+    };
+    for (w, h) in [(120, 30), (50, 40)] {
+        let mut d = dash_of(&sample());
+        let (buf, rows) = drawn_in(&mut d, theme.clone(), w, h);
+        let y = rows
+            .iter()
+            .position(|r| r.contains("[Overview]"))
+            .expect("the tab row");
+        let col = |needle: &str| {
+            let byte = rows[y].find(needle).expect("a tab");
+            u16::try_from(rows[y][..byte].chars().count()).expect("a column")
+        };
+        let row = u16::try_from(y).expect("a row");
+        let on = &buf[(col("[Overview]") + 1, row)];
+        assert_eq!(on.fg, TuiColor::Indexed(201), "at {w}");
+        assert!(
+            on.modifier.contains(Modifier::BOLD | Modifier::UNDERLINED),
+            "at {w}"
+        );
+        let off = &buf[(col("Review"), row)];
+        assert!(!off.modifier.contains(Modifier::UNDERLINED), "at {w}");
+    }
+}
