@@ -408,7 +408,7 @@ see [layouts.md](layouts.md#unfocused-panes).
   shifts ANSI 7 and 8 (some invert them), and the cached and quiet rows it colors
   say their state in a word as well.
 - `bg.selected` (default: the preset's tint at truecolor, else `inverse`) is the
-  selected row's fill, also used by the active mode tab, the current button of a
+  selected row's fill, also used by the current button of a
   sheet and the armed chip of the dashboard. One style everywhere: the portal's and
   history's rows, the actions sheet, the nav's rows and the dashboard's focused
   card are on it, with `▌` in `accent` at the left edge. On the tint the row keeps

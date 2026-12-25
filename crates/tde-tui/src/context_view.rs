@@ -588,10 +588,7 @@ fn tab_bar(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     let mut used = 0;
     for t in s.tabs() {
         let item = if Some(&t) == cur.as_ref() {
-            Span::styled(
-                format!("[{}]", s.label(&t)),
-                look.accent().add_modifier(Modifier::BOLD),
-            )
+            Span::styled(format!("[{}]", s.label(&t)), look.active_tab())
         } else {
             Span::styled(s.label(&t), look.muted())
         };

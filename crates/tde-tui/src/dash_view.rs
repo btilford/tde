@@ -318,10 +318,7 @@ fn tab_bar(dash: &Dash, look: &Look, gap: &str) -> Spans {
             out.push(Span::raw(gap.to_owned()));
         }
         if t == dash.tab() {
-            out.push(Span::styled(
-                format!("[{}]", t.label()),
-                look.accent().add_modifier(Modifier::BOLD),
-            ));
+            out.push(Span::styled(format!("[{}]", t.label()), look.active_tab()));
         } else {
             out.push(Span::styled(t.label(), look.muted()));
         }
@@ -1706,7 +1703,7 @@ fn render_phone(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) -> Hits 
         body.hits.push((0, x, x + label.len(), DashHit::Tab(t)));
         x += label.len() + 1;
         tabs.push(if i == at {
-            Span::styled(label, look.accent().add_modifier(Modifier::BOLD))
+            Span::styled(label, look.active_tab())
         } else {
             Span::styled(label, look.muted())
         });
