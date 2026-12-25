@@ -288,6 +288,13 @@ fn header(label: &str, count: usize, look: &Look, iw: usize) -> Spans {
     l
 }
 
+/// From this list width the agent's name is spelled out (`claude`) in a row, to
+/// [`SPELLED_WIDE`] cells, the longest of the four known (`opencode`); below it the
+/// two-letter slot keeps the room for the title. At this width, with the project
+/// column, the time and the count, the title still has about 25 cells.
+const SPELLED_MIN_WIDTH: usize = 64;
+const SPELLED_WIDE: usize = 8;
+
 /// One conversation: mark, agent, project, name, then the time and message count.
 fn row(portal: &Portal, e: &Entry, sel: Sel, look: &Look, iw: usize) -> Spans {
     let h = portal.history();
@@ -318,7 +325,16 @@ fn row(portal: &Portal, e: &Entry, sel: Sel, look: &Look, iw: usize) -> Spans {
     left.extend(
         e.program
             .as_deref()
-            .map(|p| look.agent(p))
+            .map(|p| {
+                look.agent_spelled(
+                    p,
+                    if iw >= SPELLED_MIN_WIDTH {
+                        SPELLED_WIDE
+                    } else {
+                        0
+                    },
+                )
+            })
             .unwrap_or_default(),
     );
     left.push(Span::raw("  "));

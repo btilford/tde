@@ -460,19 +460,17 @@ fn a_stale_copy_is_marked_and_r_asks_for_a_refresh() {
 }
 
 #[test]
-fn the_agents_tab_draws_each_agent_in_the_two_cell_slot() {
+fn the_agents_tab_spells_the_program_when_it_fits_and_a_logo_takes_the_slot() {
     use crate::graphics::{Slots, placeholder_cells};
     let s = sidebar_on(&refactor_pane()).with_tab(Tab::Agents);
+    // At the 42-column default `claude` fits, so the label is not abbreviated.
     let text = draw(&s, 42, 20);
     assert!(
         text.lines()
-            .any(|l| l.contains(" cl") && l.contains("blocked")),
+            .any(|l| l.contains(" claude") && l.contains("blocked")),
         "{text}"
     );
-    assert!(
-        !text.contains("claude"),
-        "the slot replaces the name: {text}"
-    );
+    assert!(!text.lines().any(|l| l.contains(" cl ")), "{text}");
 
     let id = 0x0100_0005;
     let area = Rect::new(0, 0, 42, 20);
@@ -1192,6 +1190,55 @@ fn a_key_keys_context_unbinds_does_nothing() {
     let mut s = sidebar_on(&refactor_pane());
     s.key(Key::Char('r'));
     assert!(s.take_refresh());
+}
+
+fn agent(program: &str, name: Option<&str>) -> AgentRow {
+    AgentRow {
+        program: program.to_owned(),
+        state: Some(tde_core::State::Working),
+        changed_at: None,
+        place: String::new(),
+        title: None,
+        name: name.map(str::to_owned),
+        gone: false,
+    }
+}
+
+fn row_texts(agents: &[AgentRow], w: usize) -> Vec<String> {
+    let look = Look::new(Theme::default(), IconSet::Unicode);
+    crate::context_view::agent_rows(agents, FAKE_NOW, &look, w)
+        .iter()
+        .map(|r| r.iter().map(|s| s.content.as_ref()).collect::<String>())
+        .collect()
+}
+
+/// A program is spelled out while every row still fits, padded so the names after it
+/// stay in one column; when one row would overflow, all go back to the two-letter slot.
+#[test]
+fn agents_are_spelled_while_every_row_fits_and_abbreviated_when_one_overflows() {
+    let fit = row_texts(
+        &[agent("claude", Some("fix")), agent("pi", Some("docs"))],
+        30,
+    );
+    assert!(fit[0].contains("claude fix"), "{fit:?}");
+    assert!(fit[1].contains("pi     docs"), "{fit:?}");
+    let col = |s: &str, n: &str| s.find(n).expect("the name");
+    assert_eq!(col(&fit[0], "fix"), col(&fit[1], "docs"), "{fit:?}");
+    // The second row is too long spelled; the first, which would fit, goes short too.
+    let tight = row_texts(
+        &[
+            agent("claude", Some("fix")),
+            agent("opencode", Some("review-the-api")),
+        ],
+        30,
+    );
+    assert!(tight[0].contains("cl fix"), "{tight:?}");
+    assert!(tight[1].contains("op review-the-api"), "{tight:?}");
+    assert!(
+        !tight
+            .iter()
+            .any(|r| r.contains("claude") || r.contains("opencode"))
+    );
 }
 
 /// The open tab in the sidebar is in the accent, bold and underlined; the next one is not.

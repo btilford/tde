@@ -1566,3 +1566,26 @@ fn dots_leave_a_home_as_written_but_a_link_then_dots_lands_where_the_kernel_does
     assert!(dir.join("notes.md").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A conversation's agent is spelled out (`claude`) in a row 64 columns wide or more,
+/// the list beside the preview at 120 included, and keeps the two-letter slot in a
+/// narrow one, where the title needs the room.
+#[test]
+fn a_history_row_spells_the_agent_when_it_is_wide_enough() {
+    let mut p = portal();
+    let agent_cells = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| l.contains("claude") || l.contains(" cl "))
+            .map(str::to_owned)
+            .collect()
+    };
+    let wide = draw(&mut p, 120, 30);
+    assert!(!agent_cells(&wide).is_empty(), "{wide}");
+    assert!(
+        agent_cells(&wide).iter().all(|l| l.contains("claude")),
+        "{wide}"
+    );
+    let narrow = draw(&mut p, 50, 30);
+    assert!(!narrow.contains("claude"), "{narrow}");
+    assert!(narrow.contains(" cl "), "{narrow}");
+}
