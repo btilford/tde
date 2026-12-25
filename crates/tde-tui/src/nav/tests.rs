@@ -58,9 +58,20 @@ fn look() -> Look {
 
 /// The nav drawn at `w` x `h`, as text.
 fn screen(nav: &mut Nav, w: u16, h: u16) -> String {
+    screen_in(nav, &look(), w, h)
+}
+
+/// The nav drawn with motion off: a working agent shows the set's still glyph, not a
+/// spinner frame of the process's clock, so two screens drawn a moment apart can be
+/// compared whole.
+fn still_screen(nav: &mut Nav, w: u16, h: u16) -> String {
+    screen_in(nav, &look().with_motion(false), w, h)
+}
+
+fn screen_in(nav: &mut Nav, look: &Look, w: u16, h: u16) -> String {
     let area = Rect::new(0, 0, w, h);
     let mut buf = Buffer::empty(area);
-    render_nav(nav, &look(), area, &mut buf);
+    render_nav(nav, look, area, &mut buf);
     let mut out = String::new();
     for y in 0..h {
         let mut line = String::new();
@@ -3813,12 +3824,16 @@ fn the_footer_says_what_wants_a_look_beside_the_count_when_there_is_room() {
 #[test]
 fn the_status_line_sits_above_the_footer_without_its_own_count() {
     let mut n = nav();
-    let without = screen(&mut n, 42, 20);
+    let without = still_screen(&mut n, 42, 20);
     n.set_bar(Some(crate::status_bar::Bar {
         need_you: 2,
         ..crate::status_bar::Bar::default()
     }));
-    assert_eq!(screen(&mut n, 42, 20), without, "only a count: no row");
+    assert_eq!(
+        still_screen(&mut n, 42, 20),
+        without,
+        "only a count: no row"
+    );
 
     n.set_bar(Some(crate::status_bar::Bar {
         work: Some("Routing ADR".to_owned()),
