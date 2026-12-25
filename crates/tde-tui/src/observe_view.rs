@@ -881,6 +881,30 @@ mod tests {
             .join("\n")
     }
 
+    /// The picker's badges come from the one mode table: `NOR` the focus border's,
+    /// `INS` (while the search is typed) the accent.
+    #[test]
+    fn the_pickers_mode_badges_come_from_the_one_table() {
+        use ratatui::style::Color as TuiColor;
+        let theme = Theme {
+            accent: tde_core::Color::Indexed(201),
+            border_focus: tde_core::Color::Indexed(33),
+            ..Theme::default()
+        };
+        let look = Look::new(theme, IconSet::Unicode);
+        let fg = |o: &Observe, word: &str| {
+            let area = Rect::new(0, 0, 100, 20);
+            let mut buf = Buffer::empty(area);
+            render_observe(o, &look, area, &mut buf);
+            crate::view::badge_fg(&buf, word)
+        };
+        let mut o = picker();
+        assert_eq!(fg(&o, "NOR"), Some(TuiColor::Indexed(33)));
+        o.key(crate::keys::Key::Char('/'));
+        assert_eq!(o.input(), &crate::observe::Input::Search);
+        assert_eq!(fg(&o, "INS"), Some(TuiColor::Indexed(201)));
+    }
+
     fn picker() -> Observe {
         let mut o = Observe::new("api", Some("my-host"), None, Vec::new());
         o.answer(up(

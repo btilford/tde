@@ -1282,6 +1282,19 @@ pub(crate) fn mode_badge(text: &str, mode: ModeBadge, look: &Look) -> Span<'stat
     badge(text, mode.color(&look.theme))
 }
 
+/// Test helper: the foreground of the first cell of `word` in `buf`, the way a render
+/// test asks which colour a mode badge was drawn in.
+#[cfg(test)]
+pub(crate) fn badge_fg(buf: &ratatui::buffer::Buffer, word: &str) -> Option<ratatui::style::Color> {
+    let n = word.chars().count() as u16;
+    (0..buf.area.height).find_map(|y| {
+        (0..buf.area.width.saturating_sub(n)).find_map(|x| {
+            let at: String = (0..n).map(|i| buf[(x + i, y)].symbol()).collect();
+            (at == word).then(|| buf[(x, y)].fg)
+        })
+    })
+}
+
 pub(crate) fn badge(name: &str, color: Color) -> Span<'static> {
     Span::styled(
         name.to_owned(),

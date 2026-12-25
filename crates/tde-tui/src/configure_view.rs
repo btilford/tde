@@ -1093,6 +1093,23 @@ mod tests {
             .collect()
     }
 
+    /// The form's `NOR` is the focus border's colour, as the portal's NORMAL is.
+    #[test]
+    fn the_forms_normal_badge_is_the_focus_borders_colour() {
+        let theme = Theme {
+            accent: Color::Indexed(201),
+            border_focus: Color::Indexed(33),
+            ..Theme::default()
+        };
+        let c = Configure::new(form(), false);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 150, 24));
+        render_configure(&c, &Look::new(theme, IconSet::Unicode), buf.area, &mut buf);
+        assert_eq!(
+            crate::view::badge_fg(&buf, "NOR"),
+            Some(ratatui::style::Color::Indexed(33))
+        );
+    }
+
     /// Drawn without the drafter: what the first frame shows while the worker drafts.
     fn raw_screen(c: &Configure, w: u16, h: u16) -> String {
         let look = Look::new(Theme::default(), IconSet::Unicode).with_motion(false);
