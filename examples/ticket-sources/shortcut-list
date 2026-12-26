@@ -1,0 +1,58 @@
+#!/bin/sh
+# shortcut-list: the `list` command of the Shortcut ticket source. It prints your open
+# stories as a JSON array for `tde dash`, in the format of `tde ticket schema`.
+#
+#   shortcut-list [SEARCH OPERATOR...]
+#
+# Without arguments it lists the stories you own that are not done or archived:
+# `owner:%self% !is:done !is:archived`. Arguments replace that query; they are
+# Shortcut search operators, passed to `short search` as they are (`%self%` is your
+# mention name). Needs `short` and `jq` on PATH, and `shortcut-ticket` next to this
+# script (or `SHORTCUT_TICKET` naming it). `SHORT` and `JQ` name other binaries,
+# `SHORTCUT_LIST_MAX` caps the stories (default 50).
+#
+# It finds the story numbers with `short search`, then maps each one through
+# `shortcut-ticket`, so a story reads the same in the list and in the sidebar. A
+# story that cannot be fetched is left out, and says so on stderr. Auth is `short`'s
+# own: `short install`, or `SHORTCUT_API_TOKEN` in the environment.
+set -eu
+
+short=${SHORT:-short}
+jq=${JQ:-jq}
+max=${SHORTCUT_LIST_MAX:-50}
+here=$(dirname "$0")
+ticket=${SHORTCUT_TICKET:-$here/shortcut-ticket}
+case $max in
+  "" | *[!0-9]*)
+    echo "shortcut-list: SHORTCUT_LIST_MAX is not a number: $max" >&2
+    exit 2
+    ;;
+esac
+for tool in "$short" "$jq" "$ticket"; do
+  if ! command -v "$tool" >/dev/null 2>&1 && [ ! -x "$tool" ]; then
+    echo "shortcut-list: $tool is not on PATH" >&2
+    exit 1
+  fi
+done
+
+if [ $# -eq 0 ]; then
+  set -- 'owner:%self%' '!is:done' '!is:archived'
+fi
+if ! found=$("$short" search -q -f '%i' "$@" </dev/null); then
+  echo "shortcut-list: short could not search" >&2
+  exit 1
+fi
+
+# One story number per line; anything else `short` prints is dropped.
+ids=$(printf '%s\n' "$found" | sed -n 's/^[[:space:]]*#\{0,1\}\([0-9][0-9]*\)[[:space:]]*$/\1/p' | head -n "$max")
+
+out=$(mktemp)
+trap 'rm -f "$out"' EXIT
+for n in $ids; do
+  if one=$("$ticket" "sc-$n" </dev/null); then
+    printf '%s\n' "$one" >>"$out"
+  else
+    echo "shortcut-list: left out sc-$n: it could not be fetched" >&2
+  fi
+done
+"$jq" -s '.' "$out"

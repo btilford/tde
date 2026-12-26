@@ -4853,6 +4853,52 @@ fn the_shortcut_example_maps_a_story() {
     assert!(!o.status.success());
 }
 
+/// The list script finds the open stories with `short search`, maps each through
+/// `shortcut-ticket`, and leaves out one that cannot be fetched.
+#[cfg(unix)]
+#[test]
+fn the_shortcut_list_maps_each_story_and_leaves_out_one_it_cannot_fetch() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if !have_jq() {
+        return;
+    }
+    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let dir = scratch("shortcut-list");
+    let fake = dir.join("short");
+    // `search` prints three story numbers (one noise line); `story 125` fails.
+    fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\ncase $1 in\n  search) printf '#123\\n  124 \\nloading\\n#125\\n' ;;\n  story) [ \"$2\" = 125 ] && exit 1; cat '{root}/examples/ticket-sources/fixtures/shortcut-story.json' ;;\nesac\n"
+        ),
+    )
+    .expect("fake");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let o = spawn(format!("{root}/examples/ticket-sources/shortcut-list"))
+        .env("SHORT", &fake)
+        .output()
+        .expect("run");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    let ids: Vec<_> = v
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|t| t["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(ids, ["sc-123", "sc-124"], "{}", stdout(&o));
+    assert_eq!(v[0]["title"], "Paint the bikeshed");
+    assert!(stderr(&o).contains("left out sc-125"), "{}", stderr(&o));
+    // A cap of one keeps only the first.
+    let o = spawn(format!("{root}/examples/ticket-sources/shortcut-list"))
+        .env("SHORT", &fake)
+        .env("SHORTCUT_LIST_MAX", "1")
+        .output()
+        .expect("run");
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    assert_eq!(v.as_array().map(Vec::len), Some(1));
+}
+
 #[cfg(unix)]
 #[test]
 fn the_jira_example_maps_an_issue_with_document_format_text() {

@@ -144,6 +144,21 @@ the workflow state, owners, tasks as acceptance criteria, comments, pull and mer
 requests, the epic as parent, and story links as blocks, blocked by and related.
 Auth is `short`'s own (`short install` or `SHORTCUT_API_TOKEN`). It needs `jq`.
 
+To show your open stories on `tde dash`, add the list command next to it:
+
+```yaml
+    - name: shortcut
+      command: ~/bin/shortcut-ticket
+      list: [~/bin/shortcut-list]
+```
+
+`shortcut-list` runs `short search` for the stories you own that are not done or
+archived (`owner:%self% !is:done !is:archived`), then maps each through
+`shortcut-ticket`, up to `SHORTCUT_LIST_MAX` (50). Pass Shortcut search operators as
+arguments to change the query, for example `list: [~/bin/shortcut-list, 'team:core',
+'!is:done']`. Keep it next to `shortcut-ticket`, or set `SHORTCUT_TICKET`. A story it
+cannot fetch is left out and named on stderr.
+
 ### `jira-ticket`: Jira issues
 
 ```yaml
