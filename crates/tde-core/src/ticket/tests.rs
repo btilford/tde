@@ -1055,12 +1055,12 @@ fn a_setting_key_must_be_lowercase_and_not_name_a_secret() {
             .to_string()
     };
     let e = err(serde_json::json!({"Team": "core"}));
-    assert!(e.contains("`Team` is not a valid key"), "{e}");
+    assert!(e.contains("`Team` is not a valid key"));
     let e = err(serde_json::json!({"1team": "core"}));
-    assert!(e.contains("`1team` is not a valid key"), "{e}");
+    assert!(e.contains("`1team` is not a valid key"));
     for k in ["token", "api_token", "client_secret", "password", "api_key"] {
         let e = err(serde_json::json!({ k: "x" }));
-        assert!(e.contains("looks like a secret"), "{k}: {e}");
+        assert!(e.contains("looks like a secret"), "{k} was not refused");
     }
     // A word that only contains one is fine.
     tickets_with_settings(serde_json::json!({"keyboard": "us", "monkey": "x"}))
