@@ -2148,6 +2148,13 @@
           "$ref": "#/$defs/Span",
           "default": "10s",
           "description": "How long the command may run before it is killed, for example `10s` (the\ndefault)."
+        },
+        "write": {
+          "description": "The command that changes a ticket (`tde ticket state`, `tde ticket comment`):\nthe program, then its arguments, argv only and never `{id}` (the id is in the\nrequest). It reads one [`WriteRequest`] as JSON on standard input and prints the\nupdated ticket in the ticket format, or exits non-zero with a reason on\nstandard error. Empty: the source is read-only.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
