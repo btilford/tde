@@ -2005,6 +2005,24 @@
         }
       ]
     },
+    "Setting": {
+      "anyOf": [
+        {
+          "description": "`true` or `false`.",
+          "type": "boolean"
+        },
+        {
+          "description": "A whole number, such as a project id.",
+          "format": "int64",
+          "type": "integer"
+        },
+        {
+          "description": "Text.",
+          "type": "string"
+        }
+      ],
+      "description": "One value in a source's `settings`: text, a whole number or a boolean."
+    },
     "Side": {
       "description": "The edge of the window a pane goes on.",
       "oneOf": [
@@ -2118,6 +2136,13 @@
         "name": {
           "description": "The source's name, unique: `tde ticket show --source NAME`.",
           "type": "string"
+        },
+        "settings": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Setting"
+          },
+          "description": "Values the source's scripts read, such as a workspace, team or project. tde\ndoes not interpret them: each is passed to `command` and `list` as the\nenvironment variable `TDE_SETTING_<KEY>`, and the whole map as `TDE_SETTINGS`\n(JSON). Keys are lowercase (`a-z`, `0-9`, `_`); values are text, whole numbers\nor booleans. Never put a token here: keep it in the tool's own auth.",
+          "type": "object"
         },
         "timeout": {
           "$ref": "#/$defs/Span",

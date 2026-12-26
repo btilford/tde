@@ -1006,3 +1006,64 @@ fn text_a_source_controls_is_printed_without_control_characters() {
     let e = err("{\"title\": 1, \"bad\\u001b[31mkey\": 1}");
     assert!(!e.chars().any(char::is_control), "{e:?}");
 }
+
+fn tickets_with_settings(settings: serde_json::Value) -> TicketsConfig {
+    serde_json::from_value(serde_json::json!({
+        "sources": [{"name": "s", "command": "show-ticket", "settings": settings}]
+    }))
+    .expect("the config parses")
+}
+
+#[test]
+fn settings_become_environment_variables_and_one_json_map() {
+    let t = tickets_with_settings(serde_json::json!(
+        {"team": "core", "project": 12345, "dry_run": false}
+    ));
+    t.validate().expect("valid");
+    let env = t.sources[0].env();
+    let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    assert_eq!(get("TDE_SETTING_TEAM"), Some("core"));
+    assert_eq!(get("TDE_SETTING_PROJECT"), Some("12345"));
+    assert_eq!(get("TDE_SETTING_DRY_RUN"), Some("false"));
+    assert_eq!(
+        get("TDE_SETTINGS"),
+        Some(r#"{"dry_run":false,"project":12345,"team":"core"}"#)
+    );
+    // None set: the run's environment is untouched.
+    assert!(SourceConfig::new("s", "show-ticket").env().is_empty());
+}
+
+#[test]
+fn a_setting_that_is_a_list_or_a_map_is_a_config_error() {
+    for bad in [
+        serde_json::json!({"team": ["a"]}),
+        serde_json::json!({"team": {"a": 1}}),
+    ] {
+        let r: Result<TicketsConfig, _> = serde_json::from_value(serde_json::json!({
+            "sources": [{"name": "s", "command": "c", "settings": bad}]
+        }));
+        assert!(r.is_err(), "a non-scalar setting is refused");
+    }
+}
+
+#[test]
+fn a_setting_key_must_be_lowercase_and_not_name_a_secret() {
+    let err = |settings| {
+        tickets_with_settings(settings)
+            .validate()
+            .expect_err("refused")
+            .to_string()
+    };
+    let e = err(serde_json::json!({"Team": "core"}));
+    assert!(e.contains("`Team` is not a valid key"));
+    let e = err(serde_json::json!({"1team": "core"}));
+    assert!(e.contains("`1team` is not a valid key"));
+    for k in ["token", "api_token", "client_secret", "password", "api_key"] {
+        let e = err(serde_json::json!({ k: "x" }));
+        assert!(e.contains("looks like a secret"), "{k} was not refused");
+    }
+    // A word that only contains one is fine.
+    tickets_with_settings(serde_json::json!({"keyboard": "us", "monkey": "x"}))
+        .validate()
+        .expect("only whole words count");
+}

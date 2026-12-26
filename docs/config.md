@@ -1679,6 +1679,7 @@ tickets:
       timeout: 10s                # default 10s; then it is killed with all it started
       map: {summary: title}       # rename the source's keys onto core ones
       hide: [internal, fields.x]  # drop keys (or one custom field) before checking
+      settings: {team: core, project: 12345}   # values for the source's scripts
   id_patterns:                    # find an id in a branch tde did not name
     - '(?P<id>[A-Z]+-\d+)'
 ```
@@ -1691,6 +1692,15 @@ tickets:
 - **Argv only.** The command runs with no shell; the ticket id is one argument. An
   argument that is exactly `{id}` receives the id in its place; `{id}` inside a longer
   argument is a config error.
+- **Settings.** `settings` holds what a script needs to know that is not a ticket
+  id: a workspace, team or project. tde does not read them; it passes each to
+  `command` and `list` as the variable `TDE_SETTING_<KEY>` (`TDE_SETTING_TEAM`) and
+  the whole map as JSON in `TDE_SETTINGS`. They are set for each run, so they reach
+  a source through the daemon too, whatever the daemon's own environment is. Keys
+  are lowercase letters, digits and `_`; values are text, whole numbers or booleans,
+  and a list or a map is refused. A key with `token`, `secret`, `password` or `key`
+  as a word (`api_key`) is refused: keep tokens in the tool's own auth, since the
+  config is plain text.
 - **Read-only.** The contract has no write operation; tde never changes a ticket.
 - **Checked on read.** A non-zero exit, bad JSON or a ticket that does not match the
   schema (an unknown key, an unknown field type, an enum value outside its

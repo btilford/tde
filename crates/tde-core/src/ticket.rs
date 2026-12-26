@@ -892,11 +892,43 @@ pub struct SourceConfig {
     /// `fields.NAME` for one custom field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hide: Vec<String>,
+    /// Values the source's scripts read, such as a workspace, team or project. tde
+    /// does not interpret them: each is passed to `command` and `list` as the
+    /// environment variable `TDE_SETTING_<KEY>`, and the whole map as `TDE_SETTINGS`
+    /// (JSON). Keys are lowercase (`a-z`, `0-9`, `_`); values are text, whole numbers
+    /// or booleans. Never put a token here: keep it in the tool's own auth.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, Setting>,
     /// Add, rename, reorder or hide the ticket's layout groups and move fields
     /// between them. Wins over the groups the source sends.
     #[serde(default, skip_serializing_if = "LayoutConfig::is_empty")]
     pub layout: LayoutConfig,
 }
+
+/// One value in a source's `settings`: text, a whole number or a boolean.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Setting {
+    /// `true` or `false`.
+    Bool(bool),
+    /// A whole number, such as a project id.
+    Int(i64),
+    /// Text.
+    Text(String),
+}
+
+impl fmt::Display for Setting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bool(b) => write!(f, "{b}"),
+            Self::Int(n) => write!(f, "{n}"),
+            Self::Text(t) => f.write_str(t),
+        }
+    }
+}
+
+/// Words that mark a settings key as a secret: those belong in the tool's own auth.
+const SECRET_WORDS: [&str; 5] = ["token", "secret", "password", "passwd", "key"];
 
 const fn default_ttl() -> Span {
     Span(Duration::from_secs(300))
@@ -932,6 +964,16 @@ pub enum TicketsConfigError {
     /// A `layout` that is not valid.
     #[error("tickets.sources[{0}].layout: {1}")]
     Layout(String, LayoutError),
+    /// A `settings` key that is not lowercase letters, digits and `_`.
+    #[error(
+        "tickets.sources[{0}].settings: `{1}` is not a valid key; use lowercase letters, digits and `_`, starting with a letter"
+    )]
+    SettingKey(String, String),
+    /// A `settings` key that names a secret.
+    #[error(
+        "tickets.sources[{0}].settings: `{1}` looks like a secret; keep tokens and keys in the tool's own auth, not in the config"
+    )]
+    SettingSecret(String, String),
 }
 
 impl TicketsConfig {
@@ -965,6 +1007,17 @@ impl TicketsConfig {
             if let Some(to) = s.map.values().find(|t| !CORE_KEYS.contains(&t.as_str())) {
                 return Err(TicketsConfigError::MapTarget(s.name.clone(), to.clone()));
             }
+            for k in s.settings.keys() {
+                let ok = k.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                    && k.chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+                if !ok {
+                    return Err(TicketsConfigError::SettingKey(s.name.clone(), k.clone()));
+                }
+                if k.split('_').any(|w| SECRET_WORDS.contains(&w)) {
+                    return Err(TicketsConfigError::SettingSecret(s.name.clone(), k.clone()));
+                }
+            }
             s.layout
                 .validate()
                 .map_err(|e| TicketsConfigError::Layout(s.name.clone(), e))?;
@@ -991,8 +1044,31 @@ impl SourceConfig {
             list: Vec::new(),
             map: BTreeMap::new(),
             hide: Vec::new(),
+            settings: BTreeMap::new(),
             layout: LayoutConfig::default(),
         }
+    }
+
+    /// The environment a run of this source gets from `settings`: one
+    /// `TDE_SETTING_<KEY>` per setting and `TDE_SETTINGS`, the whole map as JSON.
+    /// Empty when there are no settings, so a run's environment is then unchanged.
+    pub fn env(&self) -> Vec<(String, String)> {
+        if self.settings.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<(String, String)> = self
+            .settings
+            .iter()
+            .map(|(k, v)| {
+                (
+                    format!("TDE_SETTING_{}", k.to_ascii_uppercase()),
+                    v.to_string(),
+                )
+            })
+            .collect();
+        let json = serde_json::to_string(&self.settings).unwrap_or_else(|_| "{}".to_owned());
+        out.push(("TDE_SETTINGS".to_owned(), json));
+        out
     }
 
     /// The arguments for `id`: `{id}` replaced where it is a whole argument, else

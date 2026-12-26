@@ -795,3 +795,43 @@ fn a_pinned_sidebar_asks_the_remote_for_its_pin() {
     assert_eq!(w.origin.as_deref(), Some(IdOrigin::Argument.label()));
     assert_eq!(remote.asked(), 1);
 }
+
+fn with_settings(s: SourceConfig) -> SourceConfig {
+    use tde_core::ticket::Setting;
+    SourceConfig {
+        settings: [
+            ("team".to_owned(), Setting::Text("core".to_owned())),
+            ("project".to_owned(), Setting::Int(12345)),
+            ("on".to_owned(), Setting::Bool(true)),
+        ]
+        .into(),
+        ..s
+    }
+}
+
+/// A source's settings reach its command as `TDE_SETTING_<KEY>` and as one JSON map.
+#[test]
+fn settings_reach_the_command_as_environment() {
+    let t = run(&with_settings(source("s", "settings.sh", &[]))).expect("a ticket");
+    assert_eq!(t.title.as_deref(), Some("core|12345|true"));
+    assert_eq!(
+        t.description.as_deref(),
+        Some(r#"{"on":true,"project":12345,"team":"core"}"#)
+    );
+    // No settings: nothing is set.
+    let t = run(&source("s", "settings.sh", &[])).expect("a ticket");
+    assert_eq!(t.title.as_deref(), Some("||"));
+    assert_eq!(t.description.as_deref(), Some(""));
+}
+
+/// The list command gets the same environment.
+#[test]
+fn settings_reach_the_list_command_as_environment() {
+    let s = SourceConfig {
+        list: vec![fixture("settings-list.sh")],
+        ..with_settings(source("s", "settings.sh", &[]))
+    };
+    let (items, warnings) = run_list(&s, Path::new("/path/to/config.yaml")).expect("list");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(items[0].ticket.title.as_deref(), Some("core"));
+}
