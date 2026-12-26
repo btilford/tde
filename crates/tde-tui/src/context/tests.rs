@@ -1271,3 +1271,22 @@ fn the_open_sidebar_tab_is_the_accent_bold_and_underlined() {
             .contains(Modifier::UNDERLINED)
     );
 }
+
+/// The sidebar's `NOR` is the focus border's colour, as the portal's NORMAL is.
+#[test]
+fn the_sidebars_normal_badge_is_the_focus_borders_colour() {
+    use ratatui::style::Color as TuiColor;
+    let theme = Theme {
+        accent: tde_core::Color::Indexed(201),
+        border_focus: tde_core::Color::Indexed(33),
+        ..Theme::default()
+    };
+    let s = sidebar_on(&refactor_pane());
+    let area = Rect::new(0, 0, 50, 20);
+    let mut buf = Buffer::empty(area);
+    render_context(&s, &Look::new(theme, IconSet::Unicode), area, &mut buf);
+    assert_eq!(
+        crate::view::badge_fg(&buf, "NOR"),
+        Some(TuiColor::Indexed(33))
+    );
+}
