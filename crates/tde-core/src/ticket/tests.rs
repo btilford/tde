@@ -1067,3 +1067,38 @@ fn a_setting_key_must_be_lowercase_and_not_name_a_secret() {
         .validate()
         .expect("only whole words count");
 }
+
+#[test]
+fn a_write_command_is_checked_like_a_list_command() {
+    let with = |write: serde_json::Value| -> Result<(), TicketsConfigError> {
+        let t: TicketsConfig = serde_json::from_value(serde_json::json!({
+            "sources": [{"name": "s", "command": "show-ticket", "write": write}]
+        }))
+        .expect("the config parses");
+        t.validate()
+    };
+    with(serde_json::json!(["write-ticket", "--json"])).expect("valid");
+    assert!(matches!(
+        with(serde_json::json!([" "])),
+        Err(TicketsConfigError::EmptyWrite(_))
+    ));
+    assert!(matches!(
+        with(serde_json::json!(["write-ticket", "{id}"])),
+        Err(TicketsConfigError::WriteId(..))
+    ));
+}
+
+#[test]
+fn a_write_request_is_one_json_object_with_its_op() {
+    let state = WriteRequest::State {
+        id: "ABC-1".to_owned(),
+        state: "Done".to_owned(),
+    };
+    assert_eq!(
+        serde_json::to_string(&state).expect("json"),
+        r#"{"op":"state","id":"ABC-1","state":"Done"}"#
+    );
+    let back: WriteRequest =
+        serde_json::from_str(r#"{"op":"comment","id":"ABC-1","body":"hi"}"#).expect("parses");
+    assert_eq!(back.id(), "ABC-1");
+}

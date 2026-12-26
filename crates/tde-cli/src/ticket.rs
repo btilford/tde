@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
 use tde_adapters::tickets::{TicketSetup, TicketWork};
 use tde_adapters::{SystemRunner, git};
-use tde_core::ticket::{Clues, FieldType, Ticket};
+use tde_core::ticket::{Clues, FieldType, Ticket, WriteRequest};
 use tde_core::{Config, Locus, TicketId, branch_name};
 
 use crate::emit;
@@ -23,6 +23,42 @@ pub enum TicketCommand {
     Schema,
     /// Print the ticket of an id, a branch or a worktree (default: this directory).
     Show(ShowArgs),
+    /// Move a ticket to a state, through its source's `write` command.
+    State(StateArgs),
+    /// Add a comment to a ticket, through its source's `write` command.
+    Comment(CommentArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct StateArgs {
+    /// The ticket id.
+    id: String,
+    /// The new state, named as the tracker names it.
+    state: String,
+    #[command(flatten)]
+    to: WriteTarget,
+}
+
+#[derive(Debug, Args)]
+pub struct CommentArgs {
+    /// The ticket id.
+    id: String,
+    /// The comment's text.
+    body: String,
+    #[command(flatten)]
+    to: WriteTarget,
+}
+
+/// Which source a write goes to, and how its result is printed.
+#[derive(Debug, Args)]
+pub struct WriteTarget {
+    /// The source to write through (a `tickets.sources[].name`). Without it, the one
+    /// source that has a `write` command.
+    #[arg(long, value_name = "NAME")]
+    source: Option<String>,
+    /// Print the updated ticket as normalized JSON.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -55,6 +91,24 @@ pub fn run(cmd: &TicketCommand, config_path: &Path) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         TicketCommand::Show(args) => show(config_path, args),
+        TicketCommand::State(a) => write(
+            config_path,
+            "state",
+            &a.to,
+            WriteRequest::State {
+                id: a.id.clone(),
+                state: a.state.clone(),
+            },
+        ),
+        TicketCommand::Comment(a) => write(
+            config_path,
+            "comment",
+            &a.to,
+            WriteRequest::Comment {
+                id: a.id.clone(),
+                body: a.body.clone(),
+            },
+        ),
     }
 }
 
@@ -260,6 +314,53 @@ fn show(config_path: &Path, args: &ShowArgs) -> Result<ExitCode> {
             for (name, e) in errors {
                 eprintln!("tde ticket show: {name}: {e}");
             }
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// Run `request` through the source's `write` command and print the ticket it
+/// returns. State changes and comments run at once, with no confirmation. A failed
+/// write prints its reason and changes nothing here: this process holds no ticket.
+fn write(
+    config_path: &Path,
+    what: &str,
+    to: &WriteTarget,
+    request: WriteRequest,
+) -> Result<ExitCode> {
+    let config = Config::load_from(config_path)?;
+    let source = match &to.source {
+        Some(name) => config.tickets.source(name).with_context(|| {
+            format!("--source: no ticket source named `{name}` in tickets.sources")
+        })?,
+        None => {
+            let mut writable = config
+                .tickets
+                .sources
+                .iter()
+                .filter(|s| !s.write.is_empty());
+            match (writable.next(), writable.next()) {
+                (Some(s), None) => s,
+                (None, _) => bail!(
+                    "no ticket source has a `write` command: add `write:` to one under tickets.sources"
+                ),
+                (Some(_), Some(_)) => bail!(
+                    "more than one ticket source has a `write` command: pick one with --source"
+                ),
+            }
+        }
+    };
+    match tde_adapters::tickets::run_write(source, config_path, &request) {
+        Ok(ticket) => {
+            if to.json {
+                emit(&format!("{}\n", serde_json::to_string_pretty(&ticket)?))?;
+            } else {
+                emit(&render(&ticket, "argument", &source.name))?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(e) => {
+            eprintln!("tde ticket {what}: {}: {e}", source.name);
             Ok(ExitCode::FAILURE)
         }
     }

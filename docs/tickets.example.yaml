@@ -9,6 +9,9 @@ tickets:
       # Optional: a command that prints every open work item as a JSON array, for
       # `tde dash` (docs/config.md#the-list-command-work-items-for-the-dashboard).
       list: [/path/to/list-tickets, /path/to/notes]
+      # Optional: a command for `tde ticket state` and `tde ticket comment`. It reads a JSON
+      # request on standard input and prints the updated ticket (docs/config.md).
+      write: [/path/to/write-ticket]
       # Optional: values for the scripts, as TDE_SETTING_TEAM and TDE_SETTINGS. No tokens.
       settings: {team: core}
       layout:

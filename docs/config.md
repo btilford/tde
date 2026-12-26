@@ -1675,6 +1675,7 @@ tickets:
       command: ~/bin/md-ticket    # a name on PATH, or a path (~ and relative work)
       args: [/path/to/notes]      # the id is appended as one more argument
       list: [/path/to/list-tickets, --open]   # optional: every open work item, for `tde dash`
+      write: [/path/to/write-ticket]          # optional: `tde ticket state` and `comment`
       cache_ttl: 5m               # default 5m
       timeout: 10s                # default 10s; then it is killed with all it started
       map: {summary: title}       # rename the source's keys onto core ones
@@ -1701,7 +1702,18 @@ tickets:
   and a list or a map is refused. A key with `token`, `secret`, `password` or `key`
   as a word (`api_key`) is refused: keep tokens in the tool's own auth, since the
   config is plain text.
-- **Read-only.** The contract has no write operation; tde never changes a ticket.
+- **Read-only unless `write` is set.** A source with no `write` command is read-only,
+  and `tde ticket state` and `comment` refuse it. With one, tde runs it for
+  `tde ticket state ID STATE` and `tde ticket comment ID TEXT` (`--source NAME` picks
+  the source when more than one has a `write`; `--json` prints the result as JSON).
+  The command is argv only, never `{id}`, runs with the source's `settings` as
+  environment and its `timeout`, and reads one JSON object on standard input:
+  `{"op": "state", "id": "ABC-1", "state": "In Review"}` or
+  `{"op": "comment", "id": "ABC-1", "body": "text"}`. It prints the updated ticket in
+  the ticket format, with the id it was asked about, or exits non-zero with a reason
+  on standard error. State changes and comments run at once, with no confirmation
+  (edits and creates, when they come, will ask first). tde does not change its cached
+  copy: the new state shows when the ticket is next fetched.
 - **Checked on read.** A non-zero exit, bad JSON or a ticket that does not match the
   schema (an unknown key, an unknown field type, an enum value outside its
   `options`) is reported and the next source is tried.

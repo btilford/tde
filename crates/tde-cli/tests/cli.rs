@@ -4459,6 +4459,67 @@ impl Tickets {
     }
 }
 
+/// `tde ticket state` and `comment` send the request to the source's write command and
+/// print the ticket it returns, with no confirmation.
+#[cfg(unix)]
+#[test]
+fn ticket_state_and_comment_run_the_write_command() {
+    let sources = format!(
+        "{}      write: [{}]\n",
+        Tickets::source("tracker", "settings.sh"),
+        Tickets::fixture("write.sh")
+    );
+    let t = Tickets::new("tickets-write", &sources);
+    let o = t.tde(&["ticket", "state", "ABC-1", "In Review", "--json"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    assert_eq!(v["id"], "ABC-1");
+    assert_eq!(
+        v["description"],
+        r#"{"op":"state","id":"ABC-1","state":"In Review"}"#
+    );
+    let o = t.tde(&["ticket", "comment", "ABC-1", "see the PR", "--json"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    assert_eq!(
+        v["description"],
+        r#"{"op":"comment","id":"ABC-1","body":"see the PR"}"#
+    );
+}
+
+/// A write that fails exits non-zero with the command's reason; a source with no
+/// `write` command is refused before anything runs.
+#[cfg(unix)]
+#[test]
+fn ticket_write_reports_a_failure_and_refuses_a_read_only_source() {
+    let failing = format!(
+        "{}      write: [{}]\n",
+        Tickets::source("tracker", "settings.sh"),
+        Tickets::fixture("write-fail.sh")
+    );
+    let t = Tickets::new("tickets-write-fail", &failing);
+    let o = t.tde(&["ticket", "state", "ABC-1", "Nope"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("state Nope is not a workflow state"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(stdout(&o).is_empty(), "no ticket on a failed write");
+
+    let read_only = Tickets::new(
+        "tickets-write-ro",
+        &Tickets::source("tracker", "settings.sh"),
+    );
+    let o = read_only.tde(&["ticket", "comment", "ABC-1", "hi"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("no ticket source has a `write` command"),
+        "{}",
+        stderr(&o)
+    );
+}
+
 #[test]
 fn ticket_schema_publishes_the_format() {
     let o = tde(&["ticket", "schema"]);

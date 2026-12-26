@@ -885,6 +885,13 @@ pub struct SourceConfig {
     /// resolves like `command`. Empty: the source only looks tickets up by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub list: Vec<String>,
+    /// The command that changes a ticket (`tde ticket state`, `tde ticket comment`):
+    /// the program, then its arguments, argv only and never `{id}` (the id is in the
+    /// request). It reads one [`WriteRequest`] as JSON on standard input and prints the
+    /// updated ticket in the ticket format, or exits non-zero with a reason on
+    /// standard error. Empty: the source is read-only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub write: Vec<String>,
     /// Rename the source's top-level keys onto core ones: `{summary: title}`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub map: BTreeMap<String, String>,
@@ -955,6 +962,14 @@ pub enum TicketsConfigError {
     /// A `list` whose program is empty.
     #[error("tickets.sources[{0}].list: the first item, the program, cannot be empty")]
     EmptyList(String),
+    /// A `write` whose program is empty.
+    #[error("tickets.sources[{0}].write: the first item, the program, cannot be empty")]
+    EmptyWrite(String),
+    /// `{id}` in a `write` command: the id is in the request on standard input.
+    #[error(
+        "tickets.sources[{0}].write: `{1}` has `{{id}}`; the id is in the request, not in the arguments"
+    )]
+    WriteId(String, String),
     /// `{id}` in a `list` command, which runs for no id.
     #[error("tickets.sources[{0}].list: `{1}` has `{{id}}`; a list command runs for no id")]
     ListId(String, String),
@@ -995,6 +1010,12 @@ impl TicketsConfig {
             if s.list.first().is_some_and(|p| p.trim().is_empty()) {
                 return Err(TicketsConfigError::EmptyList(s.name.clone()));
             }
+            if s.write.first().is_some_and(|p| p.trim().is_empty()) {
+                return Err(TicketsConfigError::EmptyWrite(s.name.clone()));
+            }
+            if let Some(a) = s.write.iter().find(|a| a.contains(ID_ARG)) {
+                return Err(TicketsConfigError::WriteId(s.name.clone(), a.clone()));
+            }
             if let Some(a) = s.list.iter().find(|a| a.contains(ID_ARG)) {
                 return Err(TicketsConfigError::ListId(s.name.clone(), a.clone()));
             }
@@ -1031,6 +1052,37 @@ impl TicketsConfig {
     }
 }
 
+/// What a source's `write` command is asked to do, as the JSON it reads on standard
+/// input: `{"op": "state", "id": "ABC-1", "state": "Done"}` or
+/// `{"op": "comment", "id": "ABC-1", "body": "text"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum WriteRequest {
+    /// Move the ticket to a state of the tracker's own, named as the tracker names it.
+    State {
+        /// The ticket.
+        id: String,
+        /// The new state.
+        state: String,
+    },
+    /// Add a comment.
+    Comment {
+        /// The ticket.
+        id: String,
+        /// The comment's text.
+        body: String,
+    },
+}
+
+impl WriteRequest {
+    /// The ticket the request is for.
+    pub fn id(&self) -> &str {
+        match self {
+            Self::State { id, .. } | Self::Comment { id, .. } => id,
+        }
+    }
+}
+
 impl SourceConfig {
     /// A source named `name` that runs `command`, with every other key at its
     /// default: no arguments, no list, a 5m cache and a 10s timeout.
@@ -1042,6 +1094,7 @@ impl SourceConfig {
             cache_ttl: default_ttl(),
             timeout: default_timeout(),
             list: Vec::new(),
+            write: Vec::new(),
             map: BTreeMap::new(),
             hide: Vec::new(),
             settings: BTreeMap::new(),

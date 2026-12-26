@@ -835,3 +835,82 @@ fn settings_reach_the_list_command_as_environment() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(items[0].ticket.title.as_deref(), Some("core"));
 }
+
+fn writable(script: &str) -> SourceConfig {
+    SourceConfig {
+        write: vec![fixture(script)],
+        ..source("s", "settings.sh", &[])
+    }
+}
+
+fn write_to(s: &SourceConfig, r: &WriteRequest) -> Result<Ticket, FetchError> {
+    run_write(s, Path::new("/path/to/config.yaml"), r)
+}
+
+/// The write command reads the request as JSON on its standard input, and what it
+/// prints is the updated ticket.
+#[test]
+fn a_write_command_reads_the_request_on_standard_input() {
+    let state = WriteRequest::State {
+        id: "ABC-1".to_owned(),
+        state: "In Review".to_owned(),
+    };
+    let t = write_to(&writable("write.sh"), &state).expect("a ticket");
+    assert_eq!(t.id.as_str(), "ABC-1");
+    assert_eq!(
+        t.description.as_deref(),
+        Some(r#"{"op":"state","id":"ABC-1","state":"In Review"}"#)
+    );
+    let comment = WriteRequest::Comment {
+        id: "ABC-1".to_owned(),
+        body: "done, see the PR".to_owned(),
+    };
+    let t = write_to(&writable("write.sh"), &comment).expect("a ticket");
+    assert_eq!(
+        t.description.as_deref(),
+        Some(r#"{"op":"comment","id":"ABC-1","body":"done, see the PR"}"#)
+    );
+}
+
+/// A write command that fails is an error with its reason, never a ticket.
+#[test]
+fn a_failed_write_reports_the_commands_reason() {
+    let r = WriteRequest::State {
+        id: "ABC-1".to_owned(),
+        state: "Nope".to_owned(),
+    };
+    match write_to(&writable("write-fail.sh"), &r) {
+        Err(FetchError::Failed { code, stderr, .. }) => {
+            assert_eq!(code, Some(3));
+            assert_eq!(stderr, "state Nope is not a workflow state");
+        }
+        other => panic!("expected a failure, got {other:?}"),
+    }
+}
+
+/// A source with no `write` command is read-only.
+#[test]
+fn a_source_without_a_write_command_is_read_only() {
+    let r = WriteRequest::Comment {
+        id: "ABC-1".to_owned(),
+        body: "x".to_owned(),
+    };
+    assert!(matches!(
+        write_to(&source("s", "settings.sh", &[]), &r),
+        Err(FetchError::ReadOnly { .. })
+    ));
+}
+
+/// A write command that answers with another ticket than the one asked about is
+/// refused, not taken as the update.
+#[test]
+fn a_write_that_returns_another_ticket_is_refused() {
+    let r = WriteRequest::State {
+        id: "ABC-1".to_owned(),
+        state: "Done".to_owned(),
+    };
+    assert!(matches!(
+        write_to(&writable("write-wrong.sh"), &r),
+        Err(FetchError::Invalid { .. })
+    ));
+}

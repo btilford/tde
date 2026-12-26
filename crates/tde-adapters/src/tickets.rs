@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use tde_core::config::resolve_config_path;
 use tde_core::ticket::{
     Clues, IdOrigin, Inference, ListedTicket, SourceConfig, Ticket, TicketError, TicketsConfig,
-    read_list,
+    WriteRequest, read_list,
 };
 use tde_core::worktree::{BranchTemplate, PathTemplate};
 use tde_core::{Anchor, Locus, TicketId, WorkItem, WorkItemSource};
@@ -103,6 +103,12 @@ pub enum FetchError {
         code: Option<i32>,
         /// Its standard error, trimmed and cut to one line.
         stderr: String,
+    },
+    /// A write was asked of a source that has no `write` command.
+    #[error("{name}: has no write command, so it is read-only")]
+    ReadOnly {
+        /// The source's name.
+        name: String,
     },
     /// It printed more than [`MAX_OUTPUT`].
     #[error("{program}: printed more than {MAX_OUTPUT} bytes")]
@@ -217,6 +223,7 @@ pub fn run_source_in(
         source.timeout.0,
         cwd,
         &source.env(),
+        None,
     )?;
     Ticket::from_source(&String::from_utf8_lossy(&stdout.1), id, source).map_err(|e| {
         FetchError::Invalid {
@@ -242,6 +249,7 @@ pub fn run_list(
         source.timeout.0,
         None,
         &source.env(),
+        None,
     )?;
     read_list(&String::from_utf8_lossy(&stdout), source).map_err(|e| FetchError::Invalid {
         program: name,
@@ -249,8 +257,46 @@ pub fn run_list(
     })
 }
 
-/// Run `prog` with `args` (argv only, standard input closed, in `cwd` when given, with
-/// `env` added to its environment),
+/// Run `source`'s write command with `request` as one JSON document on its standard
+/// input, in this process's directory, and read the updated ticket it prints. A source
+/// with no `write` is read-only: [`FetchError::ReadOnly`]. The ticket it prints must be
+/// the one asked about.
+pub fn run_write(
+    source: &SourceConfig,
+    config_path: &Path,
+    request: &WriteRequest,
+) -> Result<Ticket, FetchError> {
+    let Some((prog, args)) = source.write.split_first() else {
+        return Err(FetchError::ReadOnly {
+            name: source.name.clone(),
+        });
+    };
+    let id = TicketId::new(request.id()).map_err(|e| FetchError::Invalid {
+        program: prog.clone(),
+        source: TicketError::Invalid(e.to_string()),
+    })?;
+    let body = serde_json::to_vec(request).map_err(|e| FetchError::Invalid {
+        program: prog.clone(),
+        source: TicketError::Invalid(e.to_string()),
+    })?;
+    let (name, stdout) = run_argv(
+        &resolve(prog, config_path),
+        args,
+        source.timeout.0,
+        None,
+        &source.env(),
+        Some(body),
+    )?;
+    Ticket::from_source(&String::from_utf8_lossy(&stdout), &id, source).map_err(|e| {
+        FetchError::Invalid {
+            program: name,
+            source: e,
+        }
+    })
+}
+
+/// Run `prog` with `args` (argv only, standard input closed or, with `stdin`, fed that
+/// and then closed, in `cwd` when given, with `env` added to its environment),
 /// as the leader of its own process group, killed with the group after `timeout`:
 /// its name and its standard output, at most [`MAX_OUTPUT`] bytes.
 fn run_argv(
@@ -259,12 +305,17 @@ fn run_argv(
     timeout: Duration,
     cwd: Option<&Path>,
     env: &[(String, String)],
+    stdin: Option<Vec<u8>>,
 ) -> Result<(String, Vec<u8>), FetchError> {
     let name = prog.display().to_string();
     let mut cmd = Command::new(prog);
     cmd.args(args)
         .envs(env.iter().map(|(k, v)| (k, v)))
-        .stdin(Stdio::null())
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(dir) = cwd {
@@ -274,6 +325,14 @@ fn run_argv(
         program: name.clone(),
         source: e,
     })?;
+    // Fed on a thread, so a command that never reads cannot hold this up past the
+    // timeout; the pipe closes when it has all been written, or the command ends.
+    if let (Some(body), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        thread::spawn(move || {
+            use std::io::Write as _;
+            let _ = pipe.write_all(&body);
+        });
+    }
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
     let start = Instant::now();
