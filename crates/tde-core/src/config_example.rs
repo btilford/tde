@@ -492,6 +492,7 @@ providers:                         # an env here must be some provider's
   - name: notes                    # unique: `tde ticket show --source notes`
     command: ~/bin/md-ticket       # a name on PATH, or a path
     args: [/path/to/notes]         # the id is appended as one more argument
+    settings: {team: core}         # TDE_SETTING_TEAM for the scripts; no tokens here
     layout:                        # how the context sidebar lays the ticket out
       groups:
         - {name: planning, label: Planning, position: 1}   # a card

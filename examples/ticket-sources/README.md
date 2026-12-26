@@ -156,7 +156,7 @@ To show your open stories on `tde dash`, add the list command next to it:
 archived (`owner:%self% !is:done !is:archived`), then maps each through
 `shortcut-ticket`, up to `SHORTCUT_LIST_MAX` (50). Pass Shortcut search operators as
 arguments to change the query, for example `list: [~/bin/shortcut-list, 'team:core',
-'!is:done']`. Keep it next to `shortcut-ticket`, or set `SHORTCUT_TICKET`. A story it
+'!is:done']`. Or set the source's `settings`: `owner` (a mention name, instead of you) and `team` narrow the default query without replacing it. Keep it next to `shortcut-ticket`, or set `SHORTCUT_TICKET`. A story it
 cannot fetch is left out and named on stderr.
 
 ### `jira-ticket`: Jira issues

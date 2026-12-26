@@ -216,6 +216,7 @@ pub fn run_source_in(
         &source.argv(id),
         source.timeout.0,
         cwd,
+        &source.env(),
     )?;
     Ticket::from_source(&String::from_utf8_lossy(&stdout.1), id, source).map_err(|e| {
         FetchError::Invalid {
@@ -235,14 +236,21 @@ pub fn run_list(
     let Some((prog, args)) = source.list.split_first() else {
         return Ok((Vec::new(), Vec::new()));
     };
-    let (name, stdout) = run_argv(&resolve(prog, config_path), args, source.timeout.0, None)?;
+    let (name, stdout) = run_argv(
+        &resolve(prog, config_path),
+        args,
+        source.timeout.0,
+        None,
+        &source.env(),
+    )?;
     read_list(&String::from_utf8_lossy(&stdout), source).map_err(|e| FetchError::Invalid {
         program: name,
         source: e,
     })
 }
 
-/// Run `prog` with `args` (argv only, standard input closed, in `cwd` when given),
+/// Run `prog` with `args` (argv only, standard input closed, in `cwd` when given, with
+/// `env` added to its environment),
 /// as the leader of its own process group, killed with the group after `timeout`:
 /// its name and its standard output, at most [`MAX_OUTPUT`] bytes.
 fn run_argv(
@@ -250,10 +258,12 @@ fn run_argv(
     args: &[String],
     timeout: Duration,
     cwd: Option<&Path>,
+    env: &[(String, String)],
 ) -> Result<(String, Vec<u8>), FetchError> {
     let name = prog.display().to_string();
     let mut cmd = Command::new(prog);
     cmd.args(args)
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

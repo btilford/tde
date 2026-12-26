@@ -5,7 +5,10 @@
 #   shortcut-list [SEARCH OPERATOR...]
 #
 # Without arguments it lists the stories you own that are not done or archived:
-# `owner:%self% !is:done !is:archived`. Arguments replace that query; they are
+# `owner:%self% !is:done !is:archived`. The source's `settings` change that query:
+# `owner` (`TDE_SETTING_OWNER`) names the owner's mention name instead of `%self%`,
+# and `team` (`TDE_SETTING_TEAM`) adds `team:NAME`. Arguments replace the whole
+# query, and the settings with it; they are
 # Shortcut search operators, passed to `short search` as they are (`%self%` is your
 # mention name). Needs `short` and `jq` on PATH, and `shortcut-ticket` next to this
 # script (or `SHORTCUT_TICKET` naming it). `SHORT` and `JQ` name other binaries,
@@ -36,7 +39,11 @@ for tool in "$short" "$jq" "$ticket"; do
 done
 
 if [ $# -eq 0 ]; then
-  set -- 'owner:%self%' '!is:done' '!is:archived'
+  if [ -n "${TDE_SETTING_TEAM-}" ]; then
+    set -- "owner:${TDE_SETTING_OWNER:-%self%}" '!is:done' '!is:archived' "team:$TDE_SETTING_TEAM"
+  else
+    set -- "owner:${TDE_SETTING_OWNER:-%self%}" '!is:done' '!is:archived'
+  fi
 fi
 if ! found=$("$short" search -q -f '%i' "$@" </dev/null); then
   echo "shortcut-list: short could not search" >&2

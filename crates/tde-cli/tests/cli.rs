@@ -4899,6 +4899,47 @@ fn the_shortcut_list_maps_each_story_and_leaves_out_one_it_cannot_fetch() {
     assert_eq!(v.as_array().map(Vec::len), Some(1));
 }
 
+/// The source's `owner` and `team` settings change the default query.
+#[cfg(unix)]
+#[test]
+fn the_shortcut_list_reads_owner_and_team_from_the_sources_settings() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if !have_jq() {
+        return;
+    }
+    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let dir = scratch("shortcut-list-settings");
+    let args = dir.join("args");
+    let fake = dir.join("short");
+    fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\ncase $1 in\n  search) shift; printf '%s\\n' \"$@\" > '{}' ;;\nesac\n",
+            args.display()
+        ),
+    )
+    .expect("fake");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let run = |envs: &[(&str, &str)]| {
+        let mut cmd = spawn(format!("{root}/examples/ticket-sources/shortcut-list"));
+        cmd.env("SHORT", &fake);
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let o = cmd.output().expect("run");
+        assert!(o.status.success(), "{}", stderr(&o));
+        fs::read_to_string(&args).expect("args")
+    };
+    assert_eq!(
+        run(&[]),
+        "-q\n-f\n%i\nowner:%self%\n!is:done\n!is:archived\n"
+    );
+    assert_eq!(
+        run(&[("TDE_SETTING_OWNER", "jdoe"), ("TDE_SETTING_TEAM", "core")]),
+        "-q\n-f\n%i\nowner:jdoe\n!is:done\n!is:archived\nteam:core\n"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn the_jira_example_maps_an_issue_with_document_format_text() {
