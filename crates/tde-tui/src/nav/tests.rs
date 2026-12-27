@@ -3084,7 +3084,7 @@ fn a_kept_filter_says_how_many_that_need_you_it_hides() {
     assert!(!screen(&mut n, 42, 30).contains("hidden"));
 }
 
-/// The filter's text keeps priority on the lens line (nav-filter-parent-42): as the
+/// The filter's text keeps priority on the lens line (nav-filter-parent-34): as the
 /// line narrows, the `lens ` word goes first, then the hidden count shortens to
 /// `? N` (bare, it reads like the footer's count, so it is the later step), then
 /// the count goes, and only then is anything of the filter cut.

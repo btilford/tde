@@ -11,7 +11,7 @@
 
 layout-dev-120
 portal-normal-120 os
-nav-full-42 os
+nav-full-34 os
 nav-phone-preview-50
 nav-float-open-120
 context-checks-42 os

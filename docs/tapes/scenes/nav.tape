@@ -1,22 +1,22 @@
 # The nav sidebar (story tde-nav-sidebar): `tde nav --fake`, the nav boards' hosts,
-# sessions and agents. 42 columns is the sidebar width the captures support (the
-# nav's own target is 34; its layout is unit-tested at 28, 34, 50 and 80), 50 the
-# phone (`--full`). Every Escape is followed by a Sleep, so it never reads as Alt
+# sessions and agents. 34 columns is the nav's own default width, so its scenes
+# capture there (layout is unit-tested at 28, 34, 50 and 80; the context sidebar's
+# scenes use 42), and 50 is the phone (`--full`). Every Escape is followed by a Sleep, so it never reads as Alt
 # with the next key.
 
 # Full (decision 42): session blocks, inline cards, host states. Rows carry no
 # output: what an agent said is in the preview float (scene nav-float).
-@scene nav-full sizes=42 cmd=nav
+@scene nav-full sizes=34 cmd=nav
 Shot nav-full
 
 # Before the first snapshot (`--fake-delay`): the frame, and a spinner where the
 # rows go.
-@scene nav-loading sizes=42 cmd=nav args=--fake-delay 3000
+@scene nav-loading sizes=34 cmd=nav args=--fake-delay 3000
 Shot nav-loading
 
 # The scenes that walk the rows run on the host lens (`--lens host-project`), whose
 # first rows they step through; the nav opens on repo-worktree (nav-full above).
-@scene nav-full-steps sizes=42 cmd=nav args=--lens host-project
+@scene nav-full-steps sizes=34 cmd=nav args=--lens host-project
 # A blocked agent's inline card, then the card folded once its pane has focus
 # (the sample's jump moves its made-up focus).
 Type "/"
@@ -48,7 +48,7 @@ Shot nav-hosts
 # A session left in a removed worktree (story tde-nav-stale-panes-and-titles): dim,
 # `worktree gone` on its head, its agent and its shell. The agents above carry their
 # pane's title after the program.
-@scene nav-worktree-gone sizes=42 cmd=nav
+@scene nav-worktree-gone sizes=34 cmd=nav
 Type "/"
 Type "old"
 Enter
@@ -58,7 +58,7 @@ Shot nav-worktree-gone
 # Closing (story tde-nav-close-and-prune): `x` asks in the footer before it
 # closes; `:prune` asks once for every leftover of a removed worktree. Nothing is
 # closed: the shots stop at the question.
-@scene nav-close sizes=42 cmd=nav
+@scene nav-close sizes=34 cmd=nav
 Type "/"
 Type "web"
 Enter
@@ -67,7 +67,7 @@ Type "x"
 Sleep 200ms
 Shot nav-close
 
-@scene nav-prune sizes=42 cmd=nav
+@scene nav-prune sizes=34 cmd=nav
 Type ":prune"
 Enter
 Sleep 200ms
@@ -76,7 +76,7 @@ Shot nav-prune
 # A root group folds like a block (story tde-nav-last-from-conversation): `k` onto
 # its header selects it like any row, space folds it to one row that says what it
 # hides; a click on the glyph does the same.
-@scene nav-group-fold sizes=42 cmd=nav
+@scene nav-group-fold sizes=34 cmd=nav
 Type "k"
 Sleep 300ms
 Shot nav-group-selected
@@ -85,12 +85,12 @@ Sleep 300ms
 Shot nav-group-folded
 
 # Condensed (`--dense`, or z): one row per session, grouped by the lens.
-@scene nav-condensed sizes=42 cmd=nav args=--dense
+@scene nav-condensed sizes=34 cmd=nav args=--dense
 Shot nav-condensed
 
 # L or :lens opens the picker, with the config's lenses too; 2 picks status. The
 # cursor moves off the lens shown (●), so the two marks show apart.
-@scene nav-lenses sizes=42 cmd=nav
+@scene nav-lenses sizes=34 cmd=nav
 Type "L"
 Type "j"
 Shot nav-lens-picker
@@ -98,7 +98,7 @@ Type "2"
 Shot nav-lens-status
 
 # / filters as it is typed.
-@scene nav-filter sizes=42 cmd=nav args=--lens host-project
+@scene nav-filter sizes=34 cmd=nav args=--lens host-project
 Type "/"
 Type "api"
 Shot nav-filter
@@ -107,12 +107,12 @@ Shot nav-filter
 # a block, the rows it is under are pinned as one dim line on top
 # (`host › project › session`). A filter that matches a worktree keeps its
 # project's heading over it.
-@scene nav-breadcrumb sizes=42 cmd=nav args=--lens host-project
+@scene nav-breadcrumb sizes=34 cmd=nav args=--lens host-project
 Type "jjjjjjjjjjjjjjjjjjjj"
 Sleep 300ms
 Shot nav-breadcrumb
 
-@scene nav-filter-parent sizes=42 cmd=nav args=--lens host-project
+@scene nav-filter-parent sizes=34 cmd=nav args=--lens host-project
 Type "/"
 Type "lint"
 Enter
@@ -120,7 +120,7 @@ Sleep 300ms
 Shot nav-filter-parent
 
 # r on an agent row: one line, typed into its pane only on Enter.
-@scene nav-reply sizes=42 cmd=nav args=--lens host-project
+@scene nav-reply sizes=34 cmd=nav args=--lens host-project
 Type "r"
 Type "ADR 12, the routing one"
 Shot nav-reply
@@ -138,7 +138,7 @@ Shot nav-phone-card
 # The attention cycle in the nav (story tde-attention-cycle): `]a` steps to the next
 # agent that needs you, its block unfolded so the card shows, and the mode line says
 # the place in the walk. Blocked first, then done; a silent agent is not on the walk.
-@scene nav-cycle sizes=42 cmd=nav args=--lens host-project
+@scene nav-cycle sizes=34 cmd=nav args=--lens host-project
 Type "]a"
 Sleep 300ms
 Shot nav-cycle-1
@@ -154,7 +154,7 @@ Sleep 300ms
 Shot nav-cycle-done
 
 # Condensed, the silent agent's row says it in a word as well as the dim yellow.
-@scene nav-cycle-condensed sizes=42 cmd=nav args=--dense --lens host-project
+@scene nav-cycle-condensed sizes=34 cmd=nav args=--dense --lens host-project
 Type "/"
 Type "cli"
 Enter
@@ -260,7 +260,7 @@ Shot nav-float-nothing-said
 # root. api-docs-sync › infra › billing-fix (nested); web › cli, inferred (`~`);
 # site-deploy, inferred, under a parent that has ended (dim, `gone`); every other
 # session at the top level. 42 is the sidebar, 120 a wide terminal.
-@scene nav-lineage sizes=42,120 cmd=nav args=--lens lineage
+@scene nav-lineage sizes=34,120 cmd=nav args=--lens lineage
 Shot nav-lineage
 
 # Renaming (story tde-nav-rename-items): `R` opens a line at the foot filled with
@@ -269,7 +269,7 @@ Shot nav-lineage
 # above it says `tmux window` (the fake infra window has one pane; with more it
 # would add `· shared by N panes`). Nothing is renamed: the shots stop
 # before `⏎`. At 34 columns too, the nav's own default width.
-@scene nav-rename sizes=42,34 cmd=nav
+@scene nav-rename sizes=34 cmd=nav
 Type "/"
 Type "docs"
 Enter

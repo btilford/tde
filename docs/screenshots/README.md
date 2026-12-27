@@ -15,7 +15,7 @@ One shot per surface, captured from `tde <surface> --fake` on Linux.
 
 ## nav-full
 
-![nav-full at 42 columns](nav-full-42.png)
+![nav-full at 34 columns](nav-full-34.png)
 
 ## nav-phone-preview
 
@@ -64,7 +64,7 @@ The same scene on each system. macOS draws the font narrower.
 | Linux | macOS |
 |---|---|
 | ![portal-normal-120 on Linux](portal-normal-120.png) | ![portal-normal-120 on macOS](portal-normal-120-macos.png) |
-| ![nav-full-42 on Linux](nav-full-42.png) | ![nav-full-42 on macOS](nav-full-42-macos.png) |
+| ![nav-full-34 on Linux](nav-full-34.png) | ![nav-full-34 on macOS](nav-full-34-macos.png) |
 | ![context-checks-42 on Linux](context-checks-42.png) | ![context-checks-42 on macOS](context-checks-42-macos.png) |
 | ![dash-120 on Linux](dash-120.png) | ![dash-120 on macOS](dash-120-macos.png) |
 | ![status-line-120 on Linux](status-line-120.png) | ![status-line-120 on macOS](status-line-120-macos.png) |

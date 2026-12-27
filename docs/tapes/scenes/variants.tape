@@ -9,7 +9,7 @@
 Escape
 Shot portal-normal-truecolor-dark
 
-@scene tc-nav-dark sizes=42 cmd=nav colors=truecolor bg=dark
+@scene tc-nav-dark sizes=34 cmd=nav colors=truecolor bg=dark
 Shot nav-full-truecolor-dark
 
 @scene tc-dash-dark sizes=120,50 cmd=dash colors=truecolor bg=dark
@@ -26,7 +26,7 @@ Shot portal-actions-menu-truecolor-dark
 Escape
 Shot portal-normal-truecolor-light
 
-@scene tc-nav-light sizes=42 cmd=nav colors=truecolor bg=light args=--config docs/tapes/light-bg.yaml
+@scene tc-nav-light sizes=34 cmd=nav colors=truecolor bg=light args=--config docs/tapes/light-bg.yaml
 Shot nav-full-truecolor-light
 
 @scene tc-dash-light sizes=120,50 cmd=dash colors=truecolor bg=light args=--config docs/tapes/light-bg.yaml
