@@ -834,7 +834,7 @@ pub fn render(
                 }
                 l
             } else {
-                body(portal, look, list_w, avail, style, true)
+                body(portal, look, list_w, avail, style, true, false)
             };
             list.truncate(avail);
             while list.len() < avail {
@@ -1002,7 +1002,7 @@ fn arranged(
         // Not while it loads: `Loading…` is one line, and the list would grow, then
         // shrink when the screen lands, moving the search line twice.
         if spare > 0 && !preview.loading {
-            let need = body(portal, look, list_w, usize::MAX / 2, style, tag).len();
+            let need = body(portal, look, list_w, usize::MAX / 2, style, tag, pane_w > 0).len();
             let give = spare.min(need.saturating_sub(band_h));
             rows_h -= give;
             band_h += give;
@@ -1031,7 +1031,7 @@ fn arranged(
         Panel::default()
     };
     let avail = band_h.saturating_sub(bottom.lines.len()).max(1);
-    let mut list = body(portal, look, list_w, avail, style, tag);
+    let mut list = body(portal, look, list_w, avail, style, tag, pane_w > 0);
     list.truncate(avail);
     let pane = if pane_w > 0 {
         bookmarks_panel(portal, look)
@@ -1703,6 +1703,7 @@ fn body(
     avail: usize,
     style: RowStyle,
     tag: bool,
+    pane: bool,
 ) -> Vec<Line_> {
     let mut out: Vec<Line_> = getting_started(portal, look)
         .into_iter()
@@ -1792,8 +1793,30 @@ fn body(
         };
         let inline = if sel.cursor { card.as_ref() } else { None };
         let mut lines = match style {
-            RowStyle::Slim => vec![slim(e, &matches, sel, portal.now(), look, iw, tag)],
-            RowStyle::Rich => rich(e, &matches, sel, portal.now(), look, iw, inline.is_none()),
+            RowStyle::Slim => vec![slim(
+                e,
+                &matches,
+                sel,
+                portal.now(),
+                look,
+                iw,
+                RowOpts {
+                    extra: tag,
+                    marks: !pane,
+                },
+            )],
+            RowStyle::Rich => rich(
+                e,
+                &matches,
+                sel,
+                portal.now(),
+                look,
+                iw,
+                RowOpts {
+                    extra: inline.is_none(),
+                    marks: !pane,
+                },
+            ),
         };
         if sel.cursor {
             lines = lines.into_iter().map(|l| select(l, look, iw)).collect();
@@ -1929,6 +1952,15 @@ pub(crate) struct Sel {
     pub(crate) chosen: bool,
 }
 
+/// What a portal row draws besides the row itself.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RowOpts {
+    /// A slim row's agent tag, or whether a rich row ends with its message line.
+    pub(crate) extra: bool,
+    /// The bookmark's mark letter: off while the bookmarks pane lists it.
+    pub(crate) marks: bool,
+}
+
 /// The `●` that marks a row in the selection (`*` in ASCII).
 fn check_mark(look: &Look) -> &'static str {
     if look.icons == IconSet::Ascii {
@@ -1988,7 +2020,7 @@ fn bookmarks_panel(portal: &Portal, look: &Look) -> Panel {
         )]);
     }
     for e in marked {
-        let key = e.mark.map_or_else(|| "  ".to_owned(), |c| format!("'{c}"));
+        let key = e.mark.map_or_else(|| " ".to_owned(), |c| c.to_string());
         p.lines.push(vec![
             Span::styled(format!("{key} "), look.mark()),
             Span::styled(look.icons.kind(e.kind).to_owned(), look.accent()),
@@ -2971,12 +3003,21 @@ fn help_body(
 }
 
 /// The left part both row styles share: selection bar, mark, state, kind, name.
-fn lead(e: &Entry, matches: &[usize], sel: Sel, now: i64, look: &Look) -> Vec<Span<'static>> {
+fn lead(
+    e: &Entry,
+    matches: &[usize],
+    sel: Sel,
+    now: i64,
+    look: &Look,
+    marks: bool,
+) -> Vec<Span<'static>> {
     let dim = e.cached();
     let mut out = vec![bar(sel, look)];
+    // The mark letter is in the row only while the bookmarks pane, which lists it, is
+    // not beside the results (decision 31).
     out.push(match e.mark {
-        Some(k) => Span::styled(k.to_string(), look.mark()),
-        None => Span::raw(" "),
+        Some(k) if marks => Span::styled(k.to_string(), look.mark()),
+        _ => Span::raw(" "),
     });
     out.push(gap(sel, look));
     // On the selected fill every text is `text.selected`: the state stays told apart
@@ -3065,9 +3106,10 @@ fn slim(
     now: i64,
     look: &Look,
     iw: usize,
-    tag: bool,
+    opts: RowOpts,
 ) -> Vec<Span<'static>> {
-    let mut left = lead(e, matches, sel, now, look);
+    let tag = opts.extra;
+    let mut left = lead(e, matches, sel, now, look, opts.marks);
     if tag && let (RowKind::Session | RowKind::Agent, Some(p)) = (e.row, &e.program) {
         left.push(Span::raw(" "));
         left.extend(look.agent(p));
@@ -3116,9 +3158,10 @@ fn rich(
     now: i64,
     look: &Look,
     iw: usize,
-    message: bool,
+    opts: RowOpts,
 ) -> Vec<Vec<Span<'static>>> {
-    let left = lead(e, matches, sel, now, look);
+    let message = opts.extra;
+    let left = lead(e, matches, sel, now, look, opts.marks);
     let bar = || bar(sel, look);
     let age_s = e.shown_age_at().map(|t| age(now, t)).unwrap_or_default();
     let first = spread(

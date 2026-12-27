@@ -799,7 +799,7 @@ fn swatch_lines(p: &Preview, look: &Look, iw: usize) -> Vec<Spans> {
         Span::raw("  "),
         Span::styled("accent", sw.accent()),
         Span::raw("  "),
-        Span::styled("'a", sw.mark()),
+        Span::styled("a", sw.mark()),
         Span::raw(" mark  "),
         Span::styled(
             "●",

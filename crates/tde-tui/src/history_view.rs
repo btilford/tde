@@ -360,7 +360,7 @@ fn row(portal: &Portal, e: &Entry, sel: Sel, look: &Look, iw: usize) -> Spans {
         }
     }
     if let Some(k) = late_letter {
-        left.push(Span::styled(format!(" '{k}"), look.mark()));
+        left.push(Span::styled(format!(" {k}"), look.mark()));
     }
     // The time the row is grouped and sorted by: its start under sort by start.
     let at = if h.sort() == Sort::Started {

@@ -1266,7 +1266,10 @@ fn a_pinned_bookmark_shows_both_marks_and_a_hidden_row_its_marker_and_the_way_ba
         .lines()
         .find(|l| l.contains('▲'))
         .expect("pinned row");
-    assert!(line.contains(&format!("'{letter}")), "both marks: {line}");
+    assert!(
+        line.contains(&format!("middleware {letter}")) && !line.contains("'"),
+        "both marks, the letter bare: {line}"
+    );
     keys(&mut p, "D");
     command(&mut p, "filter hidden=yes");
     let screen = draw(&mut p, 120, 32);

@@ -473,8 +473,8 @@ see [layouts.md](layouts.md#unfocused-panes).
   two palette colors apart. A row that is both the cursor's and selected keeps `▌` and
   shows `●` beside the mark.
 
-- `mark` (default: yellow, bold) is a bookmark's mark letter, in the bookmarks pane
-  and on bookmarked rows.
+- `mark` (default: yellow, bold) is a bookmark's mark letter, drawn bare (`b`, not `'b`)
+  in the bookmarks pane, and on bookmarked rows only while the pane is not beside them.
 - `syntax.*` color code in previews: inline code and **strong** text in History's
   messages, and a project's README in the portal: Markdown
   headings (the accent, bold), list markers, inline code and fenced blocks, each block
