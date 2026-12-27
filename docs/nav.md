@@ -7,7 +7,7 @@ row per session (`nav.start: condensed` in the config opens it that way, and
 `--no-dense` opens it full anyway); `--full` is the phone's layout, with two-line rows
 to tap, never condensed.
 
-![The nav](screenshots/nav-full-42.png)
+![The nav](screenshots/nav-full-34.png)
 
 The nav draws at once and reads its hosts in the background: until the first
 snapshot arrives its body says `⠹ reading the hosts…`, with a turning spinner (the

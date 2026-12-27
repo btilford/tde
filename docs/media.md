@@ -140,7 +140,7 @@ Captures only show the latest look. To keep a timeline, archive them from
 
 ```sh
 export TDE_SCREENSHOT_ARCHIVE=/path/to/notes/tde/screenshots
-mise run media:archive -- --epic tde target/media/shots/nav-full-42.png   # named shots
+mise run media:archive -- --epic tde target/media/shots/nav-full-34.png   # named shots
 mise run media:archive -- --epic tde --milestone --all   # end of an epic
 ```
 
