@@ -894,6 +894,42 @@ fn typed_search_in_agents_reaches_old_conversations() {
     assert!(p.count(Mode::Agents) >= p.shown());
 }
 
+/// A search on the Agents tab reaches saved conversations, so the search line says
+/// how many matches have ended, in the warning colour (tde-agents-search-scope). With
+/// no query, or nothing ended among the matches, it says nothing.
+#[test]
+fn an_agents_search_says_how_many_matches_ended_in_the_warning_colour() {
+    let mut p = personal().with_mode(Mode::Agents);
+    let buf = draw_buf(&mut p, 100, 24);
+    let s = lines(&buf);
+    assert!(
+        !s.join("\n").contains(" ended · "),
+        "no hint without a query"
+    );
+
+    type_str(&mut p, "api");
+    let buf = draw_buf(&mut p, 100, 24);
+    let s = lines(&buf);
+    let ended = p.visible().filter(|e| e.ended()).count();
+    assert!(ended >= 2, "the query reaches old conversations: {ended}");
+    let hint = format!("{ended} ended · ");
+    let (y, _) = line_with(&s, &hint);
+    let look = Look::new(Theme::default(), IconSet::Unicode);
+    let want = look.warn().fg.expect("the warning colour");
+    assert_eq!(cell_at(&buf, &s, y, &hint).fg, want);
+    assert_ne!(
+        cell_at(&buf, &s, y, " of ").fg,
+        want,
+        "the count after it keeps the muted colour"
+    );
+
+    // A query that matches only a running agent has nothing to say.
+    let mut q = personal().with_mode(Mode::Agents);
+    type_str(&mut q, "zzzz-no-match");
+    let s = lines(&draw_buf(&mut q, 100, 24));
+    assert!(!s.join("\n").contains(" ended · "));
+}
+
 #[test]
 fn a_zero_live_window_lists_running_agents_only() {
     let mut p = personal().with_mode(Mode::Agents).with_live_window(0);
