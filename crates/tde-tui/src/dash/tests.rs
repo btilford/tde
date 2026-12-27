@@ -408,7 +408,7 @@ fn three_cards_across_at_180_with_the_decision_column() {
     );
     assert!(
         lines[47].contains(
-            "⏎ open  hjkl move  Tab decisions  ]a [a next/prev needs you  gt gT tab  v list  q quit"
+            "⏎ open  hjkl move  Tab decisions  ]a [a next/prev needs you  gt gT tab  v list  ? help  q quit"
         ),
         "{text}"
     );
@@ -496,6 +496,14 @@ fn the_empty_state_matches_surf_empty() {
             at("tde new --story", "start from a story"),
             "{text}"
         );
+        // `?` is the third hint, in the same column.
+        let q = at("where work items come from", "where work items come from");
+        assert_eq!(portal, q, "{text}");
+        let line = text
+            .lines()
+            .find(|l| l.contains("where work items come from"))
+            .unwrap_or_default();
+        assert!(line.contains('?'), "{text}");
     }
     // At 50 the list's frame has a column of air before its right edge.
     let text = draw(&mut d, 50, 20);
@@ -1775,4 +1783,44 @@ fn the_open_dash_tab_is_the_accent_bold_and_underlined() {
         let off = &buf[(col("Review"), row)];
         assert!(!off.modifier.contains(Modifier::UNDERLINED), "at {w}");
     }
+}
+
+/// `?` opens the page that says where work items come from, in the dashboard's own
+/// frame. Esc, `q`, `?` and Enter close it, and no other key reaches what is behind.
+#[test]
+fn question_mark_opens_the_page_on_where_work_items_come_from() {
+    let mut d = dash_of(&sample());
+    let before = draw(&mut d, 120, 40);
+    assert!(!before.contains("Where work items come from"), "{before}");
+    assert_eq!(d.key(Key::Char('?')), DashOutcome::Continue);
+    assert!(d.help());
+    for (w, h) in [(120_u16, 40_u16), (50, 20)] {
+        let text = draw(&mut d, w, h);
+        assert_fits(&text, usize::from(w));
+        assert!(text.contains("Where work items come from"), "{text}");
+        assert!(text.contains("tickets.sources[].list"), "{text}");
+        assert!(text.contains("esc close"), "{text}");
+        assert!(
+            !text.contains("NEEDS A DECISION"),
+            "the page, not the cards:\n{text}"
+        );
+    }
+    // A digit answers no agent and `j` moves no card while the page is open.
+    let focus = d.focused();
+    for k in [Key::Char('1'), Key::Char('j'), Key::Tab, Key::Char('v')] {
+        assert_eq!(d.key(k), DashOutcome::Continue, "{k:?}");
+        assert!(d.help(), "{k:?} closed the page");
+    }
+    assert_eq!(d.focused(), focus);
+    // Each closing key closes it instead of quitting.
+    for k in [Key::Esc, Key::Char('q'), Key::Enter, Key::Char('?')] {
+        if !d.help() {
+            d.key(Key::Char('?'));
+        }
+        assert!(d.help());
+        assert_eq!(d.key(k), DashOutcome::Continue, "{k:?}");
+        assert!(!d.help(), "{k:?} left the page open");
+    }
+    // With the page closed, Esc quits as it did.
+    assert_eq!(d.key(Key::Esc), DashOutcome::Quit);
 }

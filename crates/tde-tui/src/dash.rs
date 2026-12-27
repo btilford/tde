@@ -775,6 +775,8 @@ pub struct Dash {
     /// Where each part read on a worker stands.
     load: DashLoad,
     status: Option<String>,
+    /// `?` is open: the page that says where work items come from.
+    help: bool,
     /// The dashboard's chords (`gt`, `]a`), from the shared keymap.
     keymap: Keymap,
     /// The keys of a chord pressed so far: `]` waiting for its second key.
@@ -815,6 +817,7 @@ impl Dash {
             loaded: false,
             load: DashLoad::default(),
             status: None,
+            help: false,
             keymap: Keymap::dash(),
             pending: Vec::new(),
             answers: Answers::default(),
@@ -992,6 +995,11 @@ impl Dash {
         self.side
     }
 
+    /// Whether `?` is open: the page that says where work items come from.
+    pub const fn help(&self) -> bool {
+        self.help
+    }
+
     /// The keys of a chord waiting for its next key (`]`), for the footer.
     pub fn pending(&self) -> &[Key] {
         &self.pending
@@ -1124,6 +1132,14 @@ impl Dash {
         if key == Key::Ctrl('c') {
             return DashOutcome::Quit;
         }
+        // While the help page is open, it takes every key: these close it, the rest do
+        // nothing, so a stray digit never answers an agent behind it.
+        if self.help {
+            if matches!(key, Key::Esc | Key::Enter | Key::Char('q' | '?')) {
+                self.help = false;
+            }
+            return DashOutcome::Continue;
+        }
         if !self.pending.is_empty() || matches!(key, Key::Char(']' | '[' | 'g')) {
             let mut keys = std::mem::take(&mut self.pending);
             keys.push(key);
@@ -1146,6 +1162,7 @@ impl Dash {
         self.answers.disarm();
         match key {
             Key::Char('q') | Key::Esc => return DashOutcome::Quit,
+            Key::Char('?') => self.help = true,
             _ if self.tab != DashTab::Overview => {}
             Key::Char('v') => self.cycle_view(),
             Key::Tab | Key::BackTab => match self.side {
