@@ -665,11 +665,41 @@ fn the_bookmarks_pane_shows_beside_the_results_when_it_is_on_and_wide() {
     let wide = draw(&mut p, 120, 30);
     let (_, title) = line_with(&wide, "BOOKMARKS");
     assert!(title.contains(" │ "), "beside the results: {title}");
-    // The same bookmarks, each with its jump key.
-    assert!(wide.iter().any(|l| l.contains("'a ")), "{wide:?}");
+    // The same bookmarks, each with its jump key: the bare letter, as in the rows.
+    assert!(wide.iter().any(|l| l.contains("│ a ▣ api")), "{wide:?}");
     // Too narrow: the results keep the room.
     let narrow = draw(&mut p, 90, 30);
     assert!(!narrow.iter().any(|l| l.contains("BOOKMARKS")));
+}
+
+/// A bookmark's mark letter is in its row only while the bookmarks pane, which lists
+/// it, is not beside the results, and it is the bare letter in both (decision 31).
+#[test]
+fn a_rows_mark_letter_shows_only_when_the_bookmarks_pane_is_hidden() {
+    let mut hidden = personal().with_bookmarks_pane(BookmarksPane::Hide);
+    let s = draw(&mut hidden, 120, 30);
+    let (_, line) = line_with(&s, "▣ api");
+    assert!(
+        line.trim_start_matches(['│', ' ']).starts_with("a "),
+        "the letter leads the row: {line}"
+    );
+    assert!(!s.iter().any(|l| l.contains("'a")), "no quote anywhere");
+
+    let mut shown = personal().with_bookmarks_pane(BookmarksPane::Auto);
+    let s = draw(&mut shown, 120, 30);
+    // The pane's cell and the list's cell of the same screen line.
+    let cells: Vec<Vec<&str>> = s
+        .iter()
+        .map(|l| l.split(" │ ").collect::<Vec<_>>())
+        .filter(|c| c.len() >= 2 && c[1].contains("▣ api"))
+        .collect();
+    assert!(!cells.is_empty(), "the list has the project: {s:?}");
+    for c in &cells {
+        assert!(
+            !c[1].trim_start_matches(['▌', ' ']).starts_with("a "),
+            "the pane lists the letter, so the row does not: {c:?}"
+        );
+    }
 }
 
 #[test]
@@ -2163,7 +2193,7 @@ fn while_sources_load_the_empty_list_says_so_and_never_that_nothing_matches() {
     let (_, side) = line_with(&screen, "reading the bookmarks…");
     assert!(!side.contains("None yet"), "{side}");
     assert!(
-        !screen.iter().any(|l| l.contains("'a ")),
+        !screen.iter().any(|l| l.contains("│ a ▣ api")),
         "{}",
         screen.join("\n")
     );
@@ -2175,7 +2205,7 @@ fn while_sources_load_the_empty_list_says_so_and_never_that_nothing_matches() {
     let (_, head) = line_with(&screen, "╭─ tde");
     assert!(!head.contains("bookmarks"), "{head}");
     assert!(
-        screen.iter().any(|l| l.contains("'a ")),
+        screen.iter().any(|l| l.contains("│ a ▣ api")),
         "{}",
         screen.join("\n")
     );
