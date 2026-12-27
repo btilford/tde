@@ -1230,6 +1230,16 @@ printf '%s %s %s\n' "$PPID" "$1" "$(pwd)" >> "$FAKE_DIR/tickets.log"
 printf '{"id": "%s", "title": "Counted %s"}\n' "$1" "$1"
 "#;
 
+/// A ticket source that prints the settings it was given: two by name, and whether
+/// the whole map arrived as JSON in `TDE_SETTINGS`. Builtins only.
+const SETTINGS_SOURCE: &str = r#"#!/bin/sh
+case "$TDE_SETTINGS" in
+  *'"team":"core"'*) whole=whole ;;
+  *) whole=missing ;;
+esac
+printf '{"id": "%s", "title": "team=%s project=%s %s"}\n' "$1" "$TDE_SETTING_TEAM" "$TDE_SETTING_PROJECT" "$whole"
+"#;
+
 /// A ticket source that never answers: it starts a grandchild in its process group
 /// (no `exec`), writes its pid, and waits on it, as a script running curl would.
 const HANGING_SOURCE: &str = r#"#!/bin/sh
@@ -1439,6 +1449,29 @@ fn a_source_runs_in_the_surfaces_directory_through_the_daemon() {
         matches!(r, Err(DaemonError::Failed(ref f)) if f.code == ErrorCode::Refused),
         "{r:?}"
     );
+}
+
+/// A source's `settings` reach its command when the daemon runs it, as they do when
+/// a surface runs it itself: `TDE_SETTING_<KEY>` per key and the map as JSON.
+#[test]
+fn a_sources_settings_reach_its_command_through_the_daemon() {
+    let dir = scratch("tkt-settings");
+    let fake = Fake::new(&dir);
+    fake.with_tickets(&[(
+        "settings",
+        SETTINGS_SOURCE,
+        "      args: []\n      cache_ttl: 10m\n      settings: {team: core, project: 12345}\n",
+    )]);
+    let (_kill, mut c) = fake.daemon();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let title = loop {
+        if let Some(t) = work_item(&mut c, "PROJ-7").0 {
+            break t;
+        }
+        assert!(std::time::Instant::now() < deadline, "never fetched");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(title, "team=core project=12345 whole");
 }
 
 /// A client that chose version 1 in `hello` gets version 1 answers from the current
