@@ -1490,6 +1490,8 @@ listed in All and Bookmarks whatever its age; Agents holds only what is live. A 
 re-reads the clock every 15 seconds, so rows age out and `(ended 12m)` moves. A typed search still matches every saved
 conversation, so older ones stay reachable; while you type, each tab counts the rows
 it holds that match, and the `n of total` on the search line reads against the whole set.
+On the Agents tab the search line also says how many of the matches have ended (`3 ended · 5 of 41`),
+in the warning colour, so an old conversation is not taken for a running agent.
 
 ```yaml
 agents:

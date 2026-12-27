@@ -734,6 +734,15 @@ pub fn render(
             look.state(State::Working),
         ));
     }
+    // A search on the Agents tab reaches every saved conversation, not only the live
+    // ones: say how many of the matches are not running, in the warning colour, so an
+    // old conversation is not taken for an agent that is working.
+    if portal.mode() == Mode::Agents && !portal.query().trim().is_empty() {
+        let ended = portal.visible().filter(|e| e.ended()).count();
+        if ended > 0 {
+            right.push(Span::styled(format!("{ended} ended · "), look.warn()));
+        }
+    }
     right.push(Span::styled(
         format!("{} of {total} ", portal.shown()),
         look.muted(),
