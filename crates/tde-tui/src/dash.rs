@@ -753,6 +753,12 @@ pub struct Dash {
     lenses: Lenses,
     lens: String,
     model: DashModel,
+    /// Every card of the snapshot: [`DashModel::cards`] is the ones the filter lets by.
+    all_cards: Vec<DashCard>,
+    /// What `/` filters the cards by: a part of the name, any case.
+    filter: String,
+    /// `/` is open: keys are typed into the filter.
+    typing: bool,
     tab: DashTab,
     /// The focused card, by id so a new snapshot keeps it.
     focus: Option<ItemId>,
@@ -803,6 +809,9 @@ impl Dash {
             lenses,
             lens: lens.to_owned(),
             model: DashModel::default(),
+            all_cards: Vec::new(),
+            filter: String::new(),
+            typing: false,
             tab: DashTab::Overview,
             focus: None,
             pick: None,
@@ -863,16 +872,11 @@ impl Dash {
         at: i64,
     ) {
         self.model = DashModel::build(data, &self.lenses, &self.lens, source, quota);
+        self.all_cards = std::mem::take(&mut self.model.cards);
         self.updated = Some(at);
         self.loaded = true;
         self.load.hosts = Load::Ready(());
-        let kept = self
-            .focus
-            .as_ref()
-            .is_some_and(|f| self.model.cards.iter().any(|c| &c.id == f));
-        if !kept {
-            self.focus = self.model.cards.first().map(|c| c.id.clone());
-        }
+        self.refilter();
         let picked = self
             .pick
             .as_ref()
@@ -893,6 +897,39 @@ impl Dash {
         });
         let blocked: HashSet<&ItemId> = decisions.iter().map(|d| &d.id).collect();
         self.unread.retain(|id| blocked.contains(id));
+    }
+
+    /// The cards the filter lets by, with the focus kept when its card is still there.
+    fn refilter(&mut self) {
+        let needle = self.filter.to_lowercase();
+        self.model.cards = self
+            .all_cards
+            .iter()
+            .filter(|c| c.name.to_lowercase().contains(&needle))
+            .cloned()
+            .collect();
+        let kept = self
+            .focus
+            .as_ref()
+            .is_some_and(|f| self.model.cards.iter().any(|c| &c.id == f));
+        if !kept {
+            self.focus = self.model.cards.first().map(|c| c.id.clone());
+        }
+    }
+
+    /// What the cards are filtered by: empty when they are not.
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// Whether keys go into the filter.
+    pub const fn typing(&self) -> bool {
+        self.typing
+    }
+
+    /// Whether the snapshot has cards at all, filtered out or not.
+    pub const fn has_cards(&self) -> bool {
+        !self.all_cards.is_empty()
     }
 
     /// Move the clock.
@@ -1140,6 +1177,10 @@ impl Dash {
             }
             return DashOutcome::Continue;
         }
+        if self.typing {
+            self.type_filter(key);
+            return DashOutcome::Continue;
+        }
         if !self.pending.is_empty() || matches!(key, Key::Char(']' | '[' | 'g')) {
             let mut keys = std::mem::take(&mut self.pending);
             keys.push(key);
@@ -1161,9 +1202,17 @@ impl Dash {
         }
         self.answers.disarm();
         match key {
+            Key::Esc if !self.filter.is_empty() => {
+                self.filter.clear();
+                self.refilter();
+            }
             Key::Char('q') | Key::Esc => return DashOutcome::Quit,
             Key::Char('?') => self.help = true,
             _ if self.tab != DashTab::Overview => {}
+            Key::Char('/') if self.has_cards() => {
+                self.typing = true;
+                self.side = Side::Cards;
+            }
             Key::Char('v') => self.cycle_view(),
             Key::Tab | Key::BackTab => match self.side {
                 Side::Cards => self.focus_decisions(false),
@@ -1174,6 +1223,24 @@ impl Dash {
             _ => self.card_key(key),
         }
         DashOutcome::Continue
+    }
+
+    /// A key while `/` is open: text goes into the filter and the cards follow it as
+    /// it is typed; `⏎` keeps it and closes the line; Esc clears it.
+    fn type_filter(&mut self, key: Key) {
+        match key {
+            Key::Char(c) => self.filter.push(c),
+            Key::Backspace => {
+                self.filter.pop();
+            }
+            Key::Enter => self.typing = false,
+            Key::Esc => {
+                self.typing = false;
+                self.filter.clear();
+            }
+            _ => return,
+        }
+        self.refilter();
     }
 
     /// What a chord of the dashboard's keymap does.

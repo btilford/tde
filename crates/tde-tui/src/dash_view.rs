@@ -348,6 +348,14 @@ fn footer(dash: &Dash, look: &Look, w: usize) -> Spans {
                 look.accent().add_modifier(Modifier::BOLD),
             ));
         }
+        if dash.typing() || !dash.filter().is_empty() {
+            let caret = if dash.typing() { "▏" } else { "" };
+            left.push(Span::raw("  "));
+            left.push(Span::styled(
+                format!("/{}{caret}", printable(dash.filter())),
+                look.accent().add_modifier(Modifier::BOLD),
+            ));
+        }
         for (k, what) in hints(dash, short) {
             left.push(Span::raw("  "));
             left.push(Span::styled(k, look.muted()));
@@ -367,6 +375,12 @@ fn hints(dash: &Dash, short: bool) -> Vec<(String, &'static str)> {
     let mut pairs: Vec<(String, &str)> = Vec::new();
     let overview = dash.tab() == DashTab::Overview;
     let m = dash.model();
+    // Typing into the filter: the keys that end it.
+    if dash.typing() {
+        pairs.push(("⏎".to_owned(), "keep"));
+        pairs.push(("esc".to_owned(), "clear"));
+        return pairs;
+    }
     let has_decisions = overview && !m.decisions.is_empty();
     // A chord waiting for its next key: what each key after it does.
     if !dash.pending().is_empty() {
@@ -418,6 +432,12 @@ fn hints(dash: &Dash, short: bool) -> Vec<(String, &'static str)> {
     pairs.push((k.to_owned(), "tab"));
     if overview && !m.cards.is_empty() {
         pairs.push(("v".to_owned(), view_word(dash)));
+    }
+    if overview && dash.has_cards() {
+        pairs.push(("/".to_owned(), "filter"));
+    }
+    if overview && !dash.filter().is_empty() {
+        pairs.push(("esc".to_owned(), "clear"));
     }
     pairs.push(("?".to_owned(), "help"));
     pairs.push(("q".to_owned(), "quit"));
@@ -1036,6 +1056,25 @@ fn running(dash: &Dash) -> String {
 /// running or waiting: the line under the title says how many, from the summary's
 /// counts, and "Nothing is running." only when there are none.
 fn empty(dash: &Dash, look: &Look, w: usize) -> Vec<Spans> {
+    // Work items, but the filter lets none by: say so, not "No work items yet".
+    if dash.has_cards() {
+        let room = w.saturating_sub(1);
+        let out = vec![
+            Vec::new(),
+            vec![
+                Span::raw("   "),
+                Span::styled("No work item matches ", bold()),
+                Span::styled(format!("/{}", printable(dash.filter())), look.accent()),
+            ],
+            Vec::new(),
+            vec![
+                Span::raw("   "),
+                Span::styled("esc", look.accent()),
+                Span::raw("  clear the filter"),
+            ],
+        ];
+        return out.into_iter().map(|l| fit(l, room)).collect();
+    }
     const HINTS: [(&str, &str); 3] = [
         ("tde portal", "open the portal"),
         ("tde new --story", "start from a story"),

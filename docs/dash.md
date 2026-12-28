@@ -209,6 +209,7 @@ dashboard closes and the terminal attaches there instead (see
 | `]a` `[a` | the next or previous entry that needs a decision, wrapping round |
 | `gt` `gT` | next and previous tab |
 | `v` | cards, list, grid (below 120 columns, list and grid) |
+| `/` | filter the cards by name as you type (any case); `⏎` keeps the filter, `Esc` clears it. A new snapshot keeps it, and the footer shows it as `/text` until cleared |
 | `?` | where work items come from (`Esc`, `q`, `?` or `⏎` closes it; no other key acts while it is open) |
 | Esc | cancel an armed choice, else quit |
 | `q` | quit |
