@@ -419,6 +419,7 @@ fn hints(dash: &Dash, short: bool) -> Vec<(String, &'static str)> {
     if overview && !m.cards.is_empty() {
         pairs.push(("v".to_owned(), view_word(dash)));
     }
+    pairs.push(("?".to_owned(), "help"));
     pairs.push(("q".to_owned(), "quit"));
     pairs
 }
@@ -1035,9 +1036,10 @@ fn running(dash: &Dash) -> String {
 /// running or waiting: the line under the title says how many, from the summary's
 /// counts, and "Nothing is running." only when there are none.
 fn empty(dash: &Dash, look: &Look, w: usize) -> Vec<Spans> {
-    const HINTS: [(&str, &str); 2] = [
+    const HINTS: [(&str, &str); 3] = [
         ("tde portal", "open the portal"),
         ("tde new --story", "start from a story"),
+        ("?", "where work items come from"),
     ];
     let key_w = HINTS.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
     let room = w.saturating_sub(1);
@@ -1315,7 +1317,9 @@ pub fn render_dash(dash: &mut Dash, look: &Look, area: Rect, buf: &mut Buffer) {
     let wide = matches!(columns(w), Columns::Cards(_));
     // The view `v` asked for, as this width draws it.
     dash.set_layout(1, true, wide);
-    let drawn = if dash.full() {
+    let drawn = if dash.help() {
+        render_help(look, area, buf)
+    } else if dash.full() {
         dash.set_layout(1, true, wide);
         render_phone(dash, look, area, buf)
     } else {
@@ -1610,6 +1614,117 @@ fn render_stacked(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) -> Hit
         .filter(|(y, ..)| *y + 1 < foot_y)
         .map(|(y, x0, x1, hit)| (y + 1, x0 + 1, x1 + 1, hit))
         .collect()
+}
+
+/// `text` broken at spaces into lines of at most `width` columns (a word longer than
+/// that gets a line of its own, and `fit` cuts it).
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(l) if l.chars().count() + 1 + word.chars().count() <= width => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
+}
+
+/// What `?` says: where a work item comes from, and where to read more. `w` is the
+/// columns inside the frame: prose wraps to it, and the two ways in sit side by side
+/// from 70 columns, one under the other below.
+fn help_lines(look: &Look, w: usize) -> Vec<Spans> {
+    let room = w.saturating_sub(4).max(10);
+    let mut out = vec![
+        Vec::new(),
+        vec![Span::styled("   Where work items come from", bold())],
+        Vec::new(),
+    ];
+    out.extend(
+        wrap_words(
+            "A work item is a ticket. The dashboard draws a card for each open ticket a source's `list` command prints, with or without a session.",
+            room,
+        )
+        .into_iter()
+        .map(|l| vec![Span::raw(format!("   {l}"))]),
+    );
+    out.push(Vec::new());
+    let ways = [
+        (
+            "tickets.sources[].list",
+            "a program that prints your open tickets",
+        ),
+        (
+            "tde new --story SLUG",
+            "start from a story: its worktrees and a session",
+        ),
+    ];
+    let key_w = ways.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+    for (k, what) in ways {
+        if w >= 70 {
+            out.push(vec![
+                Span::raw("   "),
+                Span::styled(format!("{k:<key_w$}"), look.accent()),
+                Span::raw(format!("  {what}")),
+            ]);
+        } else {
+            out.push(vec![Span::raw("   "), Span::styled(k, look.accent())]);
+            out.extend(
+                wrap_words(what, room.saturating_sub(2))
+                    .into_iter()
+                    .map(|l| vec![Span::raw(format!("     {l}"))]),
+            );
+        }
+    }
+    out.push(Vec::new());
+    out.push(vec![
+        Span::raw("   "),
+        Span::styled("docs/config.md, \"The list command\"", look.muted()),
+    ]);
+    out
+}
+
+/// The help page `?` opens: the dashboard's frame with the page in the body. It
+/// draws no hits, so a tap behind it does nothing.
+fn render_help(look: &Look, area: Rect, buf: &mut Buffer) -> Hits {
+    let w = usize::from(area.width);
+    let h = usize::from(area.height);
+    if h < 2 {
+        return Vec::new();
+    }
+    let edge = look.muted();
+    let inner = w.saturating_sub(2);
+    put(
+        buf,
+        area,
+        0,
+        0,
+        top(
+            vec![Span::styled("tde · dashboard · help", bold())],
+            Vec::new(),
+            edge,
+            w,
+        ),
+        w,
+    );
+    let body = help_lines(look, inner);
+    let foot_y = h.saturating_sub(2);
+    for y in 1..foot_y {
+        let line = body.get(y - 1).cloned().unwrap_or_default();
+        put(buf, area, 0, y, side(fit(line, inner), edge, w), w);
+    }
+    let footer = vec![
+        Span::raw(" "),
+        crate::view::mode_badge(" NOR ", crate::view::ModeBadge::Normal, look),
+        Span::raw("  "),
+        Span::styled("esc", look.muted()),
+        Span::raw(" close"),
+    ];
+    put(buf, area, 0, foot_y, side(footer, edge, w), w);
+    put(buf, area, 0, h - 1, bottom(edge, w), w);
+    Vec::new()
 }
 
 /// The phone's footer: tap first, the keys after.

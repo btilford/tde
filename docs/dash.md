@@ -209,6 +209,7 @@ dashboard closes and the terminal attaches there instead (see
 | `]a` `[a` | the next or previous entry that needs a decision, wrapping round |
 | `gt` `gT` | next and previous tab |
 | `v` | cards, list, grid (below 120 columns, list and grid) |
+| `?` | where work items come from (`Esc`, `q`, `?` or `⏎` closes it; no other key acts while it is open) |
 | Esc | cancel an armed choice, else quit |
 | `q` | quit |
 
@@ -301,4 +302,12 @@ summary's working and need you, "5 agents are running outside any work item."), 
 says "Nothing is running." only when there are none. Agents waiting on you are drawn
 above it, as the entries the column would show, so `]a` lands on something on screen;
 with nothing to decide, the footer does not offer `]a`.
+
+The hints under the title are `tde portal`, `tde new --story` and `?`. `?` opens a
+page in the dashboard's own frame: a work item is a ticket, the dashboard draws a card
+for each open ticket a source's `list` command prints
+([config.md](config.md#the-list-command-work-items-for-the-dashboard)), and `tde new
+--story` starts from a story. The portal opens from the multiplexer's own key (the
+built-in `sessions` view, prefix `S`, or `keys.launch`), so the dashboard has no key
+for it.
 
