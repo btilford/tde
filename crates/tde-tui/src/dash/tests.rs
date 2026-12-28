@@ -408,7 +408,7 @@ fn three_cards_across_at_180_with_the_decision_column() {
     );
     assert!(
         lines[47].contains(
-            "⏎ open  hjkl move  Tab decisions  ]a [a next/prev needs you  gt gT tab  v list  ? help  q quit"
+            "⏎ open  hjkl move  Tab decisions  ]a [a next/prev needs you  gt gT tab  v list  / filter  ? help  q quit"
         ),
         "{text}"
     );
@@ -1823,4 +1823,58 @@ fn question_mark_opens_the_page_on_where_work_items_come_from() {
     }
     // With the page closed, Esc quits as it did.
     assert_eq!(d.key(Key::Esc), DashOutcome::Quit);
+}
+
+/// `/` filters the cards by name as it is typed: `⏎` keeps the filter, Esc clears it,
+/// a digit typed into it answers no agent, and a new snapshot keeps it.
+#[test]
+fn slash_filters_the_cards_by_name_as_it_is_typed() {
+    let data = sample();
+    let mut d = dash_of(&data);
+    let all = d.model().cards.len();
+    assert!(all > 1);
+    assert_eq!(d.key(Key::Char('/')), DashOutcome::Continue);
+    assert!(d.typing());
+    // Letters and a digit go into the filter: no answer sent.
+    for k in [
+        Key::Char('I'),
+        Key::Char('o'),
+        Key::Char('S'),
+        Key::Char('1'),
+    ] {
+        assert_eq!(d.key(k), DashOutcome::Continue, "{k:?}");
+    }
+    assert_eq!(d.filter(), "IoS1");
+    assert!(d.model().cards.is_empty(), "no name has IoS1");
+    let none = draw(&mut d, 120, 40);
+    assert!(none.contains("No work item matches /IoS1"), "{none}");
+    assert!(!none.contains("No work items yet"), "{none}");
+    assert!(none.contains("⏎ keep  esc clear"), "{none}");
+    d.key(Key::Backspace);
+    assert_eq!(names(d.model()), ["api: iOS build"], "any case");
+    assert_eq!(d.focused(), Some(0), "the focus moves to the card left");
+    let typed = draw(&mut d, 120, 40);
+    assert_fits(&typed, 120);
+    assert!(typed.contains("/IoS"), "{typed}");
+    // ⏎ keeps it and closes the line; a snapshot keeps it too.
+    d.key(Key::Enter);
+    assert!(!d.typing());
+    d.set_data(&data, &FakeWork::new(&data.graph), None, FAKE_NOW + 60);
+    assert_eq!(names(d.model()), ["api: iOS build"]);
+    let kept = draw(&mut d, 120, 40);
+    assert!(
+        kept.contains("/IoS") && kept.contains("esc clear"),
+        "{kept}"
+    );
+    // Esc clears it first; only the next one quits.
+    assert_eq!(d.key(Key::Esc), DashOutcome::Continue);
+    assert_eq!(d.model().cards.len(), all);
+    assert!(d.filter().is_empty());
+    assert_eq!(d.key(Key::Esc), DashOutcome::Quit);
+    // Esc inside the line clears it and closes it.
+    d.key(Key::Char('/'));
+    d.key(Key::Char('a'));
+    assert_eq!(d.key(Key::Esc), DashOutcome::Continue);
+    assert!(!d.typing() && d.filter().is_empty());
+    assert_eq!(d.model().cards.len(), all);
 }
