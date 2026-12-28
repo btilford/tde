@@ -32,6 +32,7 @@ pub mod logos;
 pub mod mux;
 pub mod observe;
 pub mod projects;
+pub mod remote;
 pub mod runner;
 pub mod setup;
 pub mod tickets;

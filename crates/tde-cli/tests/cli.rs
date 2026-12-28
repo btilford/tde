@@ -272,6 +272,97 @@ fn observe_reaches_a_configured_host_by_its_ssh_target() {
     assert!(!args.contains(" vps "), "{args}");
 }
 
+/// `tde host refresh` asks ssh for `tde snapshot --json` on the configured target,
+/// keeps the answer under the state directory, and reports a host that fails.
+#[test]
+#[cfg(unix)]
+fn host_refresh_keeps_a_hosts_snapshot_and_reports_a_down_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("host-refresh");
+    let cfg = dir.join("config.yaml");
+    std::fs::write(
+        &cfg,
+        "hosts:\n  vps: {ssh: 'me@vps.example.com'}\n  nas: {}\n",
+    )
+    .expect("write");
+    // A stand-in ssh: the vps answers with a snapshot, every other host is unreachable.
+    let bin_dir = dir.join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let ssh = bin_dir.join("ssh");
+    let snap = r#"{"version":1,"items":[{"id":"host:vps","name":"vps","host":"vps","profile":"personal","kind":"host","local":false}]}"#;
+    std::fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n*me@vps.example.com*) echo '{snap}' ;;\n*) echo 'ssh: connect to host nas port 22: Connection refused' >&2; exit 255 ;;\nesac\n"
+        ),
+    )
+    .expect("write ssh");
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let state = dir.join("state");
+    let o = bin()
+        .args(["--config", cfg.to_str().expect("utf-8 path")])
+        .args(["host", "refresh"])
+        .env("PATH", path)
+        .env("TDE_STATE_DIR", &state)
+        .env_remove("TDE_CONFIG")
+        .output()
+        .expect("run tde");
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.success(), "{out}\n{}", stderr(&o));
+    assert!(
+        out.contains("nas") && out.contains("down  ssh: connect to host nas"),
+        "{out}"
+    );
+    assert!(
+        out.contains("vps") && out.contains("up    1 items via tde"),
+        "{out}"
+    );
+    let kept: Vec<_> = std::fs::read_dir(state.join("remote"))
+        .expect("remote dir")
+        .collect();
+    assert_eq!(kept.len(), 1, "only the host that answered is kept");
+}
+
+/// A host whose ssh hangs is reported down at the 2 s budget, and hosts are asked at
+/// once: three hung hosts take one budget, not three.
+#[test]
+#[cfg(unix)]
+fn host_refresh_does_not_wait_on_a_hung_host() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("host-hung");
+    let cfg = dir.join("config.yaml");
+    std::fs::write(&cfg, "hosts:\n  one: {}\n  two: {}\n  three: {}\n").expect("write");
+    let bin_dir = dir.join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let ssh = bin_dir.join("ssh");
+    std::fs::write(&ssh, "#!/bin/sh\nsleep 30\n").expect("write ssh");
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let start = std::time::Instant::now();
+    let o = bin()
+        .args(["--config", cfg.to_str().expect("utf-8 path")])
+        .args(["host", "refresh"])
+        .env("PATH", path)
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .env_remove("TDE_CONFIG")
+        .output()
+        .expect("run tde");
+    let took = start.elapsed();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.success(), "{out}\n{}", stderr(&o));
+    assert_eq!(out.matches("down  no answer in 2 s").count(), 3, "{out}");
+    assert!(took < std::time::Duration::from_millis(4500), "{took:?}");
+}
+
 /// A host's `ssh` target must not start with `-`: ssh would read it as an option.
 #[test]
 fn a_host_whose_ssh_target_looks_like_an_option_is_refused() {
