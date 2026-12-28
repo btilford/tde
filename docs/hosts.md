@@ -67,7 +67,7 @@ nas  down  no answer in 2 s (last answer 3h ago, 40 items)
 
 What is kept is names and state, not what anything logged: saved conversations are
 dropped, and an agent's last message and a pane's title are cleared before the file
-is written. A host on another `tde-proto` version is named with both versions
+is written, and a git remote loses the user and password of its URL. A host on another `tde-proto` version is named with both versions
 (`tde-proto version 2 on the host, 1 here`) and not read.
 
 ## `tde observe --host`

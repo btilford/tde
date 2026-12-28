@@ -73,8 +73,25 @@ fn clear(item: &mut Item) {
     match &mut item.detail {
         Detail::Agent { message, .. } => *message = None,
         Detail::Pane { title, .. } => *title = None,
+        Detail::Project {
+            remote: Some(url), ..
+        } => *url = without_userinfo(url),
         _ => {}
     }
+}
+
+/// `url` with the user and password of its authority left out: a remote with a user and a
+/// password before its host is a credential, and nothing here needs it. A URL
+/// with no scheme (`git@host:path`) is left as it is: ssh's user there is a name,
+/// not a secret.
+fn without_userinfo(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    format!("{scheme}://{host}{tail}")
 }
 
 /// Keep what an ask of `host` found, made at `at`. The snapshot is scrubbed first.
@@ -202,6 +219,13 @@ mod tests {
             to: conversation.id.clone(),
         }];
         pane.parents = vec![conversation.id.clone()];
+        let project = item(
+            EntityKind::Project,
+            "app",
+            Detail::Project {
+                remote: Some("https://user:s3cret-token@example.com/team/app.git".to_owned()),
+            },
+        );
         let agent = item(
             EntityKind::Agent,
             "claude",
@@ -212,17 +236,22 @@ mod tests {
                 name_set: false,
             },
         );
-        Snapshot::new(vec![conversation, pane, agent])
+        Snapshot::new(vec![conversation, pane, agent, project])
     }
 
     #[test]
     fn what_is_kept_has_no_conversation_message_or_title_and_points_at_nothing_dropped() {
         let kept = scrub(snapshot());
         let json = serde_json::to_string(&kept).expect("json");
-        for private in ["my private words", "secret conversation", "private thing"] {
+        for private in [
+            "my private words",
+            "secret conversation",
+            "private thing",
+            "s3cret-token",
+        ] {
             assert!(!json.contains(private), "{private}: {json}");
         }
-        assert_eq!(kept.items.len(), 2);
+        assert_eq!(kept.items.len(), 3);
         let pane = &kept.items[0];
         assert!(pane.parents.is_empty() && pane.links.is_empty());
         assert!(matches!(
@@ -239,9 +268,38 @@ mod tests {
         let text = fs::read_to_string(path_in(&dir, "user@my-host:22")).expect("file");
         assert!(!text.contains("my private words") && !text.contains("secret conversation"));
         let (loaded, at) = load(&dir, "user@my-host:22").expect("load").expect("some");
-        assert_eq!((loaded.items.len(), at), (2, 1_000));
+        assert_eq!((loaded.items.len(), at), (3, 1_000));
         assert_eq!(load(&dir, "other").expect("load"), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_remote_url_keeps_its_host_and_path_and_loses_its_user_and_password() {
+        for (url, want) in [
+            (
+                "https://user:tok@example.com/team/app.git",
+                "https://example.com/team/app.git",
+            ),
+            (
+                "https://tok@example.com:8443/a@b",
+                "https://example.com:8443/a@b",
+            ),
+            (
+                "ssh://git@example.com/team/app.git",
+                "ssh://example.com/team/app.git",
+            ),
+            (
+                "https://example.com/team/app.git",
+                "https://example.com/team/app.git",
+            ),
+            (
+                "git@example.com:team/app.git",
+                "git@example.com:team/app.git",
+            ),
+            ("https://u:p@example.com?x=a@b", "https://example.com?x=a@b"),
+        ] {
+            assert_eq!(without_userinfo(url), want, "{url}");
+        }
     }
 
     #[cfg(unix)]
