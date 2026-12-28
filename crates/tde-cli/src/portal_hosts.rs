@@ -32,6 +32,7 @@ use tde_proto::Snapshot;
 use tde_store::remote as kept;
 use tde_tui::section::{Load, Section};
 
+use crate::portal_open::Reach;
 use crate::unix_now;
 
 /// How long a host may take before its chip shows it as not answering: a little
@@ -394,6 +395,23 @@ fn clean_detail(detail: &mut Detail) {
         }
         _ => {}
     }
+}
+
+/// How the host the config calls `name` stands: it answered, did not, or has not
+/// yet. `None` for a name that is not a host of the config.
+pub(crate) fn reach(remotes: &[Remote], name: &str) -> Option<Reach> {
+    let r = remotes.iter().find(|r| r.name == name)?;
+    Some(match r.section.value() {
+        Some(Answer::Up(_)) => Reach::Up,
+        Some(Answer::Down { why, .. }) => Reach::Down(why.clone()),
+        None if r.section.is_loading() => Reach::Loading,
+        None => Reach::Down(
+            r.section
+                .load()
+                .problem()
+                .map_or_else(|| "no answer".to_owned(), str::to_owned),
+        ),
+    })
 }
 
 /// What the chip says of the hosts: still out, or in.

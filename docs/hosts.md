@@ -106,6 +106,25 @@ and an id sent twice is kept once. A refused answer is never kept, and a kept on
 that no longer passes is as good as none. A host's items are not given to this
 machine's multiplexer bridge.
 
+### Opening a host's session
+
+Enter on a session of a host opens it through ssh and the host's own tmux
+(`ssh -t -- <target> tmux new-session -A -s <name>`), where `<target>` is the host's
+`ssh` value:
+
+- Inside tmux it opens in a new window of this tmux, named `<host>:<name>`. tmux is
+  then nested, so press your prefix key twice to reach the tmux on the host. That is
+  said once, when the portal closes.
+- Outside a multiplexer the terminal runs that command when the portal closes.
+- A host that is down says `host <name> is down: <why>`, and one that has not
+  answered yet says so. Neither runs ssh: the portal already knows.
+
+The session's name comes from the host, so it is quoted for the host's shell, and a
+name tmux cannot hold (an empty one, or one with `.`, `:` or a control character) is
+refused. Only a session opens. A window, a pane or an agent of a host says to open
+its session, and the session of a host that runs Rex or zellij is not opened yet.
+From inside Rex or zellij, opening a host's session says it is not built yet.
+
 ## `tde observe --host`
 
 `--host` takes a configured name and reaches ssh as that host's `ssh:` target. A name
@@ -115,4 +134,4 @@ for a down host is per ssh target, so the name and the target share it.
 Not here yet: `import rex` (Rex has no host listing the importer can read), one ssh
 connection kept open per host (`ControlMaster`), and any use of the kept snapshots by
 the dashboard or `tde snapshot`. In the portal, a retry key for one host and the
-screenshots are not here yet.
+screenshots are not here yet, nor opening a host's session from Rex.
