@@ -108,6 +108,18 @@ history:
 #   # default), `30d`, `this month`, `since mon`.
 #   window:
 
+# Hosts of your own, by name: how ssh reaches each (`ssh`) and a `profile` tag.
+# This machine is implicit and never listed. `tde host list` shows them,
+# `tde host import ssh` prints the ones `~/.ssh/config` names, and
+# `tde observe --host <name>` reaches one.
+# Example:
+#   hosts:
+#     vps:
+#       ssh: me@vps.example.com        # what ssh is given; default: the name
+#       profile: vps                   # a tag for the kind of host
+#     nas: {}                          # reached as `ssh nas`
+# hosts:
+
 # Glyph set for entity kinds and states (`icons: nerd`), or a map that also says
 # how agent types are drawn and gives glyphs and colors of your own by kind,
 # program and state (`icons: {set: nerd, agents: auto, kinds: …, programs: …,

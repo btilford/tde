@@ -115,6 +115,12 @@ pub struct Config {
     /// actions.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub menus: crate::custom_actions::binds::Menus,
+    /// Hosts of your own, by name: how ssh reaches each (`ssh`) and a `profile` tag.
+    /// This machine is implicit and never listed. `tde host list` shows them,
+    /// `tde host import ssh` prints the ones `~/.ssh/config` names, and
+    /// `tde observe --host <name>` reaches one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub hosts: crate::hosts::Hosts,
     /// The daemon: `daemon.reread`, the seconds between its safety re-reads of a
     /// multiplexer it follows by events.
     pub daemon: crate::DaemonConfig,
@@ -251,6 +257,9 @@ impl Config {
                         .display()
                 ),
             })?;
+        crate::hosts::validate(&self.hosts).map_err(|message| ConfigError::Merge {
+            message: format!("{}: {message}", path.display()),
+        })?;
         crate::layout::validate(&self.layouts).map_err(|message| ConfigError::Merge {
             message: format!("{}: {message}", path.display()),
         })?;

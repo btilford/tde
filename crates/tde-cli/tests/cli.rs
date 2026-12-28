@@ -174,11 +174,118 @@ fn every_planned_subcommand_exists() {
     }
 }
 
+/// `tde host list` names this machine, then the configured hosts; `import ssh`
+/// prints what an ssh config has and the config lacks, and writes nothing.
 #[test]
-fn stubs_say_not_implemented_and_fail() {
-    let o = tde(&["host"]);
+fn host_list_and_import_ssh_read_the_config_and_an_ssh_config() {
+    let dir = scratch("host");
+    let cfg = dir.join("config.yaml");
+    let ssh = dir.join("ssh_config");
+    std::fs::write(
+        &cfg,
+        "hosts:\n  vps: {ssh: 'me@vps.example.com', profile: vps}\n  nas: {}\n",
+    )
+    .expect("write config");
+    std::fs::write(
+        &ssh,
+        "Host nas build\n  User me\nHost *\n  ForwardAgent no\n",
+    )
+    .expect("write ssh config");
+    let (c, s) = (
+        cfg.to_str().expect("utf-8 path"),
+        ssh.to_str().expect("utf-8 path"),
+    );
+
+    let o = tde(&["--config", c, "host", "list"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(out.contains("this machine"), "{out}");
+    assert!(out.contains("ssh me@vps.example.com  [vps]"), "{out}");
+
+    let o = tde(&["--config", c, "host", "list", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
+    assert_eq!(v["hosts"][0]["local"], true);
+    assert_eq!(v["hosts"].as_array().expect("rows").len(), 3);
+
+    let o = tde(&["--config", c, "host", "import", "ssh", "--file", s]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "hosts:\n  'build': {}\n");
+    // Nothing was written to the config.
+    assert!(
+        std::fs::read_to_string(&cfg)
+            .expect("read")
+            .contains("nas: {}")
+    );
+
+    let o = tde(&[
+        "--config",
+        c,
+        "host",
+        "import",
+        "ssh",
+        "--file",
+        "/no/such/file",
+    ]);
     assert!(!o.status.success());
-    assert!(stderr(&o).contains("not implemented yet"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("is not a file"), "{}", stderr(&o));
+}
+
+/// `tde observe --host <name>` asks ssh for the configured `ssh:` target, not the name.
+#[test]
+#[cfg(unix)]
+fn observe_reaches_a_configured_host_by_its_ssh_target() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("host-observe");
+    let cfg = dir.join("config.yaml");
+    std::fs::write(&cfg, "hosts:\n  vps: {ssh: 'me@vps.example.com'}\n").expect("write");
+    // A stand-in ssh that records its arguments and fails as ssh does for no route.
+    let bin_dir = dir.join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let log = dir.join("ssh.args");
+    let ssh = bin_dir.join("ssh");
+    std::fs::write(
+        &ssh,
+        format!("#!/bin/sh\necho \"$@\" > '{}'\nexit 255\n", log.display()),
+    )
+    .expect("write ssh");
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let state = dir.join("state");
+    let o = bin()
+        .args(["--config", cfg.to_str().expect("utf-8 path")])
+        .args(["observe", "api", "--host", "vps", "--print"])
+        .env("PATH", path)
+        .env("TDE_STATE_DIR", &state)
+        .env_remove("TDE_CONFIG")
+        .output()
+        .expect("run tde");
+    let args = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        args.contains("me@vps.example.com"),
+        "{args}\n{}",
+        stderr(&o)
+    );
+    assert!(!args.contains(" vps "), "{args}");
+}
+
+/// A host's `ssh` target must not start with `-`: ssh would read it as an option.
+#[test]
+fn a_host_whose_ssh_target_looks_like_an_option_is_refused() {
+    let dir = scratch("host-bad");
+    let cfg = dir.join("config.yaml");
+    std::fs::write(&cfg, "hosts:\n  x: {ssh: '-oProxyCommand=true'}\n").expect("write");
+    let o = tde(&[
+        "--config",
+        cfg.to_str().expect("utf-8 path"),
+        "host",
+        "list",
+    ]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("hosts[x].ssh"), "{}", stderr(&o));
 }
 
 /// The portal is full screen: with no terminal it says so and exits, rather than

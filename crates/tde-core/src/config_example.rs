@@ -411,6 +411,14 @@ const EXAMPLES: &[(&str, &str)] = &[
   C-j: tde:down",
     ),
     (
+        "hosts",
+        "hosts:
+  vps:
+    ssh: me@vps.example.com        # what ssh is given; default: the name
+    profile: vps                   # a tag for the kind of host
+  nas: {}                          # reached as `ssh nas`",
+    ),
+    (
         "layouts",
         "layouts:
   focus:
