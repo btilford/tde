@@ -18,6 +18,7 @@ mod depth;
 mod feed;
 mod hook;
 mod hook_tde;
+mod host;
 mod install_check;
 mod keys_menu;
 mod layout;
@@ -104,8 +105,9 @@ enum Command {
     /// Shell integration.
     #[command(subcommand)]
     Shell(ShellCommand),
-    /// Manage remote hosts.
-    Host,
+    /// Hosts of your own: list them, import them from `~/.ssh/config`.
+    #[command(subcommand)]
+    Host(host::HostCommand),
     /// Bookmarks as vim marks.
     #[command(subcommand)]
     Bookmark(bookmark::BookmarkCommand),
@@ -683,7 +685,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             emit(&shell::init(shell))?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Host => not_implemented("host"),
+        Command::Host(ref cmd) => host::run(cmd, &Config::load_from(&config_path()?)?),
         Command::Bookmark(ref cmd) => bookmark::run(cmd, &Config::load_from(&config_path()?)?),
         Command::Jump(ref args) => {
             let path = config_path()?;
@@ -763,11 +765,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
-}
-
-fn not_implemented(name: &str) -> Result<ExitCode> {
-    eprintln!("tde {name}: not implemented yet");
-    Ok(ExitCode::FAILURE)
 }
 
 /// `tde portal --float`: open the portal in the multiplexer's popup or floating layer.

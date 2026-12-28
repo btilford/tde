@@ -739,6 +739,27 @@
       "description": "A date range as the date picker reads it: all, 7d, 2w, this month, since mon.",
       "type": "string"
     },
+    "HostDef": {
+      "additionalProperties": false,
+      "description": "One configured host.",
+      "properties": {
+        "profile": {
+          "description": "A tag for the host's kind (`homelab`, `vps`, `laptop`), free text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ssh": {
+          "description": "What `ssh` is given: an alias from `~/.ssh/config`, or `user@host`. Default:\nthe host's name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "IconSet": {
       "description": "Which glyph set to draw with: `icons: nerd | unicode | ascii`.",
       "oneOf": [
@@ -2894,6 +2915,13 @@
         "sort": "recent"
       },
       "description": "The History view's defaults: `history.group`, `history.sort` and\n`history.window`."
+    },
+    "hosts": {
+      "additionalProperties": {
+        "$ref": "#/$defs/HostDef"
+      },
+      "description": "Hosts of your own, by name: how ssh reaches each (`ssh`) and a `profile` tag.\nThis machine is implicit and never listed. `tde host list` shows them,\n`tde host import ssh` prints the ones `~/.ssh/config` names, and\n`tde observe --host <name>` reaches one.",
+      "type": "object"
     },
     "icons": {
       "$ref": "#/$defs/Icons",

@@ -35,6 +35,7 @@ pub mod daemon;
 pub mod daterange;
 pub mod history;
 pub mod history_state;
+pub mod hosts;
 pub mod icons;
 pub mod keys;
 pub mod kind;

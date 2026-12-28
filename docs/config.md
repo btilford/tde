@@ -83,7 +83,7 @@ in this order; with one, only that one, as often as you like.
 | Section | Asks | Sets |
 | ------- | ---- | ---- |
 | `multiplexer` (`mux`) | The multiplexer to use outside one; says which of tmux, Rex and zellij are on the PATH | `default_mux` |
-| `hosts` | Nothing yet: tde reads no hosts from the config until `tde host` exists | nothing |
+| `hosts` | Nothing yet: the form does not ask about hosts. Write them in `hosts:` ([Hosts](#hosts)) | nothing |
 | `layout` | How the nav opens (full or condensed); whether `tde layout apply dev` opens the context sidebar; the nav's status line; the preview layout | `nav.start`, `layouts.dev.panes` (only when you change it), `nav.status_line`, `preview.layout` |
 | `hooks` (`agent-hooks`) | For each of claude, opencode, pi and hermes: install its status hooks, and in which file? None by default | nothing in `config.yaml`: runs `tde setup <agent>`, after the confirmation |
 | `keys` | The preset, the multiplexer prefix, and tde's sub-prefix (the `a` in `a n`, `a a`, `a c`, `a d`) | `keys.preset`, `keys.prefix`, `keys.nav_toggle`, `keys.attention`, `keys.context_toggle`, `keys.dash` |
@@ -164,9 +164,9 @@ so a theme such as a `bg.focus` fill can be seen on the form.
 
 Not asked yet, and why:
 
-- **Hosts and dispatch**: tde reads no hosts from the config until `tde host` exists,
-  and filling idle capacity has no setting until the dashboard's Dispatch tab. Both
-  sections say so and set nothing.
+- **Hosts and dispatch**: the form does not ask about hosts (write `hosts:` by hand,
+  see [Hosts](#hosts)), and filling idle capacity has no setting until the dashboard's
+  Dispatch tab. Both sections say so and set nothing.
 
 How it behaves:
 
@@ -1384,6 +1384,22 @@ keys:
   observe:
     o: observe:open
     enter: none
+```
+
+## Hosts
+
+`hosts:` names the machines you reach over ssh: a name, the `ssh` target (default: the
+name) and a free-text `profile` tag. This machine is implicit and never listed.
+`tde host list` shows them, `tde host import ssh` prints the ones `~/.ssh/config`
+names, and `tde observe --host <name>` reaches one. [hosts.md](hosts.md) has the
+commands.
+
+```yaml
+hosts:
+  vps:
+    ssh: me@vps.example.com
+    profile: vps
+  nas: {}
 ```
 
 ## Layouts

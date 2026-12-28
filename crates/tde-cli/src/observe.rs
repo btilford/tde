@@ -511,8 +511,13 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
     } else {
         None
     };
-    let host = args.host.clone();
-    let mut own = config.observe.sources_for(&target, host.as_deref());
+    // A configured host name reaches ssh as its `ssh:` target; the name a person typed
+    // still picks the sources that name it.
+    let host = args
+        .host
+        .as_deref()
+        .map(|h| tde_core::hosts::ssh_target(&config.hosts, h).to_owned());
+    let mut own = config.observe.sources_for(&target, args.host.as_deref());
     let (hosted, envs) = match hosted(
         &config.observe,
         args.fake && !args.print,
