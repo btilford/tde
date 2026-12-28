@@ -296,7 +296,7 @@ impl Feed {
         feed.timeouts = timeouts;
         feed.stores = conversation::stores();
         feed.frecency_path = project::frecency_path().ok();
-        feed.hosts = portal_hosts::start(&config.hosts, tde_store::state_dir().ok());
+        feed.hosts = portal_hosts::start(&config.hosts, tde_store::state_dir().ok(), &feed.host);
         feed
     }
 
@@ -475,9 +475,13 @@ impl Feed {
             tde_adapters::projects::link::yield_to(&mut items, &p.items);
             items.extend(p.items.iter().cloned());
         }
-        let taken: HashSet<ItemId> = items.iter().map(|i| i.id.clone()).collect();
-        items.extend(portal_hosts::items(&self.hosts, &taken));
         items
+    }
+
+    /// The items of the hosts of the config, as they stand, beside `local`'s.
+    fn remote_items(&self, local: &[Item]) -> Vec<Item> {
+        let taken: HashSet<ItemId> = local.iter().map(|i| i.id.clone()).collect();
+        portal_hosts::items(&self.hosts, &taken, &self.host)
     }
 
     /// Take in an answer that just came: what it sets beside the rows.
@@ -644,7 +648,24 @@ impl PortalFeed for Feed {
         if let Some(b) = self.bridge.as_mut() {
             b.refresh(&items);
         }
-        match Graph::build(items) {
+        // The multiplexer's bridge was given this machine's items alone: a host's
+        // never enter its pane and session maps. The hosts' go in the graph after.
+        let remote = self.remote_items(&items);
+        let built = if remote.is_empty() {
+            Graph::build(items)
+        } else {
+            let mut all = items.clone();
+            all.extend(remote);
+            // A host that breaks the graph never takes this machine's rows with it.
+            Graph::build(all).or_else(|e| {
+                self.warnings.push(format!(
+                    "hosts: {}",
+                    tde_core::text::clean_line(&e.to_string())
+                ));
+                Graph::build(items)
+            })
+        };
+        match built {
             Ok(g) => portal.set_entries(Entries::build(&g.view(self.filter))),
             Err(e) => self.warnings.push(format!("{e}")),
         }

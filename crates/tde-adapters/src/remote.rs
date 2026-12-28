@@ -174,7 +174,7 @@ fn via_tmux(runner: &dyn Runner, host: &str, profile: Profile) -> Fetched {
         if name.is_empty() {
             continue;
         }
-        let mut item = Item::new(
+        let item = Item::new(
             ItemId::on_host(EntityKind::Session, &id, &name),
             name,
             id.clone(),
@@ -186,7 +186,8 @@ fn via_tmux(runner: &dyn Runner, host: &str, profile: Profile) -> Fetched {
                 server_started: None,
             },
         );
-        item.parents = vec![ItemId::host(&id)];
+        // No parent: a session is on its host by its `host`, and the graph has no
+        // edge from a host to a session.
         items.push(item);
     }
     Fetched::Up {
@@ -342,7 +343,9 @@ mod tests {
             work.detail,
             Detail::Session { attached: true, .. }
         ));
-        assert_eq!(work.parents, [ItemId::new("host:my-host")]);
+        assert!(work.parents.is_empty());
+        assert_eq!(work.host, HostId::new("my-host"));
+        tde_core::Graph::build(snapshot.items.clone()).expect("the items build a graph");
         assert_eq!(work.profile, Profile::Work);
     }
 

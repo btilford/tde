@@ -92,8 +92,17 @@ the local rows at once. A `hosts` chip in the header stays while any host is out
 
 Rows arriving never move the row under the cursor: it stays on its item whatever a
 host adds above or below it. Of a host the portal lists its sessions, windows,
-panes and agents; its conversations, projects and worktrees stay on it. An id this
-machine already has is never replaced by a host's.
+panes and agents; its conversations, projects and worktrees stay on it.
+
+What a host sends is checked before anything of it is shown or kept, because it
+comes from another machine. An answer is refused whole, and said to be not valid,
+when it names no host or more than one, has an item on any other host (this machine
+included), has an id or host with a control character, would not build a graph, or
+has the id of this machine or of an earlier host. Free text (names, directories,
+commands, titles) is cleaned, edges that leave the host's own items are dropped,
+and an id sent twice is kept once. A refused answer is never kept, and a kept one
+that no longer passes is as good as none. A host's items are not given to this
+machine's multiplexer bridge.
 
 ## `tde observe --host`
 

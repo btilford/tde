@@ -11,6 +11,12 @@
 //! Only what the portal lists of a machine is taken from a host: its sessions,
 //! windows, panes and agents. Its conversations, projects and worktrees stay there,
 //! and a name or an id this machine already has is never replaced by a host's.
+//!
+//! A host's answer is data from another machine, and is checked before anything of it
+//! is shown or kept ([`adapt`]): one host item, every item on that host and not on
+//! this machine, every id and name free of control characters, every edge inside the
+//! host's own items, and a graph that builds. A snapshot that fails is not shown and
+//! not kept, and the host is said to have sent one that is not valid.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -20,7 +26,8 @@ use tde_adapters::BoundedRunner;
 use tde_adapters::remote::{self, Fetched};
 use tde_core::hosts::{Hosts, ssh_target};
 use tde_core::text::clean_line;
-use tde_core::{Detail, EntityKind, Item, ItemId, Profile, State};
+use tde_core::text::is_clean;
+use tde_core::{Detail, EntityKind, Graph, HostId, Item, ItemId, Profile, State};
 use tde_proto::Snapshot;
 use tde_store::remote as kept;
 use tde_tui::section::{Load, Section};
@@ -90,18 +97,16 @@ impl Remote {
 
 /// Ask each host of `hosts` (as ssh names it), showing what was kept of it first.
 /// `state` is the state directory, `None` when there is none: nothing is kept then.
-pub(crate) fn start(hosts: &Hosts, state: Option<PathBuf>) -> Vec<Remote> {
+pub(crate) fn start(hosts: &Hosts, state: Option<PathBuf>, local: &HostId) -> Vec<Remote> {
     hosts
         .keys()
         .map(|name| {
             let target = ssh_target(hosts, name).to_owned();
-            let cache = state
-                .as_deref()
-                .and_then(|d| kept::load(d, &target).ok().flatten());
-            let dir = state.clone();
+            let cache = load_cache(state.as_deref(), &target, local);
+            let (dir, local) = (state.clone(), local.clone());
             let section = Section::new(
                 format!("the host {name}"),
-                move || Ok(ask(dir.as_deref(), &target)),
+                move || Ok(ask(dir.as_deref(), &target, &local)),
                 DEADLINE,
             );
             Remote::new(name, cache, section)
@@ -109,12 +114,32 @@ pub(crate) fn start(hosts: &Hosts, state: Option<PathBuf>) -> Vec<Remote> {
         .collect()
 }
 
+/// The snapshot kept of `target`, when there is one that is still valid: a file that
+/// was edited into something [`adapt`] refuses is as good as none.
+fn load_cache(
+    state: Option<&std::path::Path>,
+    target: &str,
+    local: &HostId,
+) -> Option<(Snapshot, i64)> {
+    state
+        .and_then(|d| kept::load(d, target).ok().flatten())
+        .filter(|(s, _)| adapt(s, None, None, local, &HashSet::new()).is_ok())
+}
+
 /// Ask `target`: what it says is kept; when it says nothing, what was kept comes
 /// back instead.
-fn ask(state: Option<&std::path::Path>, target: &str) -> Answer {
+fn ask(state: Option<&std::path::Path>, target: &str, local: &HostId) -> Answer {
     let runner = BoundedRunner::new(remote::BUDGET);
+    let down = |why: String| Answer::Down {
+        why,
+        cache: load_cache(state, target, local),
+    };
     match remote::fetch(&runner, target, Profile::Personal) {
         Fetched::Up { snapshot, .. } => {
+            // Nothing that fails the check is shown or kept.
+            if let Err(why) = adapt(&snapshot, None, None, local, &HashSet::new()) {
+                return down(why);
+            }
             let at = unix_now();
             if let Some(dir) = state {
                 // A snapshot that cannot be kept is still shown.
@@ -122,10 +147,7 @@ fn ask(state: Option<&std::path::Path>, target: &str) -> Answer {
             }
             Answer::Up(snapshot)
         }
-        Fetched::Down(why) => Answer::Down {
-            why,
-            cache: state.and_then(|d| kept::load(d, target).ok().flatten()),
-        },
+        Fetched::Down(why) => down(why),
     }
 }
 
@@ -174,9 +196,10 @@ pub(crate) fn poll(remotes: &mut [Remote], warnings: &mut Vec<String>) -> bool {
 }
 
 /// The items of every host as it stands: an answer, the kept snapshot while there is
-/// none, or nothing. Ids in `taken` (this machine's, and an earlier host's) are never
-/// replaced.
-pub(crate) fn items(remotes: &[Remote], taken: &HashSet<ItemId>) -> Vec<Item> {
+/// none, or nothing. `local` is this machine, and `taken` the ids it has (and an
+/// earlier host's): neither is ever replaced, and a host that claims one of its
+/// hosts' ids is not shown.
+pub(crate) fn items(remotes: &[Remote], taken: &HashSet<ItemId>, local: &HostId) -> Vec<Item> {
     let mut taken = taken.clone();
     let mut out = Vec::new();
     for r in remotes {
@@ -196,7 +219,10 @@ pub(crate) fn items(remotes: &[Remote], taken: &HashSet<ItemId>) -> Vec<Item> {
         let Some((snapshot, state, at)) = shown else {
             continue;
         };
-        for item in adapt(snapshot, state, at, &taken) {
+        let Ok(adapted) = adapt(snapshot, state, at, local, &taken) else {
+            continue;
+        };
+        for item in adapted {
             taken.insert(item.id.clone());
             out.push(item);
         }
@@ -204,31 +230,121 @@ pub(crate) fn items(remotes: &[Remote], taken: &HashSet<ItemId>) -> Vec<Item> {
     out
 }
 
-/// A host's items as the portal lists them: the kinds it lists, names cleaned (they
-/// came over the wire), the host's own item no longer this machine and in `state`
-/// (`Error` for a host that is down, `Working` while it loads, with the time of its
-/// last answer), and none whose id `taken` has.
+/// A host's answer as the portal lists it, or why it is not valid. The answer came
+/// from another machine, so nothing of it is trusted:
+///
+/// - of the kinds the portal lists of a host, with exactly one host item, and every
+///   item on that host: an item that names another host, this machine (`local`)
+///   included, is a host speaking for another, and the whole answer is refused;
+/// - ids, hosts and names free of control characters, the free text of each item
+///   cleaned, and edges only to the host's own items;
+/// - the host's own item no longer this machine, in `state` (`Error` for a host that
+///   is down, `Working` while it loads), with the time of its last answer;
+/// - an id twice, or one `taken` has, kept once, the first (the host item's id taken
+///   refuses the answer);
+/// - a graph of these items alone that builds.
 fn adapt(
     snapshot: &Snapshot,
     state: Option<State>,
     at: Option<i64>,
+    local: &HostId,
     taken: &HashSet<ItemId>,
-) -> Vec<Item> {
-    snapshot
+) -> Result<Vec<Item>, String> {
+    const INVALID: &str = "its snapshot is not valid: ";
+    let listed: Vec<&Item> = snapshot
         .items
         .iter()
-        .filter(|i| KINDS.contains(&i.kind()) && !taken.contains(&i.id))
-        .cloned()
-        .map(|mut item| {
-            item.name = clean_line(&item.name);
-            if let Detail::Host { local, .. } = &mut item.detail {
-                *local = false;
-                item.state = state;
-                item.changed_at = at;
-            }
-            item
-        })
-        .collect()
+        .filter(|i| KINDS.contains(&i.kind()))
+        .collect();
+    let mut hosts = listed.iter().filter(|i| i.kind() == EntityKind::Host);
+    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+        return Err(format!("{INVALID}it does not name exactly one host"));
+    };
+    let remote = host.host.clone();
+    if !is_clean(remote.as_str()) || remote == *local {
+        return Err(format!(
+            "{INVALID}it names this machine or an unreadable host"
+        ));
+    }
+    if taken.contains(&host.id) {
+        return Err(format!("{INVALID}another host already has its id"));
+    }
+    let mut seen = taken.clone();
+    let mut kept: Vec<Item> = Vec::new();
+    for item in listed {
+        if item.host != remote {
+            return Err(format!("{INVALID}an item names another host"));
+        }
+        let ids = std::iter::once(&item.id)
+            .chain(&item.parents)
+            .chain(item.links.iter().map(|l| &l.to))
+            .map(ItemId::as_str);
+        if !is_clean(item.host.as_str()) || !ids.into_iter().all(is_clean) {
+            return Err(format!("{INVALID}an id has a control character"));
+        }
+        if seen.insert(item.id.clone()) {
+            kept.push(item.clone());
+        }
+    }
+    let ids: HashSet<ItemId> = kept.iter().map(|i| i.id.clone()).collect();
+    for item in &mut kept {
+        item.parents.retain(|p| ids.contains(p));
+        item.links.retain(|l| ids.contains(&l.to));
+        item.name = clean_line(&item.name);
+        clean_detail(&mut item.detail);
+        if let Detail::Host { local, .. } = &mut item.detail {
+            *local = false;
+            item.state = state;
+            item.changed_at = at;
+        }
+    }
+    Graph::build(kept.clone()).map_err(|e| format!("{INVALID}{}", clean_line(&e.to_string())))?;
+    Ok(kept)
+}
+
+/// The free text of a detail, cleaned: it came over the wire.
+fn clean_detail(detail: &mut Detail) {
+    fn one(s: &mut String) {
+        *s = clean_line(s);
+    }
+    fn opt(s: &mut Option<String>) {
+        if let Some(s) = s {
+            one(s);
+        }
+    }
+    match detail {
+        Detail::Host { os, distro, .. } => {
+            opt(os);
+            opt(distro);
+        }
+        Detail::Session { mux, key, .. } => {
+            one(mux);
+            opt(key);
+        }
+        Detail::Pane {
+            cwd,
+            command,
+            chrome,
+            title,
+            ..
+        } => {
+            opt(cwd);
+            opt(command);
+            opt(chrome);
+            opt(title);
+        }
+        Detail::Agent {
+            program,
+            message,
+            name,
+            ..
+        } => {
+            one(program);
+            opt(message);
+            opt(name);
+        }
+        _ => {}
+    }
 }
 
 /// What the chip says of the hosts: still out, or in.
@@ -287,17 +403,20 @@ mod tests {
     }
 
     fn snapshot() -> Snapshot {
+        // The odd name is the session's name only: its id is clean, as an id must be.
+        let mut odd = session("vps", "odd");
+        odd.name = "bad\u{1b}[2Jname".to_owned();
         Snapshot::new(vec![
             host_item("vps", true),
             session("vps", "work"),
-            session("vps", "bad\u{1b}[2Jname"),
+            odd,
             project("vps", "app"),
         ])
     }
 
     #[test]
     fn a_host_s_items_are_the_kinds_the_portal_lists_with_clean_names() {
-        let items = adapt(&snapshot(), None, None, &HashSet::new());
+        let items = adapt(&snapshot(), None, None, &local(), &HashSet::new()).expect("valid");
         let names: Vec<_> = items.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names.len(), 3, "the project stays on its host: {names:?}");
         assert!(names.iter().all(|n| !n.contains('\u{1b}')), "{names:?}");
@@ -310,24 +429,148 @@ mod tests {
             &snapshot(),
             Some(State::Error),
             Some(1_000),
+            &local(),
             &HashSet::new(),
-        );
+        )
+        .expect("valid");
         assert_eq!(items[0].state, Some(State::Error));
         assert_eq!(items[0].changed_at, Some(1_000));
         assert_eq!(items[1].state, None, "its sessions keep their own state");
     }
 
+    fn local() -> HostId {
+        HostId::new("laptop")
+    }
+
+    fn refused(snapshot: &Snapshot) -> String {
+        adapt(snapshot, None, None, &local(), &HashSet::new()).expect_err("refused")
+    }
+
     #[test]
     fn an_id_this_machine_has_is_never_replaced_by_a_host_s() {
         let mut taken = HashSet::new();
-        taken.insert(ItemId::host(&HostId::new("vps")));
         taken.insert(ItemId::on_host(
             EntityKind::Session,
             &HostId::new("vps"),
             "work",
         ));
-        let items = adapt(&snapshot(), None, None, &taken);
-        assert_eq!(items.len(), 1, "only the odd session is left");
+        let items = adapt(&snapshot(), None, None, &local(), &taken).expect("valid");
+        let names: Vec<_> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names.len(), 2, "the host and the odd session: {names:?}");
+        assert!(!names.contains(&"work"));
+    }
+
+    #[test]
+    fn a_host_that_has_the_id_of_this_machine_or_an_earlier_host_is_refused() {
+        let mut taken = HashSet::new();
+        taken.insert(ItemId::host(&HostId::new("vps")));
+        let why = adapt(&snapshot(), None, None, &local(), &taken).expect_err("taken");
+        assert!(why.contains("already has its id"), "{why}");
+        let mut itself = snapshot();
+        itself.items[0] = host_item("laptop", true);
+        for i in &mut itself.items[1..] {
+            i.host = HostId::new("laptop");
+        }
+        assert!(refused(&itself).contains("this machine"));
+    }
+
+    #[test]
+    fn a_host_speaking_for_another_is_refused_whole() {
+        let mut spoof = snapshot();
+        spoof.items.push(session("laptop", "main"));
+        assert!(refused(&spoof).contains("another host"));
+        let mut two = snapshot();
+        two.items.push(host_item("nas", true));
+        assert!(refused(&two).contains("exactly one host"));
+        let none = Snapshot::new(vec![session("vps", "work")]);
+        assert!(refused(&none).contains("exactly one host"));
+    }
+
+    #[test]
+    fn an_id_with_a_control_character_is_refused() {
+        let mut s = snapshot();
+        s.items[1].id = ItemId::new("session:vps:a\u{1b}[2J");
+        assert!(refused(&s).contains("control character"));
+        let mut s = snapshot();
+        s.items[1].parents = vec![ItemId::new("host:vps\u{7}")];
+        assert!(refused(&s).contains("control character"));
+    }
+
+    #[test]
+    fn an_id_sent_twice_is_kept_once_and_edges_outside_the_host_are_dropped() {
+        let id = HostId::new("vps");
+        let mut s = snapshot();
+        s.items.push(session("vps", "work"));
+        let mut window = Item::new(
+            ItemId::on_host(EntityKind::Window, &id, "work:0"),
+            "0",
+            id.clone(),
+            Profile::Personal,
+            Detail::Window { index: 0 },
+        );
+        window.parents = vec![
+            ItemId::on_host(EntityKind::Session, &id, "work"),
+            ItemId::on_host(EntityKind::Session, &local(), "main"),
+        ];
+        s.items.push(window);
+        let items = adapt(&s, None, None, &local(), &HashSet::new()).expect("valid");
+        assert_eq!(items.iter().filter(|i| i.name == "work").count(), 1);
+        let window = items.iter().find(|i| i.name == "0").expect("window");
+        assert_eq!(
+            window.parents,
+            [ItemId::on_host(EntityKind::Session, &id, "work")]
+        );
+    }
+
+    #[test]
+    fn the_free_text_of_a_detail_is_cleaned() {
+        let id = HostId::new("vps");
+        let mut s = snapshot();
+        s.items.push(Item::new(
+            ItemId::on_host(EntityKind::Pane, &id, "%1"),
+            "pane",
+            id,
+            Profile::Personal,
+            Detail::Pane {
+                cwd: Some("/path/to/project".to_owned()),
+                command: Some("vim\u{1b}[31m".to_owned()),
+                chrome: None,
+                title: Some("t\u{7}itle".to_owned()),
+                idle: false,
+                foreground_started: None,
+            },
+        ));
+        let items = adapt(&s, None, None, &local(), &HashSet::new()).expect("valid");
+        let pane = items.iter().find(|i| i.name == "pane").expect("pane");
+        let Detail::Pane { command, title, .. } = &pane.detail else {
+            panic!("pane");
+        };
+        for text in [command, title] {
+            assert!(text.as_deref().is_some_and(is_clean), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_snapshot_whose_graph_does_not_build_is_refused() {
+        let mut s = snapshot();
+        let (a, b) = (s.items[1].id.clone(), s.items[2].id.clone());
+        s.items[1].parents = vec![b];
+        s.items[2].parents = vec![a];
+        let why = refused(&s);
+        assert!(why.starts_with("its snapshot is not valid: "), "{why}");
+    }
+
+    #[test]
+    fn a_kept_snapshot_that_is_no_longer_valid_is_as_good_as_none() {
+        let dir = std::env::temp_dir().join(format!("tde-portal-hosts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        kept::save(&dir, "vps", &snapshot(), 5).expect("save");
+        assert!(load_cache(Some(&dir), "vps", &local()).is_some());
+        let mut bad = snapshot();
+        bad.items.push(session("laptop", "main"));
+        kept::save(&dir, "vps", &bad, 6).expect("save");
+        assert!(load_cache(Some(&dir), "vps", &local()).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn answered(a: Answer) -> Section<Answer> {
@@ -361,14 +604,14 @@ mod tests {
             Duration::from_secs(5),
         );
         let mut remotes = vec![Remote::new("vps", Some((snapshot(), 900)), section)];
-        let before = items(&remotes, &HashSet::new());
+        let before = items(&remotes, &HashSet::new(), &local());
         assert_eq!(before[0].state, Some(State::Working));
         assert_eq!(before[0].changed_at, Some(900));
         assert!(loading(&remotes));
         tx.send(Answer::Up(Snapshot::new(vec![host_item("vps", true)])))
             .expect("send");
         pump(&mut remotes);
-        let after = items(&remotes, &HashSet::new());
+        let after = items(&remotes, &HashSet::new(), &local());
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].state, None, "it answered: up");
     }
@@ -382,7 +625,7 @@ mod tests {
         let mut remotes = vec![Remote::new("vps", None, answered(down))];
         let said = pump(&mut remotes);
         assert_eq!(said, ["host vps: no answer in 2 s (showing what was kept)"]);
-        let shown = items(&remotes, &HashSet::new());
+        let shown = items(&remotes, &HashSet::new(), &local());
         assert_eq!(shown[0].state, Some(State::Error));
         let mut again = Vec::new();
         poll(&mut remotes, &mut again);
@@ -398,7 +641,7 @@ mod tests {
         let mut remotes = vec![Remote::new("vps", None, answered(down))];
         let said = pump(&mut remotes);
         assert_eq!(said.len(), 1);
-        assert!(items(&remotes, &HashSet::new()).is_empty());
+        assert!(items(&remotes, &HashSet::new(), &local()).is_empty());
     }
 
     #[test]
@@ -410,7 +653,7 @@ mod tests {
             Remote::new("b", None, answered(b)),
         ];
         pump(&mut remotes);
-        let shown = items(&remotes, &HashSet::new());
+        let shown = items(&remotes, &HashSet::new(), &local());
         let ids: HashSet<_> = shown.iter().map(|i| i.id.clone()).collect();
         assert_eq!(ids.len(), shown.len(), "no id twice");
     }
