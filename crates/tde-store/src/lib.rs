@@ -29,6 +29,7 @@ pub mod hermes;
 pub mod lineage;
 pub mod observe;
 mod private;
+pub mod remote;
 pub mod rex;
 pub mod signal;
 pub mod status;

@@ -43,11 +43,39 @@ Patterns (`*`, `?`) and negations are left out, as are names with a character ou
 letters, digits, `.`, `_` and `-`. Names are quoted, so `yes` stays a string. Like
 `tde bookmark export`, it prints and never writes your config: paste what you want.
 
+## `tde host refresh`
+
+```sh
+tde host refresh            # ask every host in the config
+tde host refresh vps nas    # ask these (a name the config lacks goes to ssh as it is)
+tde host refresh --json     # {"hosts": [{"name", "up", "via", "items", "why", ...}]}
+```
+
+Asks each host over ssh for `tde snapshot --json` and keeps the answer in
+`remote/` under the state directory (one small file per host, owner-only). A host
+without `tde` gives its tmux sessions through plain ssh instead (`via tmux`): thinner,
+but it needs nothing installed there. Hosts are asked at once, and each gets 2 s,
+connect included. One that does not answer is reported down with why, and with the
+age of its last answer; nothing waits on it. ssh never asks for a password or a host
+key here (`BatchMode`), so a host that needs one is down until your ssh can reach it
+without asking.
+
+```text
+vps  up    42 items via tde
+nas  down  no answer in 2 s (last answer 3h ago, 40 items)
+```
+
+What is kept is names and state, not what anything logged: saved conversations are
+dropped, and an agent's last message and a pane's title are cleared before the file
+is written. A host on another `tde-proto` version is named with both versions
+(`tde-proto version 2 on the host, 1 here`) and not read.
+
 ## `tde observe --host`
 
 `--host` takes a configured name and reaches ssh as that host's `ssh:` target. A name
 that is not configured passes through as an ssh alias, as before. The last list kept
 for a down host is per ssh target, so the name and the target share it.
 
-Not here yet: `import rex` (Rex has no host listing the importer can read), and any
-use of hosts by the portal, the dashboard or `tde snapshot`.
+Not here yet: `import rex` (Rex has no host listing the importer can read), one ssh
+connection kept open per host (`ControlMaster`), and any use of the kept snapshots by
+the portal, the dashboard or `tde snapshot`.

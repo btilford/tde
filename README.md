@@ -54,7 +54,7 @@ tde keys export tmux         # bind lines for your multiplexer (also: rex)
 | `tde layout apply dev` | Open nav, context and status around your panes | [layouts](docs/layouts.md) |
 | `tde cmd` (`prefix :`) | Run any verb against any target | [command line](docs/command-line.md) |
 | `tde new`, `cd`, `worktree` | Start a session; jump to a worktree | [worktrees](docs/worktrees.md) |
-| `tde host list`, `import ssh` | Hosts of your own; import them from `~/.ssh/config` | [hosts](docs/hosts.md) |
+| `tde host list`, `import ssh`, `refresh` | Hosts of your own; import them from `~/.ssh/config`; ask them for their items | [hosts](docs/hosts.md) |
 | `tde mcp` | Read-only MCP server for coding agents | [mcp](docs/mcp.md) |
 
 ## Config
