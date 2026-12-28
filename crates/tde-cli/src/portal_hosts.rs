@@ -102,11 +102,12 @@ pub(crate) fn start(hosts: &Hosts, state: Option<PathBuf>, local: &HostId) -> Ve
         .keys()
         .map(|name| {
             let target = ssh_target(hosts, name).to_owned();
-            let cache = load_cache(state.as_deref(), &target, local);
+            let asked = HostId::new(name);
+            let cache = load_cache(state.as_deref(), &target, local, &asked);
             let (dir, local) = (state.clone(), local.clone());
             let section = Section::new(
                 format!("the host {name}"),
-                move || Ok(ask(dir.as_deref(), &target, &local)),
+                move || Ok(ask(dir.as_deref(), &target, &local, &asked)),
                 DEADLINE,
             );
             Remote::new(name, cache, section)
@@ -120,24 +121,25 @@ fn load_cache(
     state: Option<&std::path::Path>,
     target: &str,
     local: &HostId,
+    asked: &HostId,
 ) -> Option<(Snapshot, i64)> {
     state
         .and_then(|d| kept::load(d, target).ok().flatten())
-        .filter(|(s, _)| adapt(s, None, None, local, &HashSet::new()).is_ok())
+        .filter(|(s, _)| adapt(s, None, None, local, asked, &HashSet::new()).is_ok())
 }
 
 /// Ask `target`: what it says is kept; when it says nothing, what was kept comes
 /// back instead.
-fn ask(state: Option<&std::path::Path>, target: &str, local: &HostId) -> Answer {
+fn ask(state: Option<&std::path::Path>, target: &str, local: &HostId, asked: &HostId) -> Answer {
     let runner = BoundedRunner::new(remote::BUDGET);
     let down = |why: String| Answer::Down {
         why,
-        cache: load_cache(state, target, local),
+        cache: load_cache(state, target, local, asked),
     };
     match remote::fetch(&runner, target, Profile::Personal) {
         Fetched::Up { snapshot, .. } => {
             // Nothing that fails the check is shown or kept.
-            if let Err(why) = adapt(&snapshot, None, None, local, &HashSet::new()) {
+            if let Err(why) = adapt(&snapshot, None, None, local, asked, &HashSet::new()) {
                 return down(why);
             }
             let at = unix_now();
@@ -219,7 +221,7 @@ pub(crate) fn items(remotes: &[Remote], taken: &HashSet<ItemId>, local: &HostId)
         let Some((snapshot, state, at)) = shown else {
             continue;
         };
-        let Ok(adapted) = adapt(snapshot, state, at, local, &taken) else {
+        let Ok(adapted) = adapt(snapshot, state, at, local, &HostId::new(&r.name), &taken) else {
             continue;
         };
         for item in adapted {
@@ -231,13 +233,20 @@ pub(crate) fn items(remotes: &[Remote], taken: &HashSet<ItemId>, local: &HostId)
 }
 
 /// A host's answer as the portal lists it, or why it is not valid. The answer came
-/// from another machine, so nothing of it is trusted:
+/// from another machine, so nothing of it is trusted, and it is bound to the host
+/// that was asked, `asked` (as the config names it):
 ///
 /// - of the kinds the portal lists of a host, with exactly one host item, and every
-///   item on that host: an item that names another host, this machine (`local`)
-///   included, is a host speaking for another, and the whole answer is refused;
+///   item on that host: an item that names another host is a host speaking for
+///   another, and the whole answer is refused;
+/// - every id built as its kind and that host make it (`session:<host>:<key>`, the
+///   host item's `host:<host>`), so an id cannot name another host's item;
 /// - ids, hosts and names free of control characters, the free text of each item
 ///   cleaned, and edges only to the host's own items;
+/// - then the host is `asked` and nothing else: what it calls itself (its hostname,
+///   which two machines can share, or which can differ from the config's name) is
+///   written over in every item and id. `asked` is never this machine (`local`) and
+///   holds no `:`, which would make an id's parts ambiguous;
 /// - the host's own item no longer this machine, in `state` (`Error` for a host that
 ///   is down, `Working` while it loads), with the time of its last answer;
 /// - an id twice, or one `taken` has, kept once, the first (the host item's id taken
@@ -248,9 +257,16 @@ fn adapt(
     state: Option<State>,
     at: Option<i64>,
     local: &HostId,
+    asked: &HostId,
     taken: &HashSet<ItemId>,
 ) -> Result<Vec<Item>, String> {
     const INVALID: &str = "its snapshot is not valid: ";
+    if asked == local {
+        return Err(format!("{INVALID}the host is named as this machine is"));
+    }
+    if asked.as_str().contains(':') {
+        return Err(format!("{INVALID}its name in the config has a colon"));
+    }
     let listed: Vec<&Item> = snapshot
         .items
         .iter()
@@ -260,36 +276,69 @@ fn adapt(
     let (Some(host), None) = (hosts.next(), hosts.next()) else {
         return Err(format!("{INVALID}it does not name exactly one host"));
     };
-    let remote = host.host.clone();
-    if !is_clean(remote.as_str()) || remote == *local {
+    let reported = host.host.clone();
+    if !is_clean(reported.as_str()) || reported.as_str().contains(':') {
         return Err(format!(
-            "{INVALID}it names this machine or an unreadable host"
+            "{INVALID}it names itself in a way that is not readable"
         ));
     }
-    if taken.contains(&host.id) {
-        return Err(format!("{INVALID}another host already has its id"));
-    }
+    // The id an item of `kind` has on the reported host, and on the asked one.
+    let id_of = |kind: EntityKind, on: &HostId, key: &str| ItemId::on_host(kind, on, key);
+    let mut ids: Vec<(ItemId, ItemId)> = Vec::new();
     let mut seen = taken.clone();
     let mut kept: Vec<Item> = Vec::new();
     for item in listed {
-        if item.host != remote {
+        if item.host != reported {
             return Err(format!("{INVALID}an item names another host"));
         }
-        let ids = std::iter::once(&item.id)
-            .chain(&item.parents)
-            .chain(item.links.iter().map(|l| &l.to))
-            .map(ItemId::as_str);
-        if !is_clean(item.host.as_str()) || !ids.into_iter().all(is_clean) {
+        let kind = item.kind();
+        let rest = if kind == EntityKind::Host {
+            (item.id == ItemId::host(&reported)).then_some("")
+        } else {
+            item.id
+                .as_str()
+                .strip_prefix(&format!("{}:{reported}:", kind.name()))
+                .filter(|r| !r.is_empty())
+        };
+        let Some(rest) = rest else {
+            return Err(format!("{INVALID}an id is not its host's own"));
+        };
+        let edges = item.parents.iter().chain(item.links.iter().map(|l| &l.to));
+        if !is_clean(item.id.as_str()) || !edges.into_iter().all(|e| is_clean(e.as_str())) {
             return Err(format!("{INVALID}an id has a control character"));
         }
-        if seen.insert(item.id.clone()) {
+        let new = if kind == EntityKind::Host {
+            ItemId::host(asked)
+        } else {
+            id_of(kind, asked, rest)
+        };
+        if seen.insert(new.clone()) {
+            ids.push((item.id.clone(), new));
             kept.push(item.clone());
         }
     }
-    let ids: HashSet<ItemId> = kept.iter().map(|i| i.id.clone()).collect();
+    if taken.contains(&ItemId::host(asked)) {
+        return Err(format!("{INVALID}another host already has its id"));
+    }
+    let renamed: std::collections::HashMap<&ItemId, &ItemId> =
+        ids.iter().map(|(old, new)| (old, new)).collect();
     for item in &mut kept {
-        item.parents.retain(|p| ids.contains(p));
-        item.links.retain(|l| ids.contains(&l.to));
+        let own = item.id.clone();
+        item.id = (*renamed[&own]).clone();
+        item.host = asked.clone();
+        item.parents = item
+            .parents
+            .iter()
+            .filter_map(|p| renamed.get(p).map(|n| (*n).clone()))
+            .collect();
+        item.links = item
+            .links
+            .drain(..)
+            .filter_map(|mut l| {
+                l.to = (*renamed.get(&l.to)?).clone();
+                Some(l)
+            })
+            .collect();
         item.name = clean_line(&item.name);
         clean_detail(&mut item.detail);
         if let Detail::Host { local, .. } = &mut item.detail {
@@ -416,7 +465,8 @@ mod tests {
 
     #[test]
     fn a_host_s_items_are_the_kinds_the_portal_lists_with_clean_names() {
-        let items = adapt(&snapshot(), None, None, &local(), &HashSet::new()).expect("valid");
+        let items =
+            adapt(&snapshot(), None, None, &local(), &asked(), &HashSet::new()).expect("valid");
         let names: Vec<_> = items.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names.len(), 3, "the project stays on its host: {names:?}");
         assert!(names.iter().all(|n| !n.contains('\u{1b}')), "{names:?}");
@@ -430,6 +480,7 @@ mod tests {
             Some(State::Error),
             Some(1_000),
             &local(),
+            &asked(),
             &HashSet::new(),
         )
         .expect("valid");
@@ -442,36 +493,99 @@ mod tests {
         HostId::new("laptop")
     }
 
+    /// The name the config gives the host the fixture snapshots come from: not the
+    /// name they report (`vps`), as with an alias.
+    fn asked() -> HostId {
+        HostId::new("box")
+    }
+
     fn refused(snapshot: &Snapshot) -> String {
-        adapt(snapshot, None, None, &local(), &HashSet::new()).expect_err("refused")
+        adapt(snapshot, None, None, &local(), &asked(), &HashSet::new()).expect_err("refused")
     }
 
     #[test]
     fn an_id_this_machine_has_is_never_replaced_by_a_host_s() {
         let mut taken = HashSet::new();
-        taken.insert(ItemId::on_host(
-            EntityKind::Session,
-            &HostId::new("vps"),
-            "work",
-        ));
-        let items = adapt(&snapshot(), None, None, &local(), &taken).expect("valid");
+        taken.insert(ItemId::on_host(EntityKind::Session, &asked(), "work"));
+        let items = adapt(&snapshot(), None, None, &local(), &asked(), &taken).expect("valid");
         let names: Vec<_> = items.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names.len(), 2, "the host and the odd session: {names:?}");
         assert!(!names.contains(&"work"));
     }
 
     #[test]
-    fn a_host_that_has_the_id_of_this_machine_or_an_earlier_host_is_refused() {
+    fn a_host_named_as_this_machine_or_as_an_earlier_host_is_refused() {
         let mut taken = HashSet::new();
-        taken.insert(ItemId::host(&HostId::new("vps")));
-        let why = adapt(&snapshot(), None, None, &local(), &taken).expect_err("taken");
+        taken.insert(ItemId::host(&asked()));
+        let why = adapt(&snapshot(), None, None, &local(), &asked(), &taken).expect_err("taken");
         assert!(why.contains("already has its id"), "{why}");
-        let mut itself = snapshot();
-        itself.items[0] = host_item("laptop", true);
-        for i in &mut itself.items[1..] {
-            i.host = HostId::new("laptop");
+        let why = adapt(&snapshot(), None, None, &local(), &local(), &HashSet::new())
+            .expect_err("this machine");
+        assert!(why.contains("named as this machine"), "{why}");
+        let colon = HostId::new("a:b");
+        let why =
+            adapt(&snapshot(), None, None, &local(), &colon, &HashSet::new()).expect_err("colon");
+        assert!(why.contains("colon"), "{why}");
+    }
+
+    #[test]
+    fn a_host_is_the_host_that_was_asked_whatever_it_calls_itself() {
+        let items =
+            adapt(&snapshot(), None, None, &local(), &asked(), &HashSet::new()).expect("valid");
+        for i in &items {
+            assert_eq!(i.host, asked(), "{}", i.name);
+            assert!(!i.id.as_str().contains("vps"), "{}", i.id);
         }
-        assert!(refused(&itself).contains("this machine"));
+        assert_eq!(items[0].id, ItemId::host(&asked()));
+        // Even one that calls itself what this machine is called: its rows are the
+        // asked host's, and cannot be this machine's.
+        let mut same = snapshot();
+        for i in &mut same.items {
+            i.host = local();
+        }
+        same.items[0].id = ItemId::host(&local());
+        for i in &mut same.items[1..] {
+            i.id = ItemId::new(i.id.as_str().replace("vps", "laptop"));
+        }
+        let items = adapt(&same, None, None, &local(), &asked(), &HashSet::new()).expect("valid");
+        assert!(items.iter().all(|i| i.host == asked()));
+    }
+
+    #[test]
+    fn two_machines_with_one_hostname_stay_two_hosts() {
+        let a = Answer::Up(snapshot());
+        let b = Answer::Up(snapshot());
+        let mut remotes = vec![
+            Remote::new("one", None, answered(a)),
+            Remote::new("two", None, answered(b)),
+        ];
+        pump(&mut remotes);
+        let shown = items(&remotes, &HashSet::new(), &local());
+        let hosts: HashSet<_> = shown
+            .iter()
+            .filter(|i| i.kind() == EntityKind::Host)
+            .map(|i| i.host.clone())
+            .collect();
+        assert_eq!(hosts.len(), 2, "both shown: {hosts:?}");
+    }
+
+    #[test]
+    fn an_id_that_names_another_host_than_the_item_is_refused() {
+        // The item says vps; its id says it is the laptop's own session.
+        let mut s = snapshot();
+        s.items[1].id = ItemId::new("session:laptop:tmux/$0");
+        assert!(refused(&s).contains("not its host's own"));
+        // The host item's id must be its own host's.
+        let mut s = snapshot();
+        s.items[0].id = ItemId::new("host:laptop");
+        assert!(refused(&s).contains("not its host's own"));
+        // An id of another kind, or with no key.
+        let mut s = snapshot();
+        s.items[1].id = ItemId::new("window:vps:work");
+        assert!(refused(&s).contains("not its host's own"));
+        let mut s = snapshot();
+        s.items[1].id = ItemId::new("session:vps:");
+        assert!(refused(&s).contains("not its host's own"));
     }
 
     #[test]
@@ -513,12 +627,12 @@ mod tests {
             ItemId::on_host(EntityKind::Session, &local(), "main"),
         ];
         s.items.push(window);
-        let items = adapt(&s, None, None, &local(), &HashSet::new()).expect("valid");
+        let items = adapt(&s, None, None, &local(), &asked(), &HashSet::new()).expect("valid");
         assert_eq!(items.iter().filter(|i| i.name == "work").count(), 1);
         let window = items.iter().find(|i| i.name == "0").expect("window");
         assert_eq!(
             window.parents,
-            [ItemId::on_host(EntityKind::Session, &id, "work")]
+            [ItemId::on_host(EntityKind::Session, &asked(), "work")]
         );
     }
 
@@ -540,7 +654,7 @@ mod tests {
                 foreground_started: None,
             },
         ));
-        let items = adapt(&s, None, None, &local(), &HashSet::new()).expect("valid");
+        let items = adapt(&s, None, None, &local(), &asked(), &HashSet::new()).expect("valid");
         let pane = items.iter().find(|i| i.name == "pane").expect("pane");
         let Detail::Pane { command, title, .. } = &pane.detail else {
             panic!("pane");
@@ -565,11 +679,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tde-portal-hosts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         kept::save(&dir, "vps", &snapshot(), 5).expect("save");
-        assert!(load_cache(Some(&dir), "vps", &local()).is_some());
+        assert!(load_cache(Some(&dir), "vps", &local(), &asked()).is_some());
         let mut bad = snapshot();
         bad.items.push(session("laptop", "main"));
         kept::save(&dir, "vps", &bad, 6).expect("save");
-        assert!(load_cache(Some(&dir), "vps", &local()).is_none());
+        assert!(load_cache(Some(&dir), "vps", &local(), &asked()).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -645,7 +759,7 @@ mod tests {
     }
 
     #[test]
-    fn two_hosts_that_report_one_id_show_it_once() {
+    fn hosts_never_share_an_id() {
         let a = Answer::Up(snapshot());
         let b = Answer::Up(snapshot());
         let mut remotes = vec![

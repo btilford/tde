@@ -1090,6 +1090,24 @@ mod tests {
         );
     }
 
+    /// A row of another host, whatever mux its id names, is never switched to here:
+    /// the id of a remote host's `main` is not this machine's `main`. The fixture
+    /// would answer the switch to this machine's, so reaching it would succeed.
+    #[test]
+    fn a_remote_hosts_session_id_never_switches_this_machines_session() {
+        let r = FixtureRunner::new().with(&key(&["switch-client", "-t", "=main"]), ok());
+        let mut b = bridge(r, inside());
+        for id in ["session:vps:tmux/main", "pane:vps:tmux/%2"] {
+            let e = b.switch(&t(id, "main", None)).expect_err(id);
+            assert!(!matches!(e, MuxError::StillLoading), "{id}: {e:?}");
+        }
+        assert_eq!(
+            b.switch(&t("session:host-a:tmux/main", "main", None))
+                .expect("this machine's own"),
+            Switched::Done
+        );
+    }
+
     /// A bridge over `sessions`, each `(tmux name, shown name)`.
     fn bridge_over(r: FixtureRunner, sessions: &[(&str, &str)]) -> MuxBridge {
         let items: Vec<Item> = sessions
