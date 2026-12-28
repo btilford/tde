@@ -26,6 +26,7 @@ use tde_tui::section::{Load, Section};
 use tde_tui::worker::Fetch;
 use tde_tui::{Entries, NoMux, Portal, RecordingMux};
 
+use crate::portal_hosts::{self, Remote};
 use crate::project::{self, MuxSlot, PersistedFrecency, Problems};
 use crate::stagger::Stagger;
 use crate::{FAKE_HISTORY, LocalRead, conversation, nav, read_local, unix_now};
@@ -67,6 +68,9 @@ pub(crate) struct Feed {
     agents: Section<Agents>,
     history: Section<conversation::Found>,
     projects: Section<Projects>,
+    /// The hosts of the config, each asked on its own worker. None for the sample
+    /// and for a config without hosts.
+    hosts: Vec<Remote>,
     /// The sample's bookmark items, added once every source is in.
     sample_marks: Vec<Item>,
     /// The multiplexer's keys for the `?` menu, read once it answered.
@@ -292,6 +296,7 @@ impl Feed {
         feed.timeouts = timeouts;
         feed.stores = conversation::stores();
         feed.frecency_path = project::frecency_path().ok();
+        feed.hosts = portal_hosts::start(&config.hosts, tde_store::state_dir().ok());
         feed
     }
 
@@ -312,6 +317,7 @@ impl Feed {
             agents,
             history,
             projects,
+            hosts: Vec::new(),
             sample_marks: Vec::new(),
             keys: None,
             host,
@@ -409,6 +415,9 @@ impl Feed {
         if self.projects.stalled() {
             out.push(Source::Projects);
         }
+        if portal_hosts::stalled(&self.hosts) {
+            out.push(Source::Hosts);
+        }
         out
     }
 
@@ -424,6 +433,9 @@ impl Feed {
             Part::new(Source::History, self.history.status()),
             Part::new(Source::Projects, self.projects.status()),
         ];
+        if !self.hosts.is_empty() {
+            parts.push(Part::new(Source::Hosts, portal_hosts::status(&self.hosts)));
+        }
         if self.has_marks {
             let failed = self.items_failed();
             let marks = if !self.items_in() {
@@ -463,6 +475,8 @@ impl Feed {
             tde_adapters::projects::link::yield_to(&mut items, &p.items);
             items.extend(p.items.iter().cloned());
         }
+        let taken: HashSet<ItemId> = items.iter().map(|i| i.id.clone()).collect();
+        items.extend(portal_hosts::items(&self.hosts, &taken));
         items
     }
 
@@ -586,6 +600,9 @@ impl PortalFeed for Feed {
             self.arrived_projects(portal);
             changed = true;
         }
+        if portal_hosts::poll(&mut self.hosts, &mut self.warnings) {
+            changed = true;
+        }
         let stalled = self.stalled_now();
         if stalled != self.stalled {
             self.stalled = stalled;
@@ -649,7 +666,9 @@ impl PortalFeed for Feed {
     }
 
     fn loading(&self) -> bool {
-        !self.items_in() || self.keys.as_ref().is_some_and(Fetch::busy)
+        !self.items_in()
+            || portal_hosts::loading(&self.hosts)
+            || self.keys.as_ref().is_some_and(Fetch::busy)
     }
 }
 
@@ -800,6 +819,98 @@ mod tests {
             ["projects: no roots"]
         );
         assert_eq!(feed.warnings(), ["projects: no roots"]);
+    }
+
+    /// A host's snapshot with one session, as a host with `tde` says it.
+    fn host_snapshot() -> tde_proto::Snapshot {
+        let id = HostId::new("vps");
+        let host = Item::new(
+            ItemId::host(&id),
+            "vps",
+            id.clone(),
+            Profile::Personal,
+            tde_core::Detail::host(true),
+        );
+        let session = Item::new(
+            ItemId::on_host(EntityKind::Session, &id, "deploys"),
+            "deploys",
+            id,
+            Profile::Personal,
+            tde_core::Detail::Session {
+                mux: "tmux".to_owned(),
+                attached: false,
+                key: None,
+                server_started: None,
+            },
+        );
+        tde_proto::Snapshot::new(vec![host, session])
+    }
+
+    /// A host's kept rows show at once as loading, under the local ones, and when
+    /// the host does not answer they turn to a cache with its age; the cursor the
+    /// user moved stays on its row through both.
+    #[test]
+    fn a_host_s_rows_stream_in_and_the_cursor_stays_on_its_row() {
+        use crate::portal_hosts::{Answer, Remote};
+        let (mut feed, g) = gated_feed(DEADLINE);
+        let (section, host_tx) = gated::<Answer>("the host vps");
+        feed.hosts = vec![Remote::new(
+            "vps",
+            Some((host_snapshot(), tde_adapters::fake::FAKE_NOW - 7_300)),
+            section,
+        )];
+        let mut portal = Portal::new(Entries::default(), tde_adapters::fake::FAKE_NOW);
+        answer(&g, Ok(Projects::default()));
+        pump_until(&mut feed, &mut portal, |p| {
+            p.entries().rows.iter().any(|r| r.name == "deploys")
+        });
+        assert!(portal.loading(), "the host is still out");
+        assert!(feed.loading(), "the loop keeps pumping for it");
+        let deploys = portal
+            .entries()
+            .rows
+            .iter()
+            .find(|r| r.name == "deploys")
+            .expect("the kept row");
+        assert_eq!(deploys.host_status, tde_tui::HostStatus::Loading);
+        assert!(deploys.cached(), "a kept row is quiet");
+        assert!(
+            portal
+                .parts()
+                .iter()
+                .any(|p| p.source == Source::Hosts && p.status.is_loading())
+        );
+        // The user moves to a local row; the host's answer must not move it.
+        portal.handle(tde_tui::Key::Down);
+        portal.handle(tde_tui::Key::Down);
+        let on = portal.row_at(portal.cursor()).map(|e| e.id.clone());
+        assert_ne!(
+            on,
+            Some(ItemId::on_host(
+                EntityKind::Session,
+                &HostId::new("vps"),
+                "deploys"
+            ))
+        );
+        host_tx
+            .send(Ok(Answer::Down {
+                why: "no answer in 2 s".to_owned(),
+                cache: Some((host_snapshot(), tde_adapters::fake::FAKE_NOW - 7_300)),
+            }))
+            .expect("send");
+        pump_until(&mut feed, &mut portal, |p| !p.loading());
+        assert!(!feed.loading());
+        assert_eq!(portal.row_at(portal.cursor()).map(|e| e.id.clone()), on);
+        let vps = portal
+            .entries()
+            .hosts_with(tde_tui::HostStatus::Down)
+            .find(|h| h.id == HostId::new("vps"))
+            .expect("vps is down");
+        assert_eq!(vps.cached_at, Some(tde_adapters::fake::FAKE_NOW - 7_300));
+        assert_eq!(
+            feed.warnings(),
+            ["host vps: no answer in 2 s (showing what was kept)"]
+        );
     }
 
     /// Whichever source answers first, a cursor no one moved ends on the first

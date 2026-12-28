@@ -304,6 +304,47 @@ fn typed_matches_are_highlighted_in_the_name() {
     assert_ne!(cell_at(&buf, &s, y, "fix").fg, TuiColor::Magenta);
 }
 
+/// The portal on the mockup with `host-d`'s cache last read `secs` before now.
+fn with_cache_age(secs: Option<i64>) -> Portal {
+    let mut items = Fake::mockup().snapshot().expect("snapshot");
+    for i in &mut items {
+        if i.kind() == tde_core::EntityKind::Host && i.host == HostId::new("host-d") {
+            i.changed_at = secs.map(|s| FAKE_NOW - s);
+        }
+    }
+    let g = Graph::build(items).expect("graph");
+    Portal::new(
+        Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
+        FAKE_NOW,
+    )
+}
+
+#[test]
+fn the_hosts_down_banner_says_how_old_the_cache_is() {
+    let s = draw(&mut with_cache_age(Some(7_300)), 100, 24);
+    line_with(&s, "✗ 1 host unreachable · showing cache from 2h ago");
+    // A cache with no time says nothing of its age.
+    let s = draw(&mut with_cache_age(None), 100, 24);
+    let (_, banner) = line_with(&s, "✗ 1 host unreachable · showing cache");
+    assert!(!banner.contains(" from "), "{banner}");
+}
+
+#[test]
+fn the_banner_names_each_host_with_its_age_when_several_are_down() {
+    let down = [
+        ("nas".to_owned(), Some(300_000 - 10_800)),
+        ("vps".to_owned(), None),
+        ("pi".to_owned(), Some(300_000 - 172_800)),
+    ];
+    assert_eq!(cache_ages(&down, 300_000), " (nas 3h ago, pi 2d ago)");
+    // Nothing known of any: nothing said. One host with no time: nothing said.
+    assert_eq!(
+        cache_ages(&[("a".to_owned(), None), ("b".to_owned(), None)], 5),
+        ""
+    );
+    assert_eq!(cache_ages(&[("a".to_owned(), None)], 5), "");
+}
+
 #[test]
 fn hosts_down_board_shows_a_banner_and_dim_cached_rows() {
     let mut p = personal();
