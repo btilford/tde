@@ -31,6 +31,7 @@ mod new;
 mod observe;
 mod panes;
 mod peek;
+mod portal_hosts;
 mod portal_load;
 mod project;
 mod push;

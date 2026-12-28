@@ -33,6 +33,9 @@ pub enum Source {
     Projects,
     /// The bookmarks, resolved against every other source.
     Bookmarks,
+    /// The hosts of the config, asked over ssh: their sessions and agents, from the
+    /// last answer kept until the host answers now.
+    Hosts,
 }
 
 impl Source {
@@ -43,6 +46,7 @@ impl Source {
             Self::History => "history",
             Self::Projects => "projects",
             Self::Bookmarks => "bookmarks",
+            Self::Hosts => "hosts",
         }
     }
 
@@ -53,6 +57,7 @@ impl Source {
             Self::History => "History",
             Self::Projects => "the projects",
             Self::Bookmarks => "the bookmarks",
+            Self::Hosts => "the hosts",
         }
     }
 
@@ -64,6 +69,8 @@ impl Source {
             Mode::History => Some(Self::History),
             Mode::Projects => Some(Self::Projects),
             Mode::Bookmarks => Some(Self::Bookmarks),
+            // The hosts' rows are in the All, Sessions and Agents tabs with the
+            // rest; no tab waits for them.
             Mode::All => None,
         }
     }

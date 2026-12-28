@@ -1693,6 +1693,27 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
     }
 }
 
+/// How old the caches of the hosts that are down are, for the banner: ` from 3h
+/// ago` for one host, ` (nas 3h ago, vps 2d ago)` for more. Nothing for a host
+/// whose cache has no time.
+fn cache_ages(down: &[(String, Option<i64>)], now: i64) -> String {
+    match down {
+        [(_, Some(t))] => format!(" from {}", ago(now, *t)),
+        [_] => String::new(),
+        many => {
+            let aged: Vec<String> = many
+                .iter()
+                .filter_map(|(h, t)| Some(format!("{h} {}", ago(now, (*t)?))))
+                .collect();
+            if aged.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", aged.join(", "))
+            }
+        }
+    }
+}
+
 /// The body lines: first-run block, hosts-down banner, then the rows from the one
 /// at the top of the window, or the empty state. Scrolls to keep the cursor's row
 /// in the `avail` lines.
@@ -1709,10 +1730,10 @@ fn body(
         .into_iter()
         .map(|l| (l, None))
         .collect();
-    let down: Vec<String> = portal
+    let down: Vec<(String, Option<i64>)> = portal
         .entries()
         .hosts_with(HostStatus::Down)
-        .map(|h| h.id.to_string())
+        .map(|h| (h.id.to_string(), h.cached_at))
         .collect();
     if !down.is_empty() {
         out.push((
@@ -1720,9 +1741,10 @@ fn body(
                 Span::raw("  "),
                 Span::styled(
                     format!(
-                        "{} {} unreachable · showing cache",
+                        "{} {} unreachable · showing cache{}",
                         look.icons.state(State::Error),
-                        plural(down.len(), "host", "hosts")
+                        plural(down.len(), "host", "hosts"),
+                        cache_ages(&down, portal.now())
                     ),
                     look.state(State::Error),
                 ),

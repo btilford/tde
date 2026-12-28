@@ -70,6 +70,42 @@ dropped, and an agent's last message and a pane's title are cleared before the f
 is written, and a git remote loses the user and password of its URL. A host on another `tde-proto` version is named with both versions
 (`tde-proto version 2 on the host, 1 here`) and not read.
 
+## In the portal
+
+`tde portal` asks each host of the config on its own worker, as it opens, and shows
+the local rows at once. A `hosts` chip in the header stays while any host is out.
+
+- **Until a host answers**, its rows are the ones kept from its last answer
+  (`tde host refresh` keeps them too), shown as loading and quiet: a kept row never
+  says something needs you.
+- **A host that answers** shows what it said, and the answer is kept.
+- **A host that does not** shows its kept rows as a cache, under a banner that
+  names how old they are:
+
+  ```text
+  ✗ 1 host unreachable · showing cache from 3h ago
+  ✗ 2 hosts unreachable · showing cache (nas 3h ago, vps 2d ago)
+  ```
+
+  why it did not answer is printed once you leave the portal. A host with nothing
+  kept and no answer shows no rows.
+
+Rows arriving never move the row under the cursor: it stays on its item whatever a
+host adds above or below it. Of a host the portal lists its sessions, windows,
+panes and agents; its conversations, projects and worktrees stay on it.
+
+What a host sends is checked before anything of it is shown or kept, because it
+comes from another machine. A host is shown under the name the config gives it, whatever it calls itself:
+its hostname, which two machines can share, is written over in its items and ids.
+An answer is refused whole, and said to be not valid, when it names no host or more
+than one, has an item on any other host, has an id that is not its own host's
+(`session:<host>:<key>`), has an id or host with a control character, would not build
+a graph, or when the config's name for the host is this machine's or has a colon. Free text (names, directories,
+commands, titles) is cleaned, edges that leave the host's own items are dropped,
+and an id sent twice is kept once. A refused answer is never kept, and a kept one
+that no longer passes is as good as none. A host's items are not given to this
+machine's multiplexer bridge.
+
 ## `tde observe --host`
 
 `--host` takes a configured name and reaches ssh as that host's `ssh:` target. A name
@@ -78,4 +114,5 @@ for a down host is per ssh target, so the name and the target share it.
 
 Not here yet: `import rex` (Rex has no host listing the importer can read), one ssh
 connection kept open per host (`ControlMaster`), and any use of the kept snapshots by
-the portal, the dashboard or `tde snapshot`.
+the dashboard or `tde snapshot`. In the portal, a retry key for one host and the
+screenshots are not here yet.

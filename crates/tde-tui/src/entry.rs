@@ -376,6 +376,9 @@ pub struct HostInfo {
     pub id: HostId,
     /// Its status.
     pub status: HostStatus,
+    /// When its rows were last read, in seconds since the Unix epoch: the age of the
+    /// cache a host that is down shows. `None` when its item says no.
+    pub cached_at: Option<i64>,
 }
 
 /// What History shows of a saved conversation beyond its row: the metadata the
@@ -484,6 +487,11 @@ impl Entries {
             .map(|i| (i.host.clone(), HostStatus::of(i)))
             .collect();
         let status = |h: &HostId| hosts.get(h).copied().unwrap_or(HostStatus::Up);
+        let cached_at: BTreeMap<HostId, i64> = graph
+            .items()
+            .filter(|i| i.kind() == EntityKind::Host)
+            .filter_map(|i| Some((i.host.clone(), i.changed_at?)))
+            .collect();
 
         // One pass for the child index, instead of a scan per session.
         let mut children: HashMap<&ItemId, Vec<&Item>> = HashMap::new();
@@ -831,7 +839,11 @@ impl Entries {
             shared,
             hosts: hosts
                 .into_iter()
-                .map(|(id, status)| HostInfo { id, status })
+                .map(|(id, status)| HostInfo {
+                    cached_at: cached_at.get(&id).copied(),
+                    id,
+                    status,
+                })
                 .collect(),
             has_bookmarks,
             has_roots: graph.items().any(|i| i.kind() == EntityKind::Root),
