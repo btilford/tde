@@ -130,8 +130,10 @@ From inside Rex, a session, window or pane of a host that runs Rex opens on that
 host's Rex server (`rex -S <label> do session.select …`). The label is the host's
 entry in `rex hosts`: the name the config gives the host, else its `ssh` value, else
 the part of that after an `@`. A host that `rex hosts` does not list says so. The id
-the host sent must be the shape of a Rex one (`rex/<session>`, with a window or block
-after it for those), made of letters, digits and `: _ . -`, or it is refused. A tmux
+the host sent must be the shape of a Rex one (`rex/session:<id>`, with `window:<id>` or
+`block:<id>` after it for those), each id made of letters, digits and `_ . -`, or it
+is refused: a part that does not start as its kind of id, such as one starting with
+`-`, would be read by `rex` as an option. A tmux
 session of a host opened from Rex, and any open from zellij, say they are not built
 yet. Rex needs a connected app to select in, and says so when there is none.
 

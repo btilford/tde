@@ -211,24 +211,29 @@ impl Opener {
 }
 
 /// Whether `key` (`rex/<session>[/<window or block>]`) is one Rex can select on a
-/// server, and made of what Rex ids are made of (letters, digits and `: _ . -`): it
-/// goes to `rex` as an argument, never a shell, but not as anything the host chooses.
+/// server: each part is a Rex id of the kind it stands for (`session:`, `window:`,
+/// `block:`, then letters, digits and `_ . -`). The ids go to `rex` as arguments,
+/// some of them bare (`rex window focus <id>`), so a part that does not start as an
+/// id does, such as one that starts with `-`, would be read as an option.
 fn rex_key(kind: &str, key: &str) -> bool {
     let Some(rest) = key.strip_prefix("rex/") else {
         return false;
     };
     let parts: Vec<&str> = rest.split('/').collect();
-    let plain = |p: &&str| {
-        !p.is_empty()
-            && p.chars()
-                .all(|c| c.is_ascii_alphanumeric() || ":_.-".contains(c))
+    let id = |part: &str, prefix: &str| {
+        part.strip_prefix(prefix).is_some_and(|tail| {
+            !tail.is_empty()
+                && tail
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        })
     };
-    let wanted = match kind {
-        "session" => 1,
-        "window" | "pane" => 2,
-        _ => return false,
-    };
-    parts.len() == wanted && parts.iter().all(plain)
+    match (kind, parts.as_slice()) {
+        ("session", [s]) => id(s, "session:"),
+        ("window", [s, w]) => id(s, "session:") && id(w, "window:"),
+        ("pane", [s, b]) => id(s, "session:") && id(b, "block:"),
+        _ => false,
+    }
 }
 
 /// A row of a host, as its id and name say.
@@ -471,6 +476,14 @@ mod tests {
             "session:box:rex/a;b".to_owned(),
             "session:box:rex/$(x)".to_owned(),
             "pane:box:rex/s//b".to_owned(),
+            // A part that would be read as an option, or is not the id of its kind.
+            format!("window:box:rex/{RS}/-Sx"),
+            "pane:box:rex/-x/b".to_owned(),
+            format!("pane:box:rex/{RS}/-x"),
+            format!("pane:box:rex/{RS}/window:01a2-0012"),
+            format!("window:box:rex/{RS}/block:01a2-0121"),
+            "session:box:rex/-s".to_owned(),
+            "session:box:rex/session:".to_owned(),
         ] {
             let rex = rex_with(&["box"]);
             assert!(open_in_rex(&id, &rex).is_err(), "{id}");
