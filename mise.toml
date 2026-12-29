@@ -62,6 +62,10 @@ run = [
 description = "Regression tests for the private-content gate (scripts/no-local-values.sh)"
 run = "sh scripts/test-no-local-values.sh"
 
+[tasks."test:speed"]
+description = "Portal speed targets: first frame, local load and a keystroke at 10,000 items (release build; fails over a target by more than 20%)"
+run = "cargo test --locked --release -p tde-tui --test portal_speed -- --nocapture"
+
 [tasks."lint:images"]
 description = "Only the allowed images are tracked (docs/tapes/docs-shots.txt, demo, fixtures)"
 run = "scripts/check-images.sh"

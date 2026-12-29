@@ -182,6 +182,11 @@ impl Search {
         Self::pattern(query).score(Utf32Str::new(haystack, &mut self.buf), &mut self.matcher)
     }
 
+    /// The score of `haystack` for a query parsed once, for a loop over many rows.
+    fn score_with(&mut self, pattern: &Pattern, haystack: &str) -> Option<u32> {
+        pattern.score(Utf32Str::new(haystack, &mut self.buf), &mut self.matcher)
+    }
+
     /// The char positions of `haystack` that `query` matched, sorted.
     pub fn indices(&mut self, query: &str, haystack: &str) -> Vec<u32> {
         let mut out = Vec::new();
@@ -213,6 +218,8 @@ pub fn rank(
             .then_with(|| a.id.as_str().cmp(b.id.as_str()))
     };
 
+    // The query is parsed once, not once per row.
+    let pattern = Search::pattern(query);
     let mut keyed: Vec<(usize, bool, u32)> = Vec::new();
     for (i, e) in rows.iter().enumerate().filter(|(_, e)| e.in_mode(mode)) {
         // The default list is what is live; a typed query spans every saved
@@ -223,7 +230,7 @@ pub fn rank(
         let score = if query.is_empty() {
             0
         } else {
-            match search.score(query, &e.haystack()) {
+            match search.score_with(&pattern, &e.haystack()) {
                 Some(s) => s,
                 None => continue,
             }
