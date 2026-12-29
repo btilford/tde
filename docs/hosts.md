@@ -125,7 +125,15 @@ other name is refused, not quoted, because the shell on either end may not read 
 quoting. tmux runs ssh directly, with no shell, and the window title is built from
 that name with tmux's format characters escaped. Only a session opens. A window, a pane or an agent of a host says to open
 its session, and the session of a host that runs Rex or zellij is not opened yet.
-From inside Rex or zellij, opening a host's session says it is not built yet.
+
+From inside Rex, a session, window or pane of a host that runs Rex opens on that
+host's Rex server (`rex -S <label> do session.select …`). The label is the host's
+entry in `rex hosts`: the name the config gives the host, else its `ssh` value, else
+the part of that after an `@`. A host that `rex hosts` does not list says so. The id
+the host sent must be the shape of a Rex one (`rex/<session>`, with a window or block
+after it for those), made of letters, digits and `: _ . -`, or it is refused. A tmux
+session of a host opened from Rex, and any open from zellij, say they are not built
+yet. Rex needs a connected app to select in, and says so when there is none.
 
 ## `tde observe --host`
 
@@ -136,4 +144,4 @@ for a down host is per ssh target, so the name and the target share it.
 Not here yet: `import rex` (Rex has no host listing the importer can read), one ssh
 connection kept open per host (`ControlMaster`), and any use of the kept snapshots by
 the dashboard or `tde snapshot`. In the portal, a retry key for one host and the
-screenshots are not here yet, nor opening a host's session from Rex.
+screenshots are not here yet, .
