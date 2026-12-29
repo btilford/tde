@@ -394,6 +394,114 @@ fn host_refresh_has_ssh_keep_one_connection_per_host_in_a_private_directory() {
     assert!(!args.is_empty() && !args.contains("Control"), "{args}");
 }
 
+/// `tde host install` puts this binary on a host like this machine through a
+/// stand-in `ssh` and `scp`, in order, and refuses a host of another kind and a name
+/// ssh could read as an option, without sending anything.
+#[test]
+#[cfg(unix)]
+fn host_install_copies_this_binary_to_a_host_like_this_one_and_refuses_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("host-install");
+    let cfg = dir.join("config.yaml");
+    std::fs::write(&cfg, "hosts:\n  vps: {ssh: 'me@vps.example.com'}\n").expect("write");
+    let bin_dir = dir.join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let log = dir.join("calls.log");
+    let version = format!("tde {}", env!("CARGO_PKG_VERSION"));
+    // The ssh stand-in answers as a host that is this machine and has no tde yet; the
+    // scp stand-in only records what it was asked to copy.
+    let write = |name: &str, body: String| {
+        let path = bin_dir.join(name);
+        std::fs::write(&path, body).expect("write stand-in");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    };
+    write(
+        "ssh",
+        format!(
+            "#!/bin/sh\nfor last; do :; done\necho \"ssh $last\" >> '{log}'\ncase \"$last\" in\n\
+             'uname -sm') echo \"$FAKE_UNAME\" ;;\n\
+             '.local/bin/tde --version') echo 'tde: not found' >&2; exit 127 ;;\n\
+             '.local/bin/tde.new --version'|'tde --version') echo '{version}' ;;\nesac\n",
+            log = log.display()
+        ),
+    );
+    write(
+        "scp",
+        format!("#!/bin/sh\necho \"scp $*\" >> '{}'\n", log.display()),
+    );
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let here = String::from_utf8_lossy(
+        &std::process::Command::new("uname")
+            .arg("-sm")
+            .output()
+            .expect("uname")
+            .stdout,
+    )
+    .trim()
+    .to_owned();
+    let state = dir.join("state");
+    let run = |host: &str, uname: &str| {
+        bin()
+            .args(["--config", cfg.to_str().expect("utf-8 path")])
+            .args(["host", "install", "--", host])
+            .env("PATH", &path)
+            .env("FAKE_UNAME", uname)
+            .env("TDE_STATE_DIR", &state)
+            .env_remove("TDE_CONFIG")
+            .output()
+            .expect("run tde")
+    };
+    let o = run("vps", &here);
+    let out = stdout(&o);
+    assert!(o.status.success(), "{out}\n{}", stderr(&o));
+    assert!(
+        out.starts_with(&format!("vps: installed {version} ("))
+            && out.contains("in ~/.local/bin/tde"),
+        "{out}"
+    );
+    let calls = std::fs::read_to_string(&log).expect("calls");
+    let lines: Vec<&str> = calls.lines().collect();
+    let at = |needle: &str| {
+        lines
+            .iter()
+            .position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no `{needle}` in {calls}"))
+    };
+    assert!(at("uname -sm") < at("scp "));
+    assert!(at("scp ") < at("tde.new --version"));
+    assert!(at("tde.new --version") < at("mv -f .local/bin/tde.new .local/bin/tde"));
+    assert!(
+        lines[at("scp ")].contains("-- ")
+            && lines[at("scp ")].ends_with("me@vps.example.com:.local/bin/tde.new"),
+        "{calls}"
+    );
+    // A host of another kind, and a name that reads as an option: nothing is sent.
+    std::fs::remove_file(&log).expect("fresh log");
+    let o = run("vps", "Plan9 mips");
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("there is no build for it"),
+        "{}",
+        stderr(&o)
+    );
+    let o = run("-oProxyCommand=x", &here);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("not a host name ssh can be handed"),
+        "{}",
+        stderr(&o)
+    );
+    let o = run("me@vps:22", &here);
+    assert!(!o.status.success(), "scp would read the host as a path");
+    let calls = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(!calls.contains("scp"), "nothing is copied to any: {calls}");
+    assert!(!calls.contains("ProxyCommand"), "{calls}");
+}
+
 /// A host whose ssh hangs is reported down at the 2 s budget, and hosts are asked at
 /// once: three hung hosts take one budget, not three.
 #[test]

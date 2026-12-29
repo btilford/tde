@@ -107,6 +107,14 @@ pub fn ssh_command(host: &str, remote: &str, reuse: Option<&Path>) -> (String, V
 }
 
 fn ssh_argv(host: &str, remote: &str, reuse: Option<&Path>) -> (String, Vec<String>) {
+    let mut args = options(reuse);
+    args.extend(["--", host, remote].map(str::to_owned));
+    ("ssh".to_owned(), args)
+}
+
+/// The `-o` options every ssh and scp here starts with: no questions, a connect
+/// budget, and the kept connection when there is a directory for it.
+fn options(reuse: Option<&Path>) -> Vec<String> {
     let mut args: Vec<String> = ["-o", "BatchMode=yes", "-o", CONNECT_TIMEOUT]
         .map(str::to_owned)
         .into();
@@ -114,12 +122,39 @@ fn ssh_argv(host: &str, remote: &str, reuse: Option<&Path>) -> (String, Vec<Stri
         args.extend(["-o", "ControlMaster=auto", "-o", PERSIST].map(str::to_owned));
         args.extend(["-o".to_owned(), format!("ControlPath={}/%C", dir.display())]);
     }
-    args.extend(["--", host, remote].map(str::to_owned));
-    ("ssh".to_owned(), args)
+    args
+}
+
+/// The program and arguments that copy `local` to `dest` (a path under the home
+/// directory) on `host`, over the same kept connection as the asks. `--` ends the
+/// options, so neither the file nor the host can be read as one.
+fn scp_argv(local: &Path, host: &str, dest: &str, reuse: Option<&Path>) -> (String, Vec<String>) {
+    let mut args = vec!["-q".to_owned()];
+    args.extend(options(reuse));
+    args.extend(["--".to_owned(), local.display().to_string()]);
+    args.push(format!("{host}:{dest}"));
+    ("scp".to_owned(), args)
+}
+
+/// Copy the file `local` to `dest` under the home directory of `host`: `Err` is why
+/// it could not be copied, on one line. A copy that scp itself refuses is an `Ok`
+/// with its exit status and what it said, as for any command.
+pub fn copy(
+    runner: &dyn Runner,
+    local: &Path,
+    host: &str,
+    dest: &str,
+    reuse: Option<&Path>,
+) -> Result<CommandOutput, String> {
+    let (program, args) = scp_argv(local, host, dest, reuse);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    runner
+        .run(&program, &args)
+        .map_err(|e| clean_line(&format!("{program}: {e}")))
 }
 
 /// Run `remote` on `host`: `Err` is why it could not be asked, on one line.
-fn ask(
+pub fn ask(
     runner: &dyn Runner,
     host: &str,
     remote: &str,
@@ -182,7 +217,7 @@ fn read_snapshot(text: &str) -> Result<Snapshot, String> {
         Some(v) if v == u64::from(SNAPSHOT_VERSION) => {}
         Some(v) => {
             return Err(format!(
-                "tde-proto version {v} on the host, {SNAPSHOT_VERSION} here"
+                "tde-proto version {v} on the host, {SNAPSHOT_VERSION} here: run `tde host install` again"
             ));
         }
         None => return Err("the host's snapshot has no version".to_owned()),
@@ -468,7 +503,9 @@ mod tests {
         let runner = FixtureRunner::default().with(&snapshot_key(), CommandOutput::ok(newer));
         assert_eq!(
             fetch(&runner, "my-host", Profile::Personal, None),
-            Fetched::Down("tde-proto version 2 on the host, 1 here".to_owned())
+            Fetched::Down(
+                "tde-proto version 2 on the host, 1 here: run `tde host install` again".to_owned()
+            )
         );
     }
 

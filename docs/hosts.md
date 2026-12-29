@@ -71,6 +71,23 @@ is written, and a git remote loses the user and password of its URL. A host on a
 (`tde-proto version 2 on the host, 1 here`) and not read.
 
 
+## `tde host install`
+
+`tde host install <host>` puts the `tde` that is running on a host, in `~/.local/bin/tde`,
+and upgrades the one there. It asks the host what it is (`uname -sm`) and goes on only
+when that is the same system and architecture as this machine, since the running binary
+is the only build there is (there is no release pipeline yet, so no other target and no
+Windows host). The file goes over `scp` to `~/.local/bin/tde.new`, and is moved over
+`tde` only after it has run `tde --version` on the host and said this version: a copy
+that does not run there (an older libc, say) is removed and the `tde` already there is
+left alone. It then checks that a plain `tde` on the host finds it, and says if not:
+`tde host refresh` asks with a plain `tde`, so `~/.local/bin` has to be on the `PATH`
+that ssh commands get. A host that is not a plain name (a leading `-`, a space, a `:`)
+is refused. The commands are fixed text; nothing the host says is run.
+
+A host whose `tde-proto` version is not the one here is shown as down with that
+reason, and the reason says to run `tde host install` again.
+
 ### One connection per host
 
 ssh keeps one connection per host open (`ControlMaster=auto`, `ControlPersist=60`),
