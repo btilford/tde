@@ -1795,7 +1795,6 @@ fn body(
             )
         });
     }
-    let rows: Vec<Entry> = portal.visible().cloned().collect();
     let cursor = portal.cursor();
     // The phone has no preview: the cursor's blocked agent shows its card inline
     // (board FinderPhone).
@@ -1803,8 +1802,13 @@ fn body(
         .then(|| portal.card_shown())
         .flatten();
     let silent = portal.silent_shown();
-    let mut drawn: Vec<Vec<Vec<Span<'static>>>> = Vec::with_capacity(rows.len());
-    for (i, e) in rows.iter().enumerate() {
+    // A row's lines, drawn when the window asks for it: a search can match thousands
+    // of rows, and only the few that fit on screen are ever drawn.
+    let draw_row = |portal: &mut Portal, i: usize| -> Vec<Vec<Span<'static>>> {
+        let Some(e) = portal.row_at(i).cloned() else {
+            return Vec::new();
+        };
+        let e = &e;
         let matches = portal.name_matches(&e.name, &e.haystack());
         // A session row wears what it rolls up, as the nav and the dash do.
         let shown = portal.collapsed(e);
@@ -1867,21 +1871,29 @@ fn body(
         if style == RowStyle::Rich {
             lines.push(Vec::new());
         }
-        drawn.push(lines);
-    }
+        lines
+    };
     // Keep the cursor's row in the window. When rows are cut below it, the last
     // line says how many: `… 3 more`.
-    let total = drawn.len();
-    let window = |room: usize, portal: &Portal| {
+    let total = portal.shown();
+    let mut drawn: Vec<Option<Vec<Vec<Span<'static>>>>> = (0..total).map(|_| None).collect();
+    let mut height = |portal: &mut Portal, i: usize| -> usize {
+        drawn[i].get_or_insert_with(|| draw_row(portal, i)).len()
+    };
+    let mut window = |room: usize, portal: &mut Portal| {
         let mut top = portal.top.min(cursor);
-        while top < cursor && drawn[top..=cursor].iter().map(Vec::len).sum::<usize>() > room {
+        while top < cursor && (top..=cursor).map(|i| height(portal, i)).sum::<usize>() > room {
             top += 1;
         }
         // The rows from `top` that fit whole.
         let mut used = 0;
         let mut end = top;
-        while end < total && used + drawn[end].len() <= room {
-            used += drawn[end].len();
+        while end < total {
+            let h = height(portal, end);
+            if used + h > room {
+                break;
+            }
+            used += h;
             end += 1;
         }
         (top, end.max((cursor + 1).min(total)))
@@ -1901,8 +1913,8 @@ fn body(
         (top, end) = window(room - 1, portal);
     }
     portal.top = top;
-    for (i, lines) in drawn.into_iter().enumerate().take(end).skip(top) {
-        for l in lines {
+    for (i, lines) in drawn.iter_mut().enumerate().take(end).skip(top) {
+        for l in lines.take().unwrap_or_default() {
             out.push((l, Some(Hit::Row(i))));
         }
     }
