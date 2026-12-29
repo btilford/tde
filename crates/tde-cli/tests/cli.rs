@@ -10836,6 +10836,57 @@ fn cmd_lines_that_do_not_read_say_why() {
     );
 }
 
+/// `:tmux` outside tmux would reach the default tmux server, which is not the
+/// line's: it is refused, and no `tmux` runs with the user's words.
+#[test]
+fn tmux_from_the_command_line_outside_tmux_is_refused_and_runs_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("cmd-tmux-outside");
+    let bin_dir = dir.join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let log = dir.join("tmux.log");
+    let stand_in = bin_dir.join("tmux");
+    std::fs::write(
+        &stand_in,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
+    )
+    .expect("write stand-in");
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let run = |tmux: Option<&str>| {
+        let mut cmd = bin();
+        cmd.arg("--config")
+            .arg(dir.join("config.yaml"))
+            .args(["cmd", ":tmux display-message sentinel-word"])
+            .env("PATH", &path)
+            .env("HOME", &dir)
+            .env("TDE_STATE_DIR", dir.join("state"))
+            .env_remove("TDE_CONFIG")
+            .env_remove("TMUX")
+            .env_remove("REX_SESSION");
+        if let Some(t) = tmux {
+            cmd.env("TMUX", t);
+        }
+        cmd.output().expect("run tde")
+    };
+    let asked = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("sentinel-word")
+    };
+    let o = run(None);
+    let said = format!("{}{}", stdout(&o), stderr(&o));
+    assert!(said.contains("not inside tmux"), "{said}");
+    assert!(!asked(), "tmux ran with the user's words");
+    // Inside tmux it runs, as before.
+    let _ = run(Some("/path/to/socket,1,0"));
+    assert!(asked(), "inside tmux the stand-in is asked");
+}
+
 #[test]
 fn the_verb_table_in_the_docs_is_what_tde_cmd_prints() {
     let o = tde(&["cmd", "--verbs"]);
