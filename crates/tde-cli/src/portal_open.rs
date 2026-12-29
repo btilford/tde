@@ -13,8 +13,9 @@
 //! From inside Rex, a row of a host that runs Rex opens on that host's Rex server
 //! (`rex -S <label> do session.select …`), where `<label>` is the host's entry in
 //! `rex hosts`: the config's name for it, else its ssh target. A session, window or
-//! pane opens that way. zellij says it cannot yet, and so does a tmux session opened
-//! from Rex. Over ssh and tmux only a session opens: a window, pane or agent of a
+//! pane opens that way. A tmux session of a host opens in a new window of this Rex
+//! running the same ssh command (`rex run --shell=none`). zellij says it cannot yet.
+//! Over ssh and tmux only a session opens: a window, pane or agent of a
 //! host says to open its session.
 //!
 //! What a host sends is data from another machine. The session's name goes into a
@@ -52,6 +53,8 @@ pub(crate) trait RexReach {
     fn labels(&self) -> Result<Vec<String>, String>;
     /// Select the row `id` of `host` on the Rex server `label`.
     fn select(&self, host: &str, label: &str, id: &ItemId) -> Result<(), String>;
+    /// Run `argv` in a new window of the Rex this runs in (`rex run`).
+    fn run(&self, argv: &[String]) -> Result<(), String>;
 }
 
 /// [`RexReach`] through the `rex` CLI, each call bounded by [`REX_BUDGET`].
@@ -76,6 +79,25 @@ impl RexReach for LiveRex {
         .map(drop)
         .map_err(|e| clean_line(&e.to_string()))
     }
+
+    fn run(&self, argv: &[String]) -> Result<(), String> {
+        let args = rex_run_args(argv);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        BoundedRunner::new(REX_BUDGET)
+            .stdout("rex", &args)
+            .map(drop)
+            .map_err(|e| clean_line(&e.to_string()))
+    }
+}
+
+/// The `rex run` arguments for `argv`: `--shell=none` runs it as it is, with no
+/// shell to read it, and nothing after `--` is read as an option.
+fn rex_run_args(argv: &[String]) -> Vec<String> {
+    ["run", "--shell=none", "--"]
+        .iter()
+        .map(|a| (*a).to_owned())
+        .chain(argv.iter().cloned())
+        .collect()
 }
 
 /// What Enter on a row of another host does.
@@ -182,6 +204,20 @@ impl Opener {
     fn open_in_rex(&self, row: &Row<'_>) -> Result<Switched, MuxError> {
         let Row { host, kind, key } = *row;
         let unsupported = |why: String| MuxError::Unsupported(why);
+        // A tmux session of a host opens as it does in tmux, over ssh, but in a new
+        // window of this Rex.
+        if let (true, Some(session)) = (kind == "session", tmux_session(key)) {
+            return self
+                .rex
+                .run(&ssh_argv(&self.hosts, host, session))
+                .map(|()| Switched::Done)
+                .map_err(|e| MuxError::Failed(format!("rex run: {e}")));
+        }
+        if kind == "session" && key.starts_with("tmux/") {
+            return Err(unsupported(format!(
+                "{host}: this tmux session's name has characters a shell could read as more, so it is not opened"
+            )));
+        }
         if !rex_key(kind, key) {
             return Err(unsupported(if key.starts_with("rex/") {
                 format!("{host}: only a session, window or pane of its Rex opens from here")
@@ -261,10 +297,7 @@ fn plan(hosts: &Hosts, row: &Row<'_>, env: &Env) -> Result<Plan, String> {
             "opening a session of {host} from zellij is not built yet"
         ));
     }
-    let remote = shell_line(&["tmux", "new-session", "-A", "-s", session].map(str::to_owned));
-    let ssh = ["ssh", "-t", "--", ssh_target(hosts, host), remote.as_str()]
-        .map(str::to_owned)
-        .to_vec();
+    let ssh = ssh_argv(hosts, host, session);
     if env.tmux.is_none() {
         return Ok(Plan::Attach(ssh));
     }
@@ -278,6 +311,15 @@ fn plan(hosts: &Hosts, row: &Row<'_>, env: &Env) -> Result<Plan, String> {
     let mut args = vec!["new-window".to_owned(), "-n".to_owned(), title];
     args.extend(tmux_argv(&ssh));
     Ok(Plan::Window(args))
+}
+
+/// The command that attaches the tmux session `session` (already validated) of
+/// `host` over ssh, creating it when it is not there.
+fn ssh_argv(hosts: &Hosts, host: &str, session: &str) -> Vec<String> {
+    let remote = shell_line(&["tmux", "new-session", "-A", "-s", session].map(str::to_owned));
+    ["ssh", "-t", "--", ssh_target(hosts, host), remote.as_str()]
+        .map(str::to_owned)
+        .to_vec()
 }
 
 /// The name of a tmux session from a host's id key (`tmux/<name>`). The name is sent
@@ -353,6 +395,16 @@ mod tests {
 
         fn select(&self, host: &str, label: &str, id: &ItemId) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("{host}|{label}|{id}"));
+            if self.select_fail {
+                return Err("no app client".to_owned());
+            }
+            Ok(())
+        }
+
+        fn run(&self, argv: &[String]) -> Result<(), String> {
+            self.calls
+                .borrow_mut()
+                .push(format!("run|{}", argv.join("|")));
             if self.select_fail {
                 return Err("no app client".to_owned());
             }
@@ -464,8 +516,9 @@ mod tests {
     #[test]
     fn from_rex_only_a_rex_row_of_the_expected_shape_opens_and_rex_is_not_asked_otherwise() {
         for id in [
-            // A tmux session of the host, an agent, a project.
-            "session:box:tmux/work".to_owned(),
+            // A tmux window or pane, an agent.
+            "pane:box:tmux/%3".to_owned(),
+            "window:box:tmux/work:1".to_owned(),
             format!("agent:box:rex/{RS}/block:01a2-0121"),
             // Shapes a host could send: extra parts, an empty part, odd characters.
             format!("session:box:rex/{RS}/extra"),
@@ -489,6 +542,48 @@ mod tests {
             assert!(open_in_rex(&id, &rex).is_err(), "{id}");
             assert!(rex.calls.borrow().is_empty(), "{id}: asked Rex");
         }
+    }
+
+    #[test]
+    fn from_rex_a_tmux_session_of_a_host_opens_over_ssh_in_a_new_rex_window() {
+        // The host need not run Rex, so `rex hosts` is not asked.
+        let rex = rex_with(&[]);
+        assert_eq!(
+            open_in_rex("session:box:tmux/work", &rex).expect("opened"),
+            Switched::Done
+        );
+        assert_eq!(
+            *rex.calls.borrow(),
+            ["run|ssh|-t|--|deploy@box.example|tmux new-session -A -s work"]
+        );
+    }
+
+    #[test]
+    fn rex_runs_the_command_as_it_is_with_no_shell_and_no_option_after_the_dashes() {
+        let argv = ["ssh", "-t", "--", "h", "tmux new-session -A -s w"].map(str::to_owned);
+        assert_eq!(
+            rex_run_args(&argv).join("|"),
+            "run|--shell=none|--|ssh|-t|--|h|tmux new-session -A -s w"
+        );
+    }
+
+    #[test]
+    fn from_rex_a_tmux_name_a_shell_could_read_as_more_is_refused_and_a_failed_run_says_so() {
+        for name in ["a b", "a;b", "$(x)", "a'b", "-x y", ""] {
+            let rex = rex_with(&["box"]);
+            let id = format!("session:box:tmux/{name}");
+            let e = open_in_rex(&id, &rex).expect_err("refused").to_string();
+            assert!(e.contains("tmux session"), "{id}: {e}");
+            assert!(rex.calls.borrow().is_empty(), "{id}: ran");
+        }
+        let rex = FakeRex {
+            select_fail: true,
+            ..FakeRex::default()
+        };
+        let e = open_in_rex("session:box:tmux/work", &rex)
+            .expect_err("failed")
+            .to_string();
+        assert!(e.contains("rex run") && e.contains("no app client"), "{e}");
     }
 
     #[test]
@@ -717,20 +812,13 @@ mod tests {
         let r = Recorder::ok();
         let (got, _) = open(&row("pane:box:tmux/%3"), Some(Reach::Up), &in_tmux(), &r);
         assert!(got.expect("handled").is_err());
-        for env in [
-            Env {
-                rex_session: Some("s".to_owned()),
-                ..Env::default()
-            },
-            Env {
-                zellij: Some("0".to_owned()),
-                ..Env::default()
-            },
-        ] {
-            let (got, _) = open(&row("session:box:tmux/work"), Some(Reach::Up), &env, &r);
-            let e = got.expect("handled").expect_err("not built").to_string();
-            assert!(e.contains("not built yet"), "{e}");
-        }
+        let env = Env {
+            zellij: Some("0".to_owned()),
+            ..Env::default()
+        };
+        let (got, _) = open(&row("session:box:tmux/work"), Some(Reach::Up), &env, &r);
+        let e = got.expect("handled").expect_err("not built").to_string();
+        assert!(e.contains("not built yet"), "{e}");
         assert!(r.ran.borrow().is_empty());
     }
 
