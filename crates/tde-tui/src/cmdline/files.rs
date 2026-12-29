@@ -11,9 +11,9 @@
 //! [`READ_CAP`] entries of one directory, once: [`Listings`] keeps the last
 //! directory read, so the line is drawn from memory until the directory part of the
 //! path changes. It honours `.gitignore` (and git's `info/exclude`, a linked
-//! worktree's or submodule's too, and global excludes), hides dotfiles until the part typed starts with `.`, and never goes
-//! through a symlink that leads out of the tree the path started in to list what is
-//! behind it.
+//! worktree's or submodule's too, and global excludes), hides dotfiles until the
+//! part typed starts with `.`, and never goes through a symlink that leads out of
+//! the tree the path started in to list what is behind it.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -413,7 +413,10 @@ fn ignored(m: &[Gitignore], path: &Path, is_dir: bool) -> bool {
 fn read(dir: &Path) -> Raw {
     // Rebuilt from its parts: a `//` or a `.` in a row's directory or `$HOME` is
     // gone, so the ignore files' roots (its ancestors) are byte prefixes of every
-    // entry's path, as `ignore` requires.
+    // entry's path, as `ignore` requires. A relative directory is made absolute
+    // first: a leading `./` survives `components`, but `ignore` drops it from a
+    // root, which then is no prefix, and the directory's own `.gitignore` is lost.
+    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_owned());
     let dir: PathBuf = dir.components().collect();
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return (Vec::new(), false);

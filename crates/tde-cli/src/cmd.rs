@@ -662,6 +662,14 @@ impl Executor<'_> {
                 false,
             );
         }
+        // Outside tmux `tmux` reaches the default server, which is not this
+        // line's: another session's, or one the user did not mean.
+        if Env::from_process().tmux.is_none() {
+            return Ran::said(
+                "tmux: not inside tmux ($TMUX is not set), so this would reach the default tmux server",
+                true,
+            );
+        }
         let args: Vec<&str> = line.words.iter().map(String::as_str).collect();
         let ran = match split::Tmux::current().run(&args) {
             Ok(out) => Ran {

@@ -392,8 +392,7 @@ fn a_multi_byte_space_never_splits_a_char() {
 
 #[test]
 fn history_is_saved_capped_and_keeps_what_another_surface_added() {
-    let dir = std::env::temp_dir().join(format!("tde-cmd-history-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("history");
     let path = dir.join(HISTORY_FILE);
     let mut a = History::load(&path);
     assert!(a.lines().is_empty(), "a missing file is an empty history");
@@ -413,6 +412,34 @@ fn history_is_saved_capped_and_keeps_what_another_surface_added() {
         kept.lines().last().map(String::as_str),
         Some(format!(":send @api {}", HISTORY_CAP + 4).as_str())
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A scratch directory under the workspace's `target/`, not the system's temp dir.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/tmp"))
+        .join(format!("tde-cmd-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch");
+    dir
+}
+
+#[test]
+fn a_history_file_that_does_not_read_is_never_overwritten() {
+    let dir = scratch("history-unreadable");
+    let path = dir.join(HISTORY_FILE);
+    // Not UTF-8: it exists, and it does not read.
+    let bytes = b":keys\n\xff\xfe:lens host\n";
+    std::fs::write(&path, bytes).expect("write");
+    let mut h = History::load(&path);
+    assert!(h.lines().is_empty());
+    assert!(h.push(":q").is_err(), "the save says it did not happen");
+    assert_eq!(std::fs::read(&path).expect("read"), bytes, "left as it was");
+    assert_eq!(h.lines(), [":q"], "the line is in this history either way");
+    // Once the file reads again, the next line is saved with the rest.
+    std::fs::write(&path, ":keys\n").expect("write");
+    h.push(":lens host").expect("saved");
+    assert_eq!(History::load(&path).lines(), [":keys", ":lens host"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

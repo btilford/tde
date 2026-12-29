@@ -334,22 +334,29 @@ pub fn send_rows(
 pub struct History {
     path: Option<PathBuf>,
     lines: Vec<String>,
+    /// The file is there but did not read (not UTF-8, no permission): it is never
+    /// overwritten, so what is in it is not lost.
+    unreadable: bool,
 }
 
 impl History {
     /// The history in `path`, or an empty one.
     pub fn load(path: &Path) -> Self {
-        let lines = std::fs::read_to_string(path)
-            .map(|t| {
+        let (lines, unreadable) = match std::fs::read_to_string(path) {
+            Ok(t) => (
                 t.lines()
                     .filter(|l| !l.is_empty())
                     .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+                    .collect(),
+                false,
+            ),
+            // No file yet is an empty history; any other failure is a file to leave.
+            Err(e) => (Vec::new(), e.kind() != io::ErrorKind::NotFound),
+        };
         Self {
             path: Some(path.to_owned()),
             lines,
+            unreadable,
         }
     }
 
@@ -358,6 +365,7 @@ impl History {
         Self {
             path: None,
             lines: lines.iter().map(|&l| l.to_owned()).collect(),
+            unreadable: false,
         }
     }
 
@@ -382,7 +390,11 @@ impl History {
         let line = format!(":{body}");
         let line = line.as_str();
         if let Some(p) = &self.path {
-            self.lines = Self::load(p).lines;
+            let now = Self::load(p);
+            self.unreadable = now.unreadable;
+            if !now.unreadable {
+                self.lines = now.lines;
+            }
         }
         if self.lines.last().map(String::as_str) != Some(line) {
             self.lines.push(line.to_owned());
@@ -392,6 +404,11 @@ impl History {
         let Some(path) = &self.path else {
             return Ok(());
         };
+        if self.unreadable {
+            return Err(io::Error::other(
+                "the history file does not read, so it is left as it is",
+            ));
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }

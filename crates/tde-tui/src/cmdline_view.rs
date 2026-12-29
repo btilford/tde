@@ -170,7 +170,15 @@ pub fn lines(
         if let Some(h) = &comp.header {
             out.push(row(vec![Span::styled(h.clone(), look.muted())]));
         }
-        let max = max_rows(w);
+        // The rows that fit above the input beside the header and the preview, and
+        // the `N more` line when some are cut: the count it says is then true.
+        let fixed = usize::from(comp.header.is_some()) + usize::from(comp.preview.is_some());
+        let room = (MAX_HEIGHT - 3).saturating_sub(fixed);
+        let max = if comp.cands.len() > max_rows(w).min(room) {
+            max_rows(w).min(room.saturating_sub(1)).max(1)
+        } else {
+            max_rows(w)
+        };
         for i in window(comp.cands.len(), max, edit.picked()) {
             let c = &comp.cands[i];
             out.push(row(cand_row(c, look, inner, now, edit.picked() == Some(i))));
@@ -194,7 +202,8 @@ pub fn lines(
             out.push(row(vec![Span::styled(l.clone(), style)]));
         }
     }
-    // Room for the two rules and the input.
+    // Room for the two rules and the input. Completion rows were budgeted above, so
+    // this only trims what a command said, oldest line first.
     let keep = MAX_HEIGHT - 3;
     if out.len() > keep {
         out.drain(..out.len() - keep);
@@ -446,6 +455,43 @@ mod tests {
             assert!(got[rows + 1].contains("more · tab"), "{got:#?}");
             assert!(got.last().is_some_and(|l| l.contains("matches")));
         }
+    }
+
+    #[test]
+    fn a_tall_completion_drops_target_rows_and_keeps_its_header() {
+        // Nine blocked agents: the header, six rows, `3 more`, and the preview are
+        // nine lines, two over what fits above the input.
+        let mut c = ctx();
+        c.scope.rows = (0..9)
+            .map(|i| row(&format!("agent-{i}"), "approval: Bash: ls"))
+            .collect();
+        let look = Look::new(Theme::default(), IconSet::Unicode);
+        let line = ":send @agents:blocked \"yes\"";
+        let got: Vec<String> = lines(
+            &LineEdit::with(line),
+            &complete(line, &c),
+            &Said::default(),
+            &look,
+            120,
+            1000,
+        )
+        .0
+        .iter()
+        .map(|l| text(l))
+        .collect();
+        assert_eq!(got.len(), MAX_HEIGHT, "{got:#?}");
+        assert!(
+            got[1].contains("@agents:blocked · the agents this target sends to"),
+            "the header stays: {got:#?}"
+        );
+        assert!(got[2].contains("agent-"), "{got:#?}");
+        // Four rows show and five are cut: the line says five.
+        assert_eq!(got.iter().filter(|l| l.contains("agent-")).count(), 4);
+        assert!(got[got.len() - 4].contains("5 more · tab"), "{got:#?}");
+        assert!(
+            got[got.len() - 3].contains("send \"yes\" to all 9? ⏎"),
+            "the preview stays: {got:#?}"
+        );
     }
 
     #[test]

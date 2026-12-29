@@ -107,7 +107,8 @@ takes. The table is generated from the code (`tde cmd --verbs`).
 The words after the verb are split on spaces, with `"…"` and `'…'` keeping spaces in
 one word. Nothing else is special: no `$`, no globs, no escapes. `:tmux` passes its
 words to `tmux` as argv, one word per argument, so `:tmux set-option -g @x "a b; c"`
-sets `@x` to `a b; c`. A command is never handed to a shell.
+sets `@x` to `a b; c`. A command is never handed to a shell. Outside tmux `:tmux` is
+refused, since it would reach the default tmux server and not the line's.
 
 The portal's History verbs (`:hide`, `:pin`, `:tag`, `:export`, `:filter`, `:group`,
 `:sort`), `:edit` and `:q` act on the portal itself, so the CLI verb they map to is
@@ -285,7 +286,9 @@ the portal, the nav and `tde cmd`: a line run in one is offered by `↑` in the 
 Each line is kept with its `:`, and the portal's and the nav's `:` show it without
 one, since their prompt opens with it. It keeps the newest 500 lines; a line typed
 twice in a row is kept once, and what another surface added meanwhile is kept. Under
-`--fake` the history is kept in memory and never saved.
+`--fake` the history is kept in memory and never saved. A history file that does not
+read (not UTF-8, no permission) is never overwritten: the line is kept in memory for
+that run and the save says it did not happen.
 
 ## The send guard
 

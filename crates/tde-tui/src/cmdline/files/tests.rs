@@ -342,6 +342,43 @@ fn a_doubled_slash_in_the_rows_directory_neither_panics_nor_loses_the_rules() {
 }
 
 #[test]
+fn a_relative_rows_directory_keeps_its_own_gitignore() {
+    // `./sub`: `ignore` stores a root without its leading `./`, which then is no
+    // prefix of the entries' paths, and the directory's own rules were skipped.
+    let root = tree("relative-row", &["sub/x.o", "sub/y.md"]);
+    fs::write(root.join("sub/.gitignore"), "*.o\n").expect("gitignore");
+    let cwd = std::env::current_dir().expect("cwd");
+    let rel = pathdiff(&root.join("sub"), &cwd);
+    for row in [
+        Path::new(".").join(&rel),
+        PathBuf::from(format!("./{}//", rel.display())),
+    ] {
+        assert!(
+            row.starts_with("."),
+            "the premise: a `./` row, {}",
+            row.display()
+        );
+        let l = complete("", &row, None, Files::Disk, &Listings::default());
+        assert_eq!(texts(&l), ["y.md"], "{}: x.o is ignored", row.display());
+    }
+}
+
+/// `to` relative to `from`, both absolute and normalised, with `..` for each step up.
+fn pathdiff(to: &Path, from: &Path) -> PathBuf {
+    let to: Vec<_> = to.components().collect();
+    let from: Vec<_> = from.components().collect();
+    let common = to.iter().zip(&from).take_while(|(a, b)| a == b).count();
+    let mut out = PathBuf::new();
+    for _ in common..from.len() {
+        out.push("..");
+    }
+    for c in &to[common..] {
+        out.push(c);
+    }
+    out
+}
+
+#[test]
 fn info_exclude_is_found_through_a_linked_worktrees_or_submodules_git_file() {
     // A linked worktree: `.git` is a file naming its gitdir, whose `commondir`
     // names the shared directory that holds `info/exclude`.
