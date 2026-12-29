@@ -106,6 +106,16 @@ and an id sent twice is kept once. A refused answer is never kept, and a kept on
 that no longer passes is as good as none. A host's items are not given to this
 machine's multiplexer bridge.
 
+### Asking a host again
+
+`C-r` in normal mode (`tde:retry-hosts`, rebindable) asks a host again, now. On a row
+of a host other than this machine it asks that host; on any other row it asks every
+host that is down; with none to ask it says so. While a host is asked again its kept
+rows show as loading, as at the start, and the header's `hosts` chip spins. If it
+fails again, why is said again once the terminal is back; if it answers, the rows are
+what it said. A host whose read is still out is left to it. In insert mode `C-r` is
+still fzf's History tab.
+
 ### Opening a host's session
 
 Enter on a session of a host opens it through ssh and the host's own tmux
@@ -145,5 +155,4 @@ for a down host is per ssh target, so the name and the target share it.
 
 Not here yet: `import rex` (Rex has no host listing the importer can read), one ssh
 connection kept open per host (`ControlMaster`), and any use of the kept snapshots by
-the dashboard or `tde snapshot`. In the portal, a retry key for one host and the
-screenshots are not here yet, .
+the dashboard or `tde snapshot`. In the portal, the screenshots are not here yet.

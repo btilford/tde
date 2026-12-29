@@ -251,6 +251,9 @@ fn carry_out(
             Ok(s) => Done::switched(s),
             Err(e) => Done::msg(Err(format!("open {}: {e}", t.name))),
         },
+        // The feed asks its hosts again, not the multiplexer: the loop does that
+        // before it gets here.
+        Request::RetryHosts(_) => Done::msg(Err("hosts are asked by the portal's feed".to_owned())),
         Request::Copy { text, what } => Done::msg(
             copy(text)
                 .map(|()| format!("copied the {what}"))
@@ -533,7 +536,11 @@ pub fn run_fed(
                         let _ = execute!(io::stdout(), DisableBracketedPaste);
                     }
                     let read = portal.blocked_reader();
-                    let done = carry_out(&req, feed.mux(), opts, read.as_ref());
+                    let done = if let Request::RetryHosts(hosts) = &req {
+                        Done::msg(Ok(feed.retry_hosts(hosts)))
+                    } else {
+                        carry_out(&req, feed.mux(), opts, read.as_ref())
+                    };
                     if matches!(req, Request::Edit { .. }) && !opts.fake {
                         // The editor had the terminal; take it back.
                         resume(opts.mouse)?;

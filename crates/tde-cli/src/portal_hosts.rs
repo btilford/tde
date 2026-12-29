@@ -156,7 +156,26 @@ fn ask(state: Option<&std::path::Path>, target: &str, local: &HostId, asked: &Ho
 
 /// Whether any host has not answered yet.
 pub(crate) fn loading(remotes: &[Remote]) -> bool {
-    remotes.iter().any(|r| r.section.is_loading())
+    remotes
+        .iter()
+        .any(|r| r.section.is_loading() || r.section.busy())
+}
+
+/// Ask these hosts again, now, each on its own worker as at the start: a host whose
+/// read is still out is left to it. Why a host that fails again does so is said
+/// again. Returns how many were started.
+pub(crate) fn retry(remotes: &mut [Remote], hosts: &[HostId]) -> usize {
+    let mut started = 0;
+    for r in remotes
+        .iter_mut()
+        .filter(|r| hosts.iter().any(|h| h.as_str() == r.name))
+    {
+        if r.section.start() {
+            r.said = false;
+            started += 1;
+        }
+    }
+    started
 }
 
 /// Whether any host is past its deadline.
@@ -208,6 +227,11 @@ pub(crate) fn items(remotes: &[Remote], taken: &HashSet<ItemId>, local: &HostId)
     for r in remotes {
         let shown = match r.section.value() {
             Some(Answer::Up(s)) => Some((s, None, None)),
+            // Asked again: its kept rows are loading, as they were at the start.
+            Some(Answer::Down {
+                cache: Some((s, at)),
+                ..
+            }) if r.section.busy() => Some((s, Some(State::Working), Some(*at))),
             Some(Answer::Down {
                 cache: Some((s, at)),
                 ..
@@ -403,6 +427,7 @@ pub(crate) fn reach(remotes: &[Remote], name: &str) -> Option<Reach> {
     let r = remotes.iter().find(|r| r.name == name)?;
     Some(match r.section.value() {
         Some(Answer::Up(_)) => Reach::Up,
+        Some(Answer::Down { .. }) if r.section.busy() => Reach::Loading,
         Some(Answer::Down { why, .. }) => Reach::Down(why.clone()),
         None if r.section.is_loading() => Reach::Loading,
         None => Reach::Down(

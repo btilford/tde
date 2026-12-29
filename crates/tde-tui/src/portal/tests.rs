@@ -1878,3 +1878,78 @@ fn the_total_a_search_goes_through_is_the_whole_mode() {
     assert_eq!(p.total(Mode::All), p.entries().count(Mode::All));
     assert!(p.count(Mode::All) <= p.total(Mode::All));
 }
+
+/// The name of a row on this machine, one a search finds first.
+fn local_row(p: &Portal) -> String {
+    p.entries()
+        .rows
+        .iter()
+        .find(|e| e.host == HostId::new("host-a") && e.row == RowKind::Session)
+        .map(|e| e.name.clone())
+        .expect("the sample has a session on this machine")
+}
+
+/// `C-r` in normal mode asks the host the cursor is on again when it is a remote
+/// one, else every host that is down; with none to ask it says so, and the portal
+/// stays open.
+#[test]
+fn c_r_asks_the_host_under_the_cursor_again_or_every_host_that_is_down() {
+    let mut p = portal();
+    let down: Vec<HostId> = p
+        .entries()
+        .hosts_with(HostStatus::Down)
+        .map(|h| h.id.clone())
+        .collect();
+    assert_eq!(
+        down,
+        [HostId::new("host-d")],
+        "the sample has one down host"
+    );
+    // On a row of the down host.
+    typed(&mut p, "api-ios-build");
+    p.handle(Key::Esc);
+    assert_eq!(p.input(), InputMode::Normal);
+    assert_eq!(
+        p.handle(Key::Ctrl('r')),
+        Outcome::Run(Request::RetryHosts(vec![HostId::new("host-d")]))
+    );
+    // A remote host that answered is asked again too, on the first row.
+    let mut p = portal();
+    p.handle(Key::Esc);
+    let first = p.cursor_entry().map(|e| e.host.clone()).expect("a row");
+    assert_eq!(first, HostId::new("host-b"));
+    assert_eq!(
+        p.handle(Key::Ctrl('r')),
+        Outcome::Run(Request::RetryHosts(vec![first]))
+    );
+    // On a row of this machine: every host that is down.
+    let mut p = portal();
+    let mine = local_row(&p);
+    typed(&mut p, &mine);
+    p.handle(Key::Esc);
+    let on = p.cursor_entry().map(|e| e.host.clone()).expect("a row");
+    assert_eq!(on, HostId::new("host-a"), "{mine} is on this machine");
+    assert_eq!(
+        p.handle(Key::Ctrl('r')),
+        Outcome::Run(Request::RetryHosts(down))
+    );
+    // Nothing down and a local row: nothing to ask, and it says so.
+    let mut p = portal();
+    p.entries.hosts.retain(|h| h.status != HostStatus::Down);
+    typed(&mut p, &mine);
+    p.handle(Key::Esc);
+    assert_eq!(p.handle(Key::Ctrl('r')), Outcome::Continue);
+    assert_eq!(p.flash(), Some("no host to ask again"));
+}
+
+/// In insert mode `C-r` is not this: fzf's History tab keeps it.
+#[test]
+fn c_r_in_insert_mode_does_not_ask_hosts() {
+    let mut p = portal();
+    assert_eq!(p.input(), InputMode::Insert);
+    let out = p.handle(Key::Ctrl('r'));
+    assert!(
+        !matches!(out, Outcome::Run(Request::RetryHosts(_))),
+        "{out:?}"
+    );
+}

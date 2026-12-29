@@ -67,6 +67,9 @@ pub const PORTAL_NORMAL: &[(&str, &str)] = &[
     ("B", "tde:mode-bookmarks"),
     ("H", "tde:mode-history"),
     ("*", "tde:mode-all"),
+    // Ask a host again: the one under the cursor, else every host that is down.
+    // Insert mode keeps `C-r` for History (fzf's).
+    ("C-r", "tde:retry-hosts"),
 ];
 
 /// The nav's single keys and the `nav:` action each runs, as `tde keys` names it.
