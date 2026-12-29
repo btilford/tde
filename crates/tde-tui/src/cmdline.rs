@@ -524,6 +524,8 @@ pub struct Completion {
     pub acts_on: bool,
     /// The line under the rows: what `⏎` does.
     pub preview: Option<String>,
+    /// `preview` in fewer words, for a window too narrow for it.
+    pub preview_short: Option<String>,
     /// The count at the right of the line: `2 targets`.
     pub count: Option<String>,
     /// An error to show instead: the verb is unknown, a target names nothing.
@@ -571,6 +573,19 @@ fn preview(verb: &Verb, rows: &[TargetRow], text: &str) -> Option<String> {
         "switch" => format!("switch to {}? ⏎ switches", whom(rows)),
         "yank" => format!("copy the path of {}? ⏎ copies", whom(rows)),
         _ => return None,
+    })
+}
+
+/// [`preview`] in fewer words, where it has a long sentence to shorten: the send
+/// guard's.
+fn preview_short(verb: &Verb, rows: &[TargetRow], text: &str) -> Option<String> {
+    let guarded = rows.iter().any(|r| r.guard.is_some());
+    (verb.name == "send" && guarded && !text.is_empty()).then(|| {
+        let again = if rows.len() > 1 { "each" } else { "it" };
+        format!(
+            "send \"{text}\" to {}? ⏎ sends · rechecks {again}",
+            whom(rows)
+        )
     })
 }
 
@@ -753,6 +768,7 @@ fn targets(line: &Line, word: &str, from: usize, ctx: &Ctx) -> Completion {
         Ok(rows) => Completion {
             header: Some(header(line.verb, &specs, ctx.surface)),
             preview: preview(line.verb, &rows, &text),
+            preview_short: preview_short(line.verb, &rows, &text),
             count: Some(plural(rows.len(), "target")),
             cands: rows
                 .into_iter()

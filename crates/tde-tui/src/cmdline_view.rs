@@ -13,6 +13,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use tde_core::State;
+use unicode_width::UnicodeWidthStr;
 
 use crate::cmdline::{Cand, Completion, LineEdit, TargetRow, max_rows};
 use crate::view::{Look, age, fit, pad, spread, width};
@@ -63,8 +64,25 @@ fn question(r: &TargetRow) -> String {
     }
 }
 
+/// The width of the name column for rows `w` wide: the longest target name among
+/// `cands`, never under the usual 12 (16 when wide) and never over 28 (16 when
+/// narrow), so one long name does not push the rest out of line.
+fn name_width(cands: &[Cand], w: usize) -> usize {
+    let (least, most) = if w > 60 { (16, 28) } else { (12, 16) };
+    let longest = cands
+        .iter()
+        .filter_map(|c| match c {
+            Cand::Target(r) => Some(r.name().chars().count()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    longest.clamp(least, most)
+}
+
 /// A target row: its state glyph, name, program and host, what it asks, its age.
-fn target_row(r: &TargetRow, look: &Look, w: usize, now: i64) -> Vec<Span<'static>> {
+/// `name_w` is the width of the name column.
+fn target_row(r: &TargetRow, look: &Look, w: usize, now: i64, name_w: usize) -> Vec<Span<'static>> {
     let mut left = Vec::new();
     match r.state {
         Some(s) => left.push(Span::styled(
@@ -73,7 +91,6 @@ fn target_row(r: &TargetRow, look: &Look, w: usize, now: i64) -> Vec<Span<'stati
         )),
         None => left.push(Span::raw("  ")),
     }
-    let name_w = if w > 60 { 16 } else { 12 };
     left.push(Span::styled(
         pad(r.name(), name_w),
         Style::new().add_modifier(Modifier::BOLD),
@@ -86,13 +103,16 @@ fn target_row(r: &TargetRow, look: &Look, w: usize, now: i64) -> Vec<Span<'stati
     if w > 60 {
         about.push(r.host.clone());
     }
+    let asks = question(r);
     if !about.is_empty() {
+        // The `·` joins what a row is to what it asks: with no question it dangles.
+        let tail = if asks.is_empty() { "" } else { " · " };
         left.push(Span::styled(
-            format!("{} · ", about.join(" · ")),
+            format!("{}{tail}", about.join(" · ")),
             look.muted(),
         ));
     }
-    left.push(Span::raw(question(r)));
+    left.push(Span::raw(asks));
     let right = r
         .since
         .filter(|_| w > 40)
@@ -102,14 +122,22 @@ fn target_row(r: &TargetRow, look: &Look, w: usize, now: i64) -> Vec<Span<'stati
 }
 
 /// One completion row, `selected` when `Tab` put it in the line.
-fn cand_row(c: &Cand, look: &Look, w: usize, now: i64, selected: bool) -> Vec<Span<'static>> {
+fn cand_row(
+    c: &Cand,
+    look: &Look,
+    w: usize,
+    now: i64,
+    name_w: usize,
+    selected: bool,
+) -> Vec<Span<'static>> {
     let spans = match c {
         Cand::Verb(v) => {
             let left = vec![
                 Span::styled(pad(&format!(":{}", v.name), 9), look.accent()),
                 Span::raw(v.about.to_owned()),
             ];
-            let right = if w > 80 {
+            // The example stays wherever it fits beside the verb: it goes at 50.
+            let right = if width(&left) + 2 + v.example.width() <= w {
                 vec![Span::styled(v.example.to_owned(), look.muted())]
             } else {
                 Vec::new()
@@ -124,7 +152,7 @@ fn cand_row(c: &Cand, look: &Look, w: usize, now: i64, selected: bool) -> Vec<Sp
             Vec::new(),
             w,
         ),
-        Cand::Target(r) => target_row(r, look, w, now),
+        Cand::Target(r) => target_row(r, look, w, now, name_w),
         // A directory in the accent, ending in `/`; a file plain.
         Cand::Path(p) if p.dir => vec![Span::styled(p.text.clone(), look.accent())],
         Cand::Path(p) => vec![Span::raw(p.text.clone())],
@@ -179,9 +207,11 @@ pub fn lines(
         } else {
             max_rows(w)
         };
+        let name_w = name_width(&comp.cands, inner);
         for i in window(comp.cands.len(), max, edit.picked()) {
             let c = &comp.cands[i];
-            out.push(row(cand_row(c, look, inner, now, edit.picked() == Some(i))));
+            let picked = edit.picked() == Some(i);
+            out.push(row(cand_row(c, look, inner, now, name_w, picked)));
         }
         if comp.cands.len() > max {
             out.push(row(vec![Span::styled(
@@ -190,6 +220,11 @@ pub fn lines(
             )]));
         }
         if let Some(p) = &comp.preview {
+            // The long sentence where it fits, else its short form, else it is cut.
+            let p = match &comp.preview_short {
+                Some(short) if p.width() > inner => short,
+                _ => p,
+            };
             out.push(row(vec![Span::styled(p.clone(), look.accent())]));
         }
     } else {
@@ -491,6 +526,94 @@ mod tests {
         assert!(
             got[got.len() - 3].contains("send \"yes\" to all 9? ⏎"),
             "the preview stays: {got:#?}"
+        );
+    }
+
+    #[test]
+    fn the_send_guard_sentence_is_shortened_not_cut_in_a_narrow_window() {
+        let line = ":send @agents:blocked \"yes\"";
+        for w in [80, 50] {
+            let got = draw(line, w);
+            let said = &got[got.len() - 3];
+            assert!(!said.contains('…'), "{w}: cut: {said:?}");
+            assert!(said.contains("⏎ sends"), "{w}: {said:?}");
+            assert!(said.contains("rechecks each"), "{w}: {said:?}");
+        }
+        // Where the long sentence fits it is kept.
+        let got = draw(line, 120);
+        assert!(got[got.len() - 3].contains("after the send guard checks"));
+    }
+
+    #[test]
+    fn a_verb_keeps_its_example_at_80_and_loses_it_at_50() {
+        let at_80 = draw(":", 80);
+        assert!(at_80[1].contains(":send") && at_80[1].contains("@agents:blocked \"yes\""));
+        assert_eq!(at_80[1].chars().count(), 80, "{:?}", at_80[1]);
+        let at_50 = draw(":", 50);
+        assert!(!at_50[1].contains("@agents:blocked"), "{:?}", at_50[1]);
+        assert!(at_50[1].contains("send text to a target"), "{:?}", at_50[1]);
+    }
+
+    #[test]
+    fn a_target_with_no_question_has_no_dangling_dot() {
+        let mut c = ctx();
+        c.scope.rows = vec![row("api", "")];
+        c.scope.rows[0].message = None;
+        let look = Look::new(Theme::default(), IconSet::Unicode);
+        let line = ":switch @api";
+        let got: Vec<String> = lines(
+            &LineEdit::with(line),
+            &complete(line, &c),
+            &Said::default(),
+            &look,
+            120,
+            1000,
+        )
+        .0
+        .iter()
+        .map(|l| text(l))
+        .collect();
+        let target = got.iter().find(|l| l.contains("claude")).expect("the row");
+        assert!(
+            !target.contains("host-a ·"),
+            "dangling dot before the age: {target:?}"
+        );
+        assert!(target.contains("claude · host-a"), "{target:?}");
+    }
+
+    #[test]
+    fn the_name_column_is_as_wide_as_the_longest_name() {
+        let mut c = ctx();
+        c.scope.rows = vec![
+            row("api", "approval: Bash: ls"),
+            row("api-gateway-tests", "approval: Bash: ls"),
+        ];
+        let look = Look::new(Theme::default(), IconSet::Unicode);
+        let line = ":send @agents:blocked \"yes\"";
+        let got: Vec<String> = lines(
+            &LineEdit::with(line),
+            &complete(line, &c),
+            &Said::default(),
+            &look,
+            120,
+            1000,
+        )
+        .0
+        .iter()
+        .map(|l| text(l))
+        .collect();
+        let rows: Vec<&String> = got.iter().filter(|l| l.contains("claude")).collect();
+        assert_eq!(rows.len(), 2, "{got:#?}");
+        let at = |l: &str| l.find("claude").expect("program");
+        assert_eq!(
+            at(rows[0]),
+            at(rows[1]),
+            "program column lines up: {rows:#?}"
+        );
+        assert!(
+            rows[1].contains("api-gateway-tests claude"),
+            "{:?}",
+            rows[1]
         );
     }
 
