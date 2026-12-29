@@ -14,13 +14,17 @@
 //! or agent of a host says to open its session.
 //!
 //! What a host sends is data from another machine. The session's name goes into a
-//! command the host's shell reads, so it is quoted word by word, the ssh target
-//! follows `--`, and a name tmux itself cannot hold is refused.
+//! command the host's shell reads and into a tmux window title, so only a plain name
+//! (letters, digits and `_ - + = , @ %`) is opened: any other is refused, not quoted,
+//! as the shell may not read POSIX quoting. tmux runs ssh directly, with no shell,
+//! the ssh target follows `--`, and the title is built from the validated name with
+//! tmux's format characters escaped.
 
 use tde_adapters::Runner;
 use tde_adapters::mux::Env;
+use tde_adapters::mux::place::{tmux_argv, tmux_literal};
 use tde_core::hosts::{Hosts, ssh_target};
-use tde_core::text::{clean_line, is_clean};
+use tde_core::text::clean_line;
 use tde_core::{Attach, HostId, MuxError, Switched, Target, shell_line};
 
 /// Whether a host of the config can be reached now, as the feed knows it.
@@ -76,12 +80,7 @@ impl Opener {
         if host == local.as_str() || !self.hosts.contains_key(host) {
             return None;
         }
-        let row = Row {
-            host,
-            kind,
-            key,
-            name: &target.name,
-        };
+        let row = Row { host, kind, key };
         Some(self.open_row(&row, reach(host), env, runner, warnings))
     }
 
@@ -141,18 +140,11 @@ struct Row<'a> {
     kind: &'a str,
     /// The id's key (`tmux/<name>`).
     key: &'a str,
-    /// The row's name as shown.
-    name: &'a str,
 }
 
 /// How a session of a host opens, or why it does not.
 fn plan(hosts: &Hosts, row: &Row<'_>, env: &Env) -> Result<Plan, String> {
-    let Row {
-        host,
-        kind,
-        key,
-        name,
-    } = *row;
+    let Row { host, kind, key } = *row;
     if kind != "session" {
         return Err(format!(
             "only a session of {host} opens from here so far: open its session"
@@ -178,20 +170,26 @@ fn plan(hosts: &Hosts, row: &Row<'_>, env: &Env) -> Result<Plan, String> {
     if env.tmux.is_none() {
         return Ok(Plan::Attach(ssh));
     }
-    let title = clean_line(&format!("{host}:{name}"));
-    Ok(Plan::Window(vec![
-        "new-window".to_owned(),
-        "-n".to_owned(),
-        title,
-        shell_line(&ssh),
-    ]))
+    // The window's title is built from what was validated, never from the row's
+    // free text: tmux expands formats (`#(...)`) in `-n`, so `#` is doubled, and a
+    // `;` would end the command, so it is dropped. The host's name is the config's
+    // and may hold either.
+    let title = tmux_literal(&format!("{host}:{session}")).replace(';', "_");
+    // The ssh command goes as separate arguments, so tmux runs it with no shell: the
+    // user's default shell may not be POSIX.
+    let mut args = vec!["new-window".to_owned(), "-n".to_owned(), title];
+    args.extend(tmux_argv(&ssh));
+    Ok(Plan::Window(args))
 }
 
-/// The name of a tmux session from a host's id key (`tmux/<name>`): one tmux can
-/// hold, which has no `.` or `:` (tmux turns them into `_`) and no control character.
+/// The name of a tmux session from a host's id key (`tmux/<name>`). The name is sent
+/// to the host's shell, which may not read POSIX quoting (fish), so only a plain one
+/// goes: letters, digits and `_ - + = , @ %`, none of which any shell, or tmux's
+/// formats, give a meaning to. Any other name is refused, not quoted.
 fn tmux_session(key: &str) -> Option<&str> {
     let name = key.strip_prefix("tmux/")?;
-    (!name.is_empty() && is_clean(name) && !name.contains(['.', ':'])).then_some(name)
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-+=,@%".contains(c);
+    (!name.is_empty() && name.chars().all(plain)).then_some(name)
 }
 
 #[cfg(test)]
@@ -222,11 +220,12 @@ mod tests {
 
     impl Runner for Recorder {
         fn run(&self, program: &str, args: &[&str]) -> io::Result<CommandOutput> {
+            // Each argument on its own, between `|`s, so a word with spaces is one.
             self.ran.borrow_mut().push(
                 std::iter::once(program)
                     .chain(args.iter().copied())
                     .collect::<Vec<_>>()
-                    .join(" "),
+                    .join("|"),
             );
             Ok(self.out.clone())
         }
@@ -351,7 +350,7 @@ mod tests {
         }
         assert_eq!(
             r.ran.borrow()[0],
-            "tmux new-window -n box:work ssh -t -- deploy@box.example 'tmux new-session -A -s work'"
+            "tmux|new-window|-n|box:work|ssh|-t|--|deploy@box.example|tmux new-session -A -s work"
         );
         assert_eq!(r.ran.borrow().len(), 2, "both opens ran tmux");
         assert_eq!(warnings.len(), 1, "said once: {warnings:?}");
@@ -385,37 +384,57 @@ mod tests {
     }
 
     #[test]
-    fn a_name_is_quoted_for_the_hosts_shell_and_the_target_follows_dashes() {
+    fn a_name_the_hosts_shell_or_tmux_could_read_as_more_is_refused() {
         let r = Recorder::ok();
-        let (got, _) = open(
-            &row("session:box:tmux/it's $(x)"),
-            Some(Reach::Up),
-            &Env::default(),
-            &r,
-        );
-        let Switched::Attach(a) = got.expect("handled").expect("attach") else {
-            panic!("an attach");
-        };
-        assert_eq!(a.argv[..4], ["ssh", "-t", "--", "deploy@box.example"]);
-        assert_eq!(
-            a.argv[4], r"tmux new-session -A -s 'it'\''s $(x)'",
-            "one word the host's shell reads back as the name"
-        );
+        for key in [
+            "tmux/",
+            "tmux/a.b",
+            "tmux/a:b",
+            "tmux/a\u{1b}b",
+            "rex/abc",
+            "tmux/it's",
+            "tmux/$(x)",
+            "tmux/a b",
+            "tmux/#(touch /tmp/x)",
+            "tmux/a;",
+            "tmux/a\\b",
+            "tmux/a\"b",
+        ] {
+            for env in [Env::default(), in_tmux()] {
+                let (got, _) = open(
+                    &row(&format!("session:box:{key}")),
+                    Some(Reach::Up),
+                    &env,
+                    &r,
+                );
+                assert!(got.expect("handled").is_err(), "{key}");
+            }
+        }
+        assert!(r.ran.borrow().is_empty(), "nothing ran for any");
     }
 
     #[test]
-    fn a_name_tmux_cannot_hold_is_refused() {
+    fn the_window_title_escapes_tmux_formats_and_runs_ssh_without_a_shell() {
+        let mut h = Hosts::new();
+        h.insert("a#(b);".to_owned(), HostDef::default());
         let r = Recorder::ok();
-        for key in ["tmux/", "tmux/a.b", "tmux/a:b", "tmux/a\u{1b}b", "rex/abc"] {
-            let (got, _) = open(
-                &row(&format!("session:box:{key}")),
-                Some(Reach::Up),
-                &Env::default(),
+        let mut warnings = Vec::new();
+        let got = Opener::new(h)
+            .open(
+                &row("session:a#(b);:tmux/work"),
+                |_| Some(Reach::Up),
+                &in_tmux(),
+                &local(),
                 &r,
-            );
-            assert!(got.expect("handled").is_err(), "{key}");
-        }
-        assert!(r.ran.borrow().is_empty());
+                &mut warnings,
+            )
+            .expect("handled");
+        assert_eq!(got.expect("opened"), Switched::Done);
+        // `#` doubled, `;` gone; ssh and its words are separate arguments.
+        assert_eq!(
+            r.ran.borrow()[0],
+            "tmux|new-window|-n|a##(b)_:work|ssh|-t|--|a#(b);|tmux new-session -A -s work"
+        );
     }
 
     #[test]

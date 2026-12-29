@@ -119,9 +119,11 @@ Enter on a session of a host opens it through ssh and the host's own tmux
 - A host that is down says `host <name> is down: <why>`, and one that has not
   answered yet says so. Neither runs ssh: the portal already knows.
 
-The session's name comes from the host, so it is quoted for the host's shell, and a
-name tmux cannot hold (an empty one, or one with `.`, `:` or a control character) is
-refused. Only a session opens. A window, a pane or an agent of a host says to open
+The session's name comes from the host and goes to the host's shell and into a tmux
+window title, so only a plain name opens: letters, digits and `_ - + = , @ %`. Any
+other name is refused, not quoted, because the shell on either end may not read POSIX
+quoting. tmux runs ssh directly, with no shell, and the window title is built from
+that name with tmux's format characters escaped. Only a session opens. A window, a pane or an agent of a host says to open
 its session, and the session of a host that runs Rex or zellij is not opened yet.
 From inside Rex or zellij, opening a host's session says it is not built yet.
 
