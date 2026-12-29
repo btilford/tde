@@ -116,9 +116,11 @@ fn refresh_cmd(args: &RefreshArgs, config: &Config) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let state = tde_store::state_dir()?;
+    let reuse = remote::reuse_dir(&state);
     let rows = refresh(
         &BoundedRunner::new(remote::BUDGET),
         &state,
+        reuse.as_deref(),
         &config.hosts,
         &names,
         crate::unix_now(),
@@ -151,6 +153,7 @@ enum Outcome {
 fn refresh<R: Runner + Sync>(
     runner: &R,
     state_dir: &Path,
+    reuse: Option<&Path>,
     hosts: &Hosts,
     names: &[String],
     now: i64,
@@ -161,7 +164,7 @@ fn refresh<R: Runner + Sync>(
             .map(|name| {
                 let target = ssh_target(hosts, name);
                 scope.spawn(
-                    move || match remote::fetch(runner, target, Profile::Personal) {
+                    move || match remote::fetch(runner, target, Profile::Personal, reuse) {
                         Fetched::Up { snapshot, via } => {
                             let items = snapshot.items.len();
                             match kept::save(state_dir, target, &snapshot, now) {
@@ -381,7 +384,7 @@ mod tests {
             &ssh_key("me@vps.example.com", "tde snapshot --json"),
             CommandOutput::ok(SNAP),
         );
-        let rows = refresh(&runner, &dir, &hosts(), &["vps".to_owned()], 5_000);
+        let rows = refresh(&runner, &dir, None, &hosts(), &["vps".to_owned()], 5_000);
         assert_eq!(
             rows,
             [Row {
@@ -411,6 +414,7 @@ mod tests {
             ),
             "me@vps.example.com",
             Profile::Personal,
+            None,
         );
         let Fetched::Up { snapshot, .. } = snap else {
             panic!("up");
@@ -420,7 +424,14 @@ mod tests {
         out.stderr = "ssh: connect to host vps port 22: No route to host\n".to_owned();
         let runner = FixtureRunner::default()
             .with(&ssh_key("me@vps.example.com", "tde snapshot --json"), out);
-        let rows = refresh(&runner, &dir, &hosts(), &["vps".to_owned()], 1_000 + 7_300);
+        let rows = refresh(
+            &runner,
+            &dir,
+            None,
+            &hosts(),
+            &["vps".to_owned()],
+            1_000 + 7_300,
+        );
         assert_eq!(
             refresh_text(&rows, false),
             "vps  down  ssh: connect to host vps port 22: No route to host (last answer 2h ago, 1 items)\n"
@@ -441,7 +452,7 @@ mod tests {
             CommandOutput::ok(SNAP),
         );
         let names = ["nas".to_owned(), "vps".to_owned()];
-        let rows = refresh(&runner, &dir, &hosts(), &names, 1);
+        let rows = refresh(&runner, &dir, None, &hosts(), &names, 1);
         assert_eq!(rows[0].name, "nas");
         assert!(matches!(rows[0].state, Outcome::Down { last: None, .. }));
         assert!(matches!(rows[1].state, Outcome::Up { .. }));
