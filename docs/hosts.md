@@ -174,7 +174,9 @@ the host sent must be the shape of a Rex one (`rex/session:<id>`, with `window:<
 `block:<id>` after it for those), each id made of letters, digits and `_ . -`, or it
 is refused: a part that does not start as its kind of id, such as one starting with
 `-`, would be read by `rex` as an option. A tmux
-session of a host opened from Rex, and any open from zellij, say they are not built
+session of a host opened from Rex opens in a new window of that Rex, running the same
+`ssh -t … tmux new-session -A -s <name>` as in tmux (the host need not run Rex), and a
+name a shell could read as more is refused. Any open from zellij says it is not built
 yet. Rex needs a connected app to select in, and says so when there is none.
 
 ## `tde observe --host`
