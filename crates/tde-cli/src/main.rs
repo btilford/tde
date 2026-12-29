@@ -33,6 +33,7 @@ mod panes;
 mod peek;
 mod portal_hosts;
 mod portal_load;
+mod portal_open;
 mod project;
 mod push;
 mod rex_panes;

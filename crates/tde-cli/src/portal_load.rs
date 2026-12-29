@@ -17,8 +17,8 @@ use tde_adapters::fake::sample_startups;
 use tde_adapters::mux::{self, Binding, Env, MuxBridge, Startups};
 use tde_adapters::{Adapter as _, BoundedRunner, Fake, SystemRunner};
 use tde_core::{
-    Config, EntityKind, Graph, HostId, Item, ItemId, Marks, MuxActions, MuxKind, Profile,
-    ProfileFilter,
+    Config, EntityKind, Graph, HostId, Item, ItemId, Marks, MuxActions, MuxError, MuxKey, MuxKind,
+    Profile, ProfileFilter, Switched, Target, custom_actions::Prepared,
 };
 use tde_store::{Statuses, Timeouts};
 use tde_tui::portal_feed::{Part, PortalFeed, Source, Unanswered};
@@ -27,6 +27,7 @@ use tde_tui::worker::Fetch;
 use tde_tui::{Entries, NoMux, Portal, RecordingMux};
 
 use crate::portal_hosts::{self, Remote};
+use crate::portal_open::Opener;
 use crate::project::{self, MuxSlot, PersistedFrecency, Problems};
 use crate::stagger::Stagger;
 use crate::{FAKE_HISTORY, LocalRead, conversation, nav, read_local, unix_now};
@@ -71,6 +72,8 @@ pub(crate) struct Feed {
     /// The hosts of the config, each asked on its own worker. None for the sample
     /// and for a config without hosts.
     hosts: Vec<Remote>,
+    /// What Enter on a row of one of those hosts does.
+    opener: Opener,
     /// The sample's bookmark items, added once every source is in.
     sample_marks: Vec<Item>,
     /// The multiplexer's keys for the `?` menu, read once it answered.
@@ -297,6 +300,7 @@ impl Feed {
         feed.stores = conversation::stores();
         feed.frecency_path = project::frecency_path().ok();
         feed.hosts = portal_hosts::start(&config.hosts, tde_store::state_dir().ok(), &feed.host);
+        feed.opener = Opener::new(config.hosts.clone());
         feed
     }
 
@@ -318,6 +322,7 @@ impl Feed {
             history,
             projects,
             hosts: Vec::new(),
+            opener: Opener::new(tde_core::hosts::Hosts::new()),
             sample_marks: Vec::new(),
             keys: None,
             host,
@@ -674,6 +679,20 @@ impl PortalFeed for Feed {
     }
 
     fn mux(&mut self) -> &mut dyn MuxActions {
+        self
+    }
+
+    fn loading(&self) -> bool {
+        !self.items_in()
+            || portal_hosts::loading(&self.hosts)
+            || self.keys.as_ref().is_some_and(Fetch::busy)
+    }
+}
+
+impl Feed {
+    /// The multiplexer actions go to: the recorder of the sample, the bridge once
+    /// the multiplexer answered, or a stand-in that says why there is none.
+    fn inner(&mut self) -> &mut dyn MuxActions {
         if let Some(m) = self.fake_mux.as_mut() {
             return m;
         }
@@ -685,11 +704,70 @@ impl PortalFeed for Feed {
             None => &mut self.no_mux,
         }
     }
+}
 
-    fn loading(&self) -> bool {
-        !self.items_in()
-            || portal_hosts::loading(&self.hosts)
-            || self.keys.as_ref().is_some_and(Fetch::busy)
+/// The feed is what the portal's actions go to: a row of another host opens through
+/// ssh ([`crate::portal_open`]), anything else is the multiplexer's.
+impl MuxActions for Feed {
+    fn switch(&mut self, target: &Target) -> Result<Switched, MuxError> {
+        let hosts = &self.hosts;
+        if let Some(done) = self.opener.open(
+            target,
+            |name| portal_hosts::reach(hosts, name),
+            &self.env,
+            &self.host,
+            &SystemRunner,
+            &mut self.warnings,
+        ) {
+            return done;
+        }
+        self.inner().switch(target)
+    }
+    fn new_session(&mut self, target: &Target, name: &str) -> Result<Switched, MuxError> {
+        self.inner().new_session(target, name)
+    }
+    fn rename(&mut self, target: &Target, name: &str) -> Result<(), MuxError> {
+        self.inner().rename(target, name)
+    }
+    fn kill(&mut self, target: &Target) -> Result<(), MuxError> {
+        self.inner().kill(target)
+    }
+    fn refresh(&mut self, items: &[Item]) {
+        self.inner().refresh(items);
+    }
+    fn close_pane(&mut self, target: &Target) -> Result<(), MuxError> {
+        self.inner().close_pane(target)
+    }
+    fn send(&mut self, target: &Target, text: &str) -> Result<(), MuxError> {
+        self.inner().send(target, text)
+    }
+    fn type_keys(&mut self, target: &Target, text: &str) -> Result<(), MuxError> {
+        self.inner().type_keys(target, text)
+    }
+    /// As [`Feed::inner`] is chosen: the recorder of the sample, else the bridge. With
+    /// neither, what a stand-in says (it types nothing).
+    fn types_keys(&self) -> bool {
+        match (&self.fake_mux, &self.bridge) {
+            (Some(m), _) => m.types_keys(),
+            (None, Some(b)) => b.types_keys(),
+            (None, None) => false,
+        }
+    }
+    fn sends(&self) -> bool {
+        match (&self.fake_mux, &self.bridge) {
+            (Some(m), _) => m.sends(),
+            (None, Some(b)) => b.sends(),
+            (None, None) => true,
+        }
+    }
+    fn open(&mut self, action: &Prepared) -> Result<Switched, MuxError> {
+        self.inner().open(action)
+    }
+    fn keys(&mut self) -> Vec<MuxKey> {
+        self.inner().keys()
+    }
+    fn run_key(&mut self, key: &MuxKey) -> Result<(), MuxError> {
+        self.inner().run_key(key)
     }
 }
 
@@ -934,6 +1012,56 @@ mod tests {
         );
     }
 
+    /// Enter on a row of a host that did not answer says it is down, with no ssh and
+    /// no waiting; one that answered opens through ssh; a local row still goes to the
+    /// multiplexer.
+    #[test]
+    fn enter_on_a_remote_row_is_the_hosts_and_a_local_row_the_multiplexers() {
+        use crate::portal_hosts::{Answer, Remote};
+        let (mut feed, g) = gated_feed(DEADLINE);
+        let (section, host_tx) = gated::<Answer>("the host vps");
+        feed.hosts = vec![Remote::new("vps", None, section)];
+        let mut hosts = tde_core::hosts::Hosts::new();
+        hosts.insert("vps".to_owned(), tde_core::hosts::HostDef::default());
+        feed.opener = Opener::new(hosts);
+        feed.env = Env::default();
+        let mut portal = Portal::new(Entries::default(), tde_adapters::fake::FAKE_NOW);
+        answer(&g, Ok(Projects::default()));
+        let remote = Target {
+            id: ItemId::on_host(EntityKind::Session, &HostId::new("vps"), "tmux/deploys"),
+            name: "deploys".to_owned(),
+            path: None,
+        };
+        let local = Target {
+            id: ItemId::on_host(EntityKind::Session, &feed.host.clone(), "tmux/api"),
+            name: "api".to_owned(),
+            path: None,
+        };
+        // Not answered yet: said so, and the local row is the multiplexer's (still
+        // loading too, as nothing has answered).
+        let e = feed.mux().switch(&remote).expect_err("loading");
+        assert!(e.to_string().contains("has not answered yet"), "{e}");
+        assert!(matches!(
+            feed.mux().switch(&local),
+            Err(MuxError::StillLoading)
+        ));
+        host_tx
+            .send(Ok(Answer::Down {
+                why: "no answer in 2 s".to_owned(),
+                cache: None,
+            }))
+            .expect("send");
+        for _ in 0..400 {
+            feed.pump(&mut portal);
+            if !portal_hosts::loading(&feed.hosts) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let e = feed.mux().switch(&remote).expect_err("down");
+        assert_eq!(e.to_string(), "host vps is down: no answer in 2 s");
+    }
+
     /// Whichever source answers first, a cursor no one moved ends on the first
     /// row: the projects first put `api` there, then the sessions rank a blocked
     /// agent above it.
@@ -986,7 +1114,7 @@ mod tests {
             path: None,
         };
         let e = feed.mux().switch(&t).expect_err("still loading");
-        assert_eq!(e, tde_core::MuxError::StillLoading);
+        assert_eq!(e, MuxError::StillLoading);
         assert!(feed.loading());
     }
 
