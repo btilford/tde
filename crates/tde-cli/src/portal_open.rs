@@ -10,8 +10,12 @@
 //! - outside a multiplexer, by handing the terminal that command
 //!   ([`Switched::Attach`]), as a local switch does.
 //!
-//! Rex and zellij say they cannot yet. Only a session opens so far: a window, pane
-//! or agent of a host says to open its session.
+//! From inside Rex, a row of a host that runs Rex opens on that host's Rex server
+//! (`rex -S <label> do session.select …`), where `<label>` is the host's entry in
+//! `rex hosts`: the config's name for it, else its ssh target. A session, window or
+//! pane opens that way. zellij says it cannot yet, and so does a tmux session opened
+//! from Rex. Over ssh and tmux only a session opens: a window, pane or agent of a
+//! host says to open its session.
 //!
 //! What a host sends is data from another machine. The session's name goes into a
 //! command the host's shell reads and into a tmux window title, so only a plain name
@@ -20,12 +24,13 @@
 //! the ssh target follows `--`, and the title is built from the validated name with
 //! tmux's format characters escaped.
 
-use tde_adapters::Runner;
 use tde_adapters::mux::Env;
 use tde_adapters::mux::place::{tmux_argv, tmux_literal};
+use tde_adapters::mux::{Mux as _, Rex};
+use tde_adapters::{BoundedRunner, Runner};
 use tde_core::hosts::{Hosts, ssh_target};
 use tde_core::text::clean_line;
-use tde_core::{Attach, HostId, MuxError, Switched, Target, shell_line};
+use tde_core::{Attach, HostId, ItemId, MuxError, Profile, Switched, Target, shell_line};
 
 /// Whether a host of the config can be reached now, as the feed knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,10 +43,45 @@ pub(crate) enum Reach {
     Loading,
 }
 
+/// How long Rex may take to say which hosts it knows, or to select a session.
+const REX_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Rex, as opening a host's row needs it.
+pub(crate) trait RexReach {
+    /// The labels `rex hosts` lists.
+    fn labels(&self) -> Result<Vec<String>, String>;
+    /// Select the row `id` of `host` on the Rex server `label`.
+    fn select(&self, host: &str, label: &str, id: &ItemId) -> Result<(), String>;
+}
+
+/// [`RexReach`] through the `rex` CLI, each call bounded by [`REX_BUDGET`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LiveRex;
+
+impl RexReach for LiveRex {
+    fn labels(&self) -> Result<Vec<String>, String> {
+        tde_adapters::mux::rex::host_labels(&BoundedRunner::new(REX_BUDGET))
+            .map_err(|e| clean_line(&e.to_string()))
+    }
+
+    fn select(&self, host: &str, label: &str, id: &ItemId) -> Result<(), String> {
+        Rex::new(
+            BoundedRunner::new(REX_BUDGET),
+            HostId::new(host),
+            Profile::Personal,
+            Env::default(),
+        )
+        .on_server(label)
+        .switch(id)
+        .map(drop)
+        .map_err(|e| clean_line(&e.to_string()))
+    }
+}
+
 /// What Enter on a row of another host does.
-#[derive(Debug)]
 pub(crate) struct Opener {
     hosts: Hosts,
+    rex: Box<dyn RexReach>,
     /// The nested-tmux warning was given.
     warned: bool,
 }
@@ -56,9 +96,10 @@ enum Plan {
 }
 
 impl Opener {
-    pub(crate) const fn new(hosts: Hosts) -> Self {
+    pub(crate) fn new(hosts: Hosts, rex: Box<dyn RexReach>) -> Self {
         Self {
             hosts,
+            rex,
             warned: false,
         }
     }
@@ -107,6 +148,9 @@ impl Opener {
                 )));
             }
         }
+        if env.rex_session.is_some() {
+            return self.open_in_rex(row);
+        }
         let plan = plan(&self.hosts, row, env).map_err(MuxError::Unsupported)?;
         match plan {
             Plan::Attach(argv) => Ok(Switched::Attach(Attach::new(argv))),
@@ -133,6 +177,65 @@ impl Opener {
     }
 }
 
+impl Opener {
+    /// A row of a host that runs Rex, opened on that host's Rex server.
+    fn open_in_rex(&self, row: &Row<'_>) -> Result<Switched, MuxError> {
+        let Row { host, kind, key } = *row;
+        let unsupported = |why: String| MuxError::Unsupported(why);
+        if !rex_key(kind, key) {
+            return Err(unsupported(if key.starts_with("rex/") {
+                format!("{host}: only a session, window or pane of its Rex opens from here")
+            } else {
+                format!("{host}: this is not a Rex session: opening it from Rex is not built yet")
+            }));
+        }
+        let labels = self
+            .rex
+            .labels()
+            .map_err(|e| MuxError::Failed(format!("rex hosts: {e}")))?;
+        let target = ssh_target(&self.hosts, host);
+        let label = [host, target, target.rsplit('@').next().unwrap_or(target)]
+            .into_iter()
+            .find(|c| labels.iter().any(|l| l == c))
+            .ok_or_else(|| {
+                unsupported(format!(
+                    "{host} is not in `rex hosts`: add it to Rex, or open it from a shell"
+                ))
+            })?;
+        let id = ItemId::new(format!("{kind}:{host}:{key}"));
+        self.rex
+            .select(host, label, &id)
+            .map(|()| Switched::Done)
+            .map_err(|e| MuxError::Failed(format!("rex {label}: {e}")))
+    }
+}
+
+/// Whether `key` (`rex/<session>[/<window or block>]`) is one Rex can select on a
+/// server: each part is a Rex id of the kind it stands for (`session:`, `window:`,
+/// `block:`, then letters, digits and `_ . -`). The ids go to `rex` as arguments,
+/// some of them bare (`rex window focus <id>`), so a part that does not start as an
+/// id does, such as one that starts with `-`, would be read as an option.
+fn rex_key(kind: &str, key: &str) -> bool {
+    let Some(rest) = key.strip_prefix("rex/") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    let id = |part: &str, prefix: &str| {
+        part.strip_prefix(prefix).is_some_and(|tail| {
+            !tail.is_empty()
+                && tail
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        })
+    };
+    match (kind, parts.as_slice()) {
+        ("session", [s]) => id(s, "session:"),
+        ("window", [s, w]) => id(s, "session:") && id(w, "window:"),
+        ("pane", [s, b]) => id(s, "session:") && id(b, "block:"),
+        _ => false,
+    }
+}
+
 /// A row of a host, as its id and name say.
 struct Row<'a> {
     host: &'a str,
@@ -153,11 +256,6 @@ fn plan(hosts: &Hosts, row: &Row<'_>, env: &Env) -> Result<Plan, String> {
     let session = tmux_session(key).ok_or_else(|| {
         format!("{host}: this session is not one of its tmux: opening it is not built yet")
     })?;
-    if env.rex_session.is_some() {
-        return Err(format!(
-            "opening a session of {host} from Rex is not built yet"
-        ));
-    }
     if env.zellij.is_some() {
         return Err(format!(
             "opening a session of {host} from zellij is not built yet"
@@ -235,6 +333,182 @@ mod tests {
         }
     }
 
+    /// Rex as the tests have it: these `rex hosts` labels, and what was selected.
+    #[derive(Clone, Default)]
+    struct FakeRex {
+        labels: Vec<String>,
+        labels_fail: bool,
+        select_fail: bool,
+        calls: std::rc::Rc<RefCell<Vec<String>>>,
+    }
+
+    impl RexReach for FakeRex {
+        fn labels(&self) -> Result<Vec<String>, String> {
+            self.calls.borrow_mut().push("labels".to_owned());
+            if self.labels_fail {
+                return Err("no rex".to_owned());
+            }
+            Ok(self.labels.clone())
+        }
+
+        fn select(&self, host: &str, label: &str, id: &ItemId) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("{host}|{label}|{id}"));
+            if self.select_fail {
+                return Err("no app client".to_owned());
+            }
+            Ok(())
+        }
+    }
+
+    fn no_rex() -> Box<dyn RexReach> {
+        Box::new(FakeRex::default())
+    }
+
+    fn in_rex() -> Env {
+        Env {
+            rex_session: Some("session:01a2".to_owned()),
+            ..Env::default()
+        }
+    }
+
+    /// Open `id` from inside Rex, with `rex` as Rex, as the config's host `box`
+    /// (ssh target `deploy@box.example`).
+    fn open_in_rex(id: &str, rex: &FakeRex) -> Result<Switched, MuxError> {
+        let mut warnings = Vec::new();
+        Opener::new(hosts(), Box::new(rex.clone()))
+            .open(
+                &row(id),
+                |_| Some(Reach::Up),
+                &in_rex(),
+                &local(),
+                &Recorder::ok(),
+                &mut warnings,
+            )
+            .expect("handled")
+    }
+
+    fn rex_with(labels: &[&str]) -> FakeRex {
+        FakeRex {
+            labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+            ..FakeRex::default()
+        }
+    }
+
+    const RS: &str = "session:01a2-0001";
+
+    #[test]
+    fn from_rex_a_session_window_or_pane_opens_on_the_hosts_rex_server() {
+        for (id, want) in [
+            (
+                format!("session:box:rex/{RS}"),
+                format!("session:box:rex/{RS}"),
+            ),
+            (
+                format!("window:box:rex/{RS}/window:01a2-0012"),
+                format!("window:box:rex/{RS}/window:01a2-0012"),
+            ),
+            (
+                format!("pane:box:rex/{RS}/block:01a2-0121"),
+                format!("pane:box:rex/{RS}/block:01a2-0121"),
+            ),
+        ] {
+            let rex = rex_with(&["box"]);
+            assert_eq!(open_in_rex(&id, &rex).expect("opened"), Switched::Done);
+            assert_eq!(
+                *rex.calls.borrow(),
+                ["labels".to_owned(), format!("box|box|{want}")]
+            );
+        }
+    }
+
+    #[test]
+    fn the_rex_label_is_the_config_name_then_the_ssh_target_then_its_host_part() {
+        let id = format!("session:box:rex/{RS}");
+        for (labels, label) in [
+            (vec!["box", "deploy@box.example"], "box"),
+            (
+                vec!["deploy@box.example", "box.example"],
+                "deploy@box.example",
+            ),
+            (vec!["other", "box.example"], "box.example"),
+        ] {
+            let rex = rex_with(&labels);
+            assert_eq!(open_in_rex(&id, &rex).expect("opened"), Switched::Done);
+            assert_eq!(rex.calls.borrow()[1], format!("box|{label}|{id}"));
+        }
+    }
+
+    #[test]
+    fn a_host_rex_does_not_list_says_so_and_selects_nothing() {
+        let rex = rex_with(&["other"]);
+        let e = open_in_rex(&format!("session:box:rex/{RS}"), &rex)
+            .expect_err("unlisted")
+            .to_string();
+        assert!(e.contains("not in `rex hosts`"), "{e}");
+        assert_eq!(*rex.calls.borrow(), ["labels"]);
+    }
+
+    #[test]
+    fn rex_that_fails_to_list_or_to_select_says_so() {
+        let id = format!("session:box:rex/{RS}");
+        let mut rex = rex_with(&["box"]);
+        rex.labels_fail = true;
+        let e = open_in_rex(&id, &rex).expect_err("labels").to_string();
+        assert!(e.contains("rex hosts: no rex"), "{e}");
+        let mut rex = rex_with(&["box"]);
+        rex.select_fail = true;
+        let e = open_in_rex(&id, &rex).expect_err("select").to_string();
+        assert!(e.contains("rex box: no app client"), "{e}");
+    }
+
+    #[test]
+    fn from_rex_only_a_rex_row_of_the_expected_shape_opens_and_rex_is_not_asked_otherwise() {
+        for id in [
+            // A tmux session of the host, an agent, a project.
+            "session:box:tmux/work".to_owned(),
+            format!("agent:box:rex/{RS}/block:01a2-0121"),
+            // Shapes a host could send: extra parts, an empty part, odd characters.
+            format!("session:box:rex/{RS}/extra"),
+            "session:box:rex/".to_owned(),
+            "window:box:rex/s".to_owned(),
+            "session:box:rex/a b".to_owned(),
+            "session:box:rex/a=b".to_owned(),
+            "session:box:rex/a;b".to_owned(),
+            "session:box:rex/$(x)".to_owned(),
+            "pane:box:rex/s//b".to_owned(),
+            // A part that would be read as an option, or is not the id of its kind.
+            format!("window:box:rex/{RS}/-Sx"),
+            "pane:box:rex/-x/b".to_owned(),
+            format!("pane:box:rex/{RS}/-x"),
+            format!("pane:box:rex/{RS}/window:01a2-0012"),
+            format!("window:box:rex/{RS}/block:01a2-0121"),
+            "session:box:rex/-s".to_owned(),
+            "session:box:rex/session:".to_owned(),
+        ] {
+            let rex = rex_with(&["box"]);
+            assert!(open_in_rex(&id, &rex).is_err(), "{id}");
+            assert!(rex.calls.borrow().is_empty(), "{id}: asked Rex");
+        }
+    }
+
+    #[test]
+    fn a_down_host_is_down_from_rex_too() {
+        let rex = rex_with(&["box"]);
+        let mut warnings = Vec::new();
+        let got = Opener::new(hosts(), Box::new(rex.clone()))
+            .open(
+                &row(&format!("session:box:rex/{RS}")),
+                |_| Some(Reach::Down("no answer in 2 s".to_owned())),
+                &in_rex(),
+                &local(),
+                &Recorder::ok(),
+                &mut warnings,
+            )
+            .expect("handled");
+        assert!(got.expect_err("down").to_string().contains("is down"));
+        assert!(rex.calls.borrow().is_empty());
+    }
+
     fn hosts() -> Hosts {
         let mut h = Hosts::new();
         h.insert(
@@ -273,7 +547,8 @@ mod tests {
         runner: &Recorder,
     ) -> (Option<Result<Switched, MuxError>>, Vec<String>) {
         let mut warnings = Vec::new();
-        let r = Opener::new(hosts()).open(t, |_| reach, env, &local(), runner, &mut warnings);
+        let r =
+            Opener::new(hosts(), no_rex()).open(t, |_| reach, env, &local(), runner, &mut warnings);
         (r, warnings)
     }
 
@@ -284,7 +559,7 @@ mod tests {
         named_alike.insert("laptop".to_owned(), HostDef::default());
         let mut warnings = Vec::new();
         let r = Recorder::ok();
-        let got = Opener::new(named_alike).open(
+        let got = Opener::new(named_alike, no_rex()).open(
             &row("session:laptop:tmux/work"),
             |_| Some(Reach::Up),
             &in_tmux(),
@@ -333,7 +608,7 @@ mod tests {
     #[test]
     fn a_session_opens_in_a_new_tmux_window_over_ssh_and_warns_once() {
         let r = Recorder::ok();
-        let mut opener = Opener::new(hosts());
+        let mut opener = Opener::new(hosts(), no_rex());
         let mut warnings = Vec::new();
         for _ in 0..2 {
             let got = opener
@@ -419,7 +694,7 @@ mod tests {
         h.insert("a#(b);".to_owned(), HostDef::default());
         let r = Recorder::ok();
         let mut warnings = Vec::new();
-        let got = Opener::new(h)
+        let got = Opener::new(h, no_rex())
             .open(
                 &row("session:a#(b);:tmux/work"),
                 |_| Some(Reach::Up),

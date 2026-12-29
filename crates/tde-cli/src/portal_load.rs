@@ -27,7 +27,7 @@ use tde_tui::worker::Fetch;
 use tde_tui::{Entries, NoMux, Portal, RecordingMux};
 
 use crate::portal_hosts::{self, Remote};
-use crate::portal_open::Opener;
+use crate::portal_open::{LiveRex, Opener};
 use crate::project::{self, MuxSlot, PersistedFrecency, Problems};
 use crate::stagger::Stagger;
 use crate::{FAKE_HISTORY, LocalRead, conversation, nav, read_local, unix_now};
@@ -300,7 +300,7 @@ impl Feed {
         feed.stores = conversation::stores();
         feed.frecency_path = project::frecency_path().ok();
         feed.hosts = portal_hosts::start(&config.hosts, tde_store::state_dir().ok(), &feed.host);
-        feed.opener = Opener::new(config.hosts.clone());
+        feed.opener = Opener::new(config.hosts.clone(), Box::new(LiveRex));
         feed
     }
 
@@ -322,7 +322,7 @@ impl Feed {
             history,
             projects,
             hosts: Vec::new(),
-            opener: Opener::new(tde_core::hosts::Hosts::new()),
+            opener: Opener::new(tde_core::hosts::Hosts::new(), Box::new(LiveRex)),
             sample_marks: Vec::new(),
             keys: None,
             host,
@@ -1023,7 +1023,7 @@ mod tests {
         feed.hosts = vec![Remote::new("vps", None, section)];
         let mut hosts = tde_core::hosts::Hosts::new();
         hosts.insert("vps".to_owned(), tde_core::hosts::HostDef::default());
-        feed.opener = Opener::new(hosts);
+        feed.opener = Opener::new(hosts, Box::new(LiveRex));
         feed.env = Env::default();
         let mut portal = Portal::new(Entries::default(), tde_adapters::fake::FAKE_NOW);
         answer(&g, Ok(Projects::default()));
