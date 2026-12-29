@@ -196,7 +196,13 @@ pub fn lines(
         out.push(row(vec![Span::styled(p.clone(), look.state(State::Error))]));
     } else if !comp.is_empty() {
         if let Some(h) = &comp.header {
-            out.push(row(vec![Span::styled(h.clone(), look.muted())]));
+            // The spec and what it names; where that is too wide the spec stands
+            // alone, whole, rather than the sentence being cut.
+            let h = match h.split_once(" · ") {
+                Some((spec, _)) if h.width() > inner => spec,
+                _ => h,
+            };
+            out.push(row(vec![Span::styled(h.to_owned(), look.muted())]));
         }
         // The rows that fit above the input beside the header and the preview, and
         // the `N more` line when some are cut: the count it says is then true.
@@ -269,7 +275,9 @@ pub fn lines(
     let right = HINTS
         .iter()
         .map(|s| right_of(s))
-        .find(|r| cursor + width(r) < w)
+        // A column between the cursor and what is at the right: `"yes"█3 targets`
+        // read as one word.
+        .find(|r| cursor + 1 + width(r) < w)
         .unwrap_or_default();
     out.push(spread(input, right, w));
     for l in &mut out {
@@ -426,11 +434,7 @@ mod tests {
         // and `esc cancel` stay, and no hint is ever cut in half.
         for (line, w, keys) in [
             (":send @agents:b", 50, "tab complete · esc cancel"),
-            (
-                ":send @agents:blocked \"yes\"",
-                50,
-                "2 targets · esc cancel",
-            ),
+            (":send @agents:blocked \"yes\"", 50, "2 targets"),
             (":send @agents:blocked \"yes please\"", 50, "2 targets"),
         ] {
             let got = draw(line, w);
@@ -461,10 +465,7 @@ mod tests {
         assert_eq!(usize::from(x), line.chars().count());
         let bottom: String = (0..50).map(|i| buf[(i, 9)].symbol().to_owned()).collect();
         assert!(bottom.starts_with(line), "{bottom}");
-        assert!(
-            bottom.trim_end().ends_with("2 targets · esc cancel"),
-            "{bottom}"
-        );
+        assert!(bottom.trim_end().ends_with("2 targets"), "{bottom}");
     }
 
     #[test]
@@ -614,6 +615,28 @@ mod tests {
             rows[1].contains("api-gateway-tests claude"),
             "{:?}",
             rows[1]
+        );
+    }
+
+    #[test]
+    fn a_count_never_sits_against_the_cursor_and_a_wide_header_is_not_cut() {
+        // `:send @agents:blocked "yes"` is 27 columns: the count fits at 50 only
+        // with a column to spare once `esc cancel` is dropped.
+        let got = draw(":send @agents:blocked \"yes\"", 50);
+        let input = got.last().expect("the input");
+        assert!(input.contains("\"yes\" "), "{input:?}");
+        assert!(!input.contains("\"yes\"2"), "{input:?}");
+        let at = input.find("2 targets").expect("the count");
+        assert!(
+            input[..at].ends_with("  "),
+            "two spaces before it: {input:?}"
+        );
+        // The header is 49 columns long: at 40 it stands as the spec alone, not cut.
+        let got = draw(":send @agents:blocked \"yes\"", 40);
+        assert!(got[1].contains("@agents:blocked"), "{got:#?}");
+        assert!(
+            !got[1].contains('…') && !got[1].contains("sends to"),
+            "{got:#?}"
         );
     }
 

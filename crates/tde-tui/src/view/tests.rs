@@ -1663,6 +1663,30 @@ fn chips_and_esc_survive_with_a_preview_at_80_and_50() {
 }
 
 #[test]
+fn the_list_keeps_its_more_line_above_the_command_lines_completion() {
+    // The completion stands on rows the list gives up: the list's own `… N more`
+    // line is not drawn over.
+    for (w, h) in [(50, 24), (80, 24)] {
+        let mut p = personal();
+        let before = draw(&mut p, w, h);
+        let (_, more) = line_with(&before, " more");
+        assert!(more.contains("   … "), "{w}: {more}");
+        p.handle(Key::Esc);
+        p.handle(Key::Char(':'));
+        type_str(&mut p, "se");
+        let screen = draw(&mut p, w, h);
+        let (at, verbs) = line_with(&screen, ":send");
+        assert!(verbs.contains(":send"), "{w}: {}", screen.join("\n"));
+        let (more_at, more) = line_with(&screen, "   … ");
+        assert!(more.contains(" more"), "{w}: {}", screen.join("\n"));
+        assert!(more_at < at, "{w}: the list ends above the completion");
+        // The status row under it, a host still loading, stays too.
+        let (load_at, _) = line_with(&screen, ": loading…");
+        assert!(load_at < at, "{w}: {}", screen.join("\n"));
+    }
+}
+
+#[test]
 fn cut_rows_say_how_many_more_and_a_short_preview_gives_the_list_its_lines() {
     // No preview: the rich list at 50x24 cuts rows and says how many.
     let mut p = personal();

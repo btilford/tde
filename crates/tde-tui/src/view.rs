@@ -761,12 +761,31 @@ pub fn render(
         Some(Overlay::Actions { .. } | Overlay::Confirm(_) | Overlay::Overwrite { .. })
     );
     let help = matches!(overlay, Some(Overlay::Help { .. }));
+    // The `:` line's completion stands on the rows above the mode line, at most
+    // six (three when narrow) (P4). Where the list is laid out with it (the usual
+    // case) the list gives up those rows, so its own last rows (`… N more`, the
+    // hosts still loading) stay in sight; the list keeps at least four rows.
+    let list_layout = !history && !card && !help;
+    let cmd_rows: Vec<Vec<Span<'static>>> = portal
+        .cmd_line()
+        .map(|edit| {
+            let comp = crate::cmdline::complete(edit.text(), &portal.cmd_ctx());
+            let said = crate::cmdline_view::Said::default();
+            let rows = crate::cmdline_view::above(edit, &comp, &said, look, iw, portal.now());
+            let room = if list_layout {
+                (h - 6).saturating_sub(4)
+            } else {
+                h.saturating_sub(6)
+            };
+            rows[rows.len().saturating_sub(room)..].to_vec()
+        })
+        .unwrap_or_default();
     let mut search_y = 3;
     let mut help_cursor = None;
-    if !history && !card && !help {
+    if list_layout {
         // The preview layouts (decision 34): the search line may sit under the
         // preview, so the whole region is laid out together.
-        let region = h - 6;
+        let region = h - 6 - cmd_rows.len();
         let (lines, at) = arranged(portal, look, area, iw, region, search, status);
         search_y = 3 + at;
         for y in 0..region {
@@ -893,17 +912,8 @@ pub fn render(
         }
     }
 
-    // The `:` line's completion stands on the rows above the mode line, at most
-    // six (three when narrow) and never above the list (P4).
-    if let Some(edit) = portal.cmd_line() {
-        let comp = crate::cmdline::complete(edit.text(), &portal.cmd_ctx());
-        let said = crate::cmdline_view::Said::default();
-        let rows = crate::cmdline_view::above(edit, &comp, &said, look, iw, portal.now());
-        let room = h.saturating_sub(3 + 3);
-        let rows = &rows[rows.len().saturating_sub(room)..];
-        for (i, l) in rows.iter().enumerate() {
-            put(h - 3 - rows.len() + i, l.clone(), buf);
-        }
+    for (i, l) in cmd_rows.iter().enumerate() {
+        put(h - 3 - cmd_rows.len() + i, l.clone(), buf);
     }
     rule(h - 3, "├", "─", "┤", border, buf);
     let (mode, prompt_x) = mode_line(portal, look, iw);
