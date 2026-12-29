@@ -20,12 +20,12 @@ use tde_core::custom_actions::binds::{Scope, Surface as MenuSurface};
 use tde_core::daterange::{Date, WeekStart, Zone};
 use tde_core::history::{self, Grouping, HistoryConfig, Sort};
 use tde_core::history_state::{self, Change as HistoryChange, HistoryMarks};
-use tde_core::{BookmarksPane, EntityKind, ItemId, Marks, MuxKey, PreviewConfig, Target};
+use tde_core::{BookmarksPane, EntityKind, HostId, ItemId, Marks, MuxKey, PreviewConfig, Target};
 
 use crate::cmdline::{self, Surface};
 use crate::cycle::{Cycle, Dir};
 use crate::datepicker::{DatePicker, Outcome as PickOutcome};
-use crate::entry::{Entries, Entry, RowKind};
+use crate::entry::{Entries, Entry, HostStatus, RowKind};
 use crate::history::HistoryState;
 use crate::keys::{Action, Context, Group, Key, Keymap, Lookup, format_keys};
 use crate::mode::Mode;
@@ -114,6 +114,9 @@ pub enum Request {
         /// What it answers, for the mode line: `claude in api-refactor: yes`.
         what: String,
     },
+    /// Ask these hosts again, now: the feed starts each one's read over, and the
+    /// portal stays open.
+    RetryHosts(Vec<HostId>),
     /// Copy `text` to the clipboard; `what` names it for the mode line.
     Copy {
         /// What to copy.
@@ -1318,6 +1321,26 @@ impl Portal {
         self.requery();
     }
 
+    /// The hosts `C-r` asks again: the one the cursor row is on, when it is a host
+    /// other than this machine, else every host that is down.
+    fn hosts_to_retry(&self) -> Vec<HostId> {
+        let remote = |h: &HostId| {
+            self.entries
+                .hosts
+                .iter()
+                .any(|i| &i.id == h && i.status != HostStatus::Local)
+        };
+        if let Some(e) = self.cursor_entry()
+            && remote(&e.host)
+        {
+            return vec![e.host.clone()];
+        }
+        self.entries
+            .hosts_with(HostStatus::Down)
+            .map(|h| h.id.clone())
+            .collect()
+    }
+
     fn cursor_entry(&self) -> Option<&Entry> {
         self.order.get(self.cursor).map(|&i| &self.entries.rows[i])
     }
@@ -1594,6 +1617,14 @@ impl Portal {
                         Outcome::Continue
                     }
                 };
+            }
+            Action::RetryHosts => {
+                let hosts = self.hosts_to_retry();
+                if hosts.is_empty() {
+                    self.flash = Some("no host to ask again".to_owned());
+                } else {
+                    return Outcome::Run(Request::RetryHosts(hosts));
+                }
             }
             Action::Kill => {
                 let t = self.kill_targets();

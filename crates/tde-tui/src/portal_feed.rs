@@ -125,6 +125,12 @@ pub trait PortalFeed {
     fn mux(&mut self) -> &mut dyn MuxActions;
     /// Whether a source is still out: the loop then wakes to pump it.
     fn loading(&self) -> bool;
+    /// Ask these hosts again, now. Says what it did, for the mode line. Nothing to
+    /// do by default: a feed with no hosts.
+    fn retry_hosts(&mut self, hosts: &[tde_core::HostId]) -> String {
+        let _ = hosts;
+        String::new()
+    }
 }
 
 /// A feed with everything there from the start: the portal given its rows whole.

@@ -103,6 +103,9 @@ pub(crate) struct Feed {
     previews: Option<MuxSlot>,
     stores: Option<tde_adapters::conversations::Stores>,
     warnings: Vec<String>,
+    /// Hosts were asked again since the last pump: their rows change (loading again)
+    /// though no answer has come, so the rows are built again.
+    retried: bool,
     /// Whether the parts have been handed to the portal once (the first frame).
     parts_shown: bool,
     /// The sources shown as past their deadline.
@@ -344,6 +347,7 @@ impl Feed {
             previews: None,
             stores: None,
             warnings: Vec::new(),
+            retried: false,
             parts_shown: false,
             stalled: Vec::new(),
         }
@@ -612,6 +616,9 @@ impl PortalFeed for Feed {
         if portal_hosts::poll(&mut self.hosts, &mut self.warnings) {
             changed = true;
         }
+        if std::mem::take(&mut self.retried) {
+            changed = true;
+        }
         let stalled = self.stalled_now();
         if stalled != self.stalled {
             self.stalled = stalled;
@@ -686,6 +693,19 @@ impl PortalFeed for Feed {
         !self.items_in()
             || portal_hosts::loading(&self.hosts)
             || self.keys.as_ref().is_some_and(Fetch::busy)
+    }
+
+    fn retry_hosts(&mut self, hosts: &[HostId]) -> String {
+        let names = hosts
+            .iter()
+            .map(HostId::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if portal_hosts::retry(&mut self.hosts, hosts) == 0 {
+            return format!("{names}: already being asked");
+        }
+        self.retried = true;
+        format!("asking {names} again")
     }
 }
 
@@ -1010,6 +1030,64 @@ mod tests {
             feed.warnings(),
             ["host vps: no answer in 2 s (showing what was kept)"]
         );
+    }
+
+    /// `C-r` asks a host again: one that was down shows its kept rows as loading
+    /// while it is asked, then what it says; why it failed is said again when it
+    /// fails again; one whose read is out is left to it.
+    #[test]
+    fn a_host_asked_again_loads_from_its_cache_and_says_why_again_if_it_fails_again() {
+        use crate::portal_hosts::{Answer, Remote};
+        let (mut feed, g) = gated_feed(DEADLINE);
+        let (section, host_tx) = gated::<Answer>("the host vps");
+        let at = tde_adapters::fake::FAKE_NOW - 7_300;
+        feed.hosts = vec![Remote::new("vps", Some((host_snapshot(), at)), section)];
+        let mut portal = Portal::new(Entries::default(), tde_adapters::fake::FAKE_NOW);
+        answer(&g, Ok(Projects::default()));
+        let is = |p: &Portal, status| {
+            p.entries()
+                .hosts_with(status)
+                .any(|h| h.id == HostId::new("vps"))
+        };
+        let down = || Answer::Down {
+            why: "no answer in 2 s".to_owned(),
+            cache: Some((host_snapshot(), at)),
+        };
+        host_tx.send(Ok(down())).expect("send");
+        pump_until(&mut feed, &mut portal, |p| is(p, tde_tui::HostStatus::Down));
+        let vps = [HostId::new("vps")];
+        // While its first read is out it cannot be asked again.
+        assert_eq!(feed.retry_hosts(&vps), "asking vps again");
+        assert_eq!(feed.retry_hosts(&vps), "vps: already being asked");
+        assert!(feed.loading(), "the loop keeps pumping for it");
+        feed.pump(&mut portal);
+        assert!(
+            !is(&portal, tde_tui::HostStatus::Down),
+            "no longer shown down while it is asked"
+        );
+        let row = portal
+            .entries()
+            .rows
+            .iter()
+            .find(|r| r.name == "deploys")
+            .expect("the kept row stays");
+        assert_eq!(row.host_status, tde_tui::HostStatus::Loading);
+        // It fails again: down again, and said again.
+        host_tx.send(Ok(down())).expect("send");
+        pump_until(&mut feed, &mut portal, |p| is(p, tde_tui::HostStatus::Down));
+        assert_eq!(
+            feed.warnings(),
+            [
+                "host vps: no answer in 2 s (showing what was kept)",
+                "host vps: no answer in 2 s (showing what was kept)"
+            ]
+        );
+        // And once more, it answers.
+        assert_eq!(feed.retry_hosts(&vps), "asking vps again");
+        host_tx.send(Ok(Answer::Up(host_snapshot()))).expect("send");
+        pump_until(&mut feed, &mut portal, |p| is(p, tde_tui::HostStatus::Up));
+        assert!(feed.warnings().is_empty(), "an answer says nothing");
+        assert!(!feed.loading());
     }
 
     /// Enter on a row of a host that did not answer says it is down, with no ssh and

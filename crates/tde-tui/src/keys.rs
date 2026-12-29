@@ -252,6 +252,7 @@ actions! {
     Help => "tde:keys", Portal, "all keys, searchable";
     TogglePreview => "tde:preview", Portal, "show or hide the preview";
     Back => "tde:back", Portal, "leave visual, clear the selection, then close";
+    RetryHosts => "tde:retry-hosts", Portal, "ask the host under the cursor again, or every host that is down";
     Quit => "tde:close", Portal, "close";
 }
 
