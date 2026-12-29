@@ -19,6 +19,7 @@ mod feed;
 mod hook;
 mod hook_tde;
 mod host;
+mod host_install;
 mod install_check;
 mod keys_menu;
 mod layout;

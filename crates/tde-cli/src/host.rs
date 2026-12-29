@@ -21,6 +21,8 @@ use tde_core::model::Profile;
 use tde_core::observe::ago;
 use tde_store::remote as kept;
 
+use crate::host_install as install;
+
 #[derive(Debug, Subcommand)]
 pub enum HostCommand {
     /// List this machine and the hosts in the config.
@@ -31,6 +33,18 @@ pub enum HostCommand {
     /// Ask hosts over ssh for their items and keep the answer. A host that does not
     /// answer in 2 s is reported down, with the age of its last answer.
     Refresh(RefreshArgs),
+    /// Put this `tde` on a host over ssh, in `~/.local/bin`, or upgrade the one
+    /// there. Only a host of the same system and architecture as this machine has a
+    /// build to install; there is no release pipeline yet.
+    Install(InstallArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct InstallArgs {
+    /// The host to install on, by the name `tde host list` shows. A name the config
+    /// lacks is handed to ssh as it is.
+    #[arg(value_name = "HOST")]
+    host: String,
 }
 
 #[derive(Debug, Args)]
@@ -75,6 +89,7 @@ pub fn run(cmd: &HostCommand, config: &Config) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         HostCommand::Refresh(args) => refresh_cmd(args, config),
+        HostCommand::Install(args) => install_cmd(args, config),
         HostCommand::Import(ImportCommand::Ssh(args)) => {
             let home = dirs::home_dir();
             let file = match (&args.file, &home) {
@@ -100,6 +115,38 @@ pub fn run(cmd: &HostCommand, config: &Config) -> Result<ExitCode> {
             }
             crate::emit(&yaml)?;
             Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// `tde host install`: put this binary on a host, and say what came of it.
+fn install_cmd(args: &InstallArgs, config: &Config) -> Result<ExitCode> {
+    let name = args.host.as_str();
+    let target = ssh_target(&config.hosts, name);
+    // A configured target was checked when the config was read; one handed over as
+    // typed is checked here, since scp reads `host:path` and ssh reads a leading `-`.
+    if target.is_empty()
+        || target.starts_with('-')
+        || target.contains(|c: char| c.is_whitespace() || c.is_control() || c == ':')
+    {
+        anyhow::bail!("tde host install: `{name}` is not a host name ssh can be handed");
+    }
+    let Some(here) = install::Target::here() else {
+        anyhow::bail!("tde host install: there is no build to install for this system");
+    };
+    let exe = std::env::current_exe().context("tde host install: cannot find this binary")?;
+    let version = format!("tde {}", env!("CARGO_PKG_VERSION"));
+    let state = tde_store::state_dir()?;
+    let reuse = remote::reuse_dir(&state);
+    let runner = BoundedRunner::within(std::time::Duration::from_secs(120));
+    match install::install(&runner, target, &exe, &here, &version, reuse.as_deref()) {
+        Ok(done) => {
+            crate::emit(&install::report(name, &done))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(why) => {
+            eprintln!("tde host install: {why}");
+            Ok(ExitCode::FAILURE)
         }
     }
 }
