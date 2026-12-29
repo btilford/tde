@@ -70,6 +70,19 @@ dropped, and an agent's last message and a pane's title are cleared before the f
 is written, and a git remote loses the user and password of its URL. A host on another `tde-proto` version is named with both versions
 (`tde-proto version 2 on the host, 1 here`) and not read.
 
+
+### One connection per host
+
+ssh keeps one connection per host open (`ControlMaster=auto`, `ControlPersist=60`),
+so the next ask of a host, from this process or another, is a command on a
+connection that is already there and not a new handshake. The sockets live in
+`<state dir>/ssh`, a directory tde makes private (`0700`). It is not used, and ssh
+connects each time as before, when it cannot be trusted: it is a link, group or others
+can reach it, another user owns it, its path has a space or `%` in it, or it is too
+long to leave room for a socket's name (about 60 characters). The connection closes by
+itself a minute after the last ask. Your `~/.ssh/config` is not touched, and a
+`ControlPath` of your own for a host is overridden for tde's asks only.
+
 ## In the portal
 
 `tde portal` asks each host of the config on its own worker, as it opens, and shows
@@ -153,6 +166,5 @@ yet. Rex needs a connected app to select in, and says so when there is none.
 that is not configured passes through as an ssh alias, as before. The last list kept
 for a down host is per ssh target, so the name and the target share it.
 
-Not here yet: `import rex` (Rex has no host listing the importer can read), one ssh
-connection kept open per host (`ControlMaster`), and any use of the kept snapshots by
-the dashboard or `tde snapshot`. In the portal, the screenshots are not here yet.
+Not here yet: `import rex` (Rex has no host listing the importer can read), and any use of
+the kept snapshots by the dashboard or `tde snapshot`. In the portal, the screenshots are not here yet.

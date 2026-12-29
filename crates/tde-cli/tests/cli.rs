@@ -328,6 +328,72 @@ fn host_refresh_keeps_a_hosts_snapshot_and_reports_a_down_one() {
     assert_eq!(kept.len(), 1, "only the host that answered is kept");
 }
 
+/// `tde host refresh` has ssh keep one connection per host, in a private directory
+/// under the state directory: the options come before `--`, and nothing is asked of
+/// ssh about it when the state directory cannot hold a socket.
+#[test]
+#[cfg(unix)]
+fn host_refresh_has_ssh_keep_one_connection_per_host_in_a_private_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("host-reuse");
+    let cfg = dir.join("config.yaml");
+    std::fs::write(&cfg, "hosts:\n  vps: {ssh: 'me@vps.example.com'}\n").expect("write");
+    let bin_dir = dir.join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("bin dir");
+    let log = dir.join("ssh.args");
+    let ssh = bin_dir.join("ssh");
+    std::fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\necho 'ssh: connect to host vps port 22: Connection refused' >&2\nexit 255\n",
+            log.display()
+        ),
+    )
+    .expect("write ssh");
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    // A short state directory: a socket's path may not pass 104 characters.
+    let state = std::path::PathBuf::from(format!("/tmp/tde-r{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&state);
+    std::fs::create_dir_all(&state).expect("state");
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    let run = |state: &std::path::Path| {
+        bin()
+            .args(["--config", cfg.to_str().expect("utf-8 path")])
+            .args(["host", "refresh"])
+            .env("PATH", &path)
+            .env("TDE_STATE_DIR", state)
+            .env_remove("TDE_CONFIG")
+            .output()
+            .expect("run tde")
+    };
+    let o = run(&state);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let args = std::fs::read_to_string(&log).unwrap_or_default();
+    let expect = format!(
+        "-o ControlMaster=auto -o ControlPersist=60 -o ControlPath={}/ssh/%C -- me@vps.example.com",
+        state.display()
+    );
+    assert!(args.contains(&expect), "{args}");
+    let mode = std::fs::metadata(state.join("ssh"))
+        .expect("made")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let _ = std::fs::remove_dir_all(&state);
+    // A state directory too long for a socket: ssh is not asked to keep anything.
+    std::fs::remove_file(&log).expect("fresh log");
+    let long = dir.join("s".repeat(70));
+    std::fs::create_dir_all(&long).expect("long");
+    let _ = run(&long);
+    let args = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(!args.is_empty() && !args.contains("Control"), "{args}");
+}
+
 /// A host whose ssh hangs is reported down at the 2 s budget, and hosts are asked at
 /// once: three hung hosts take one budget, not three.
 #[test]

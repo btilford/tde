@@ -22,8 +22,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tde_adapters::BoundedRunner;
 use tde_adapters::remote::{self, Fetched};
+use tde_adapters::{BoundedRunner, Runner};
 use tde_core::hosts::{Hosts, ssh_target};
 use tde_core::text::clean_line;
 use tde_core::text::is_clean;
@@ -108,7 +108,10 @@ pub(crate) fn start(hosts: &Hosts, state: Option<PathBuf>, local: &HostId) -> Ve
             let (dir, local) = (state.clone(), local.clone());
             let section = Section::new(
                 format!("the host {name}"),
-                move || Ok(ask(dir.as_deref(), &target, &local, &asked)),
+                move || {
+                    let runner = BoundedRunner::new(remote::BUDGET);
+                    Ok(ask(&runner, dir.as_deref(), &target, &local, &asked))
+                },
                 DEADLINE,
             );
             Remote::new(name, cache, section)
@@ -131,13 +134,20 @@ fn load_cache(
 
 /// Ask `target`: what it says is kept; when it says nothing, what was kept comes
 /// back instead.
-fn ask(state: Option<&std::path::Path>, target: &str, local: &HostId, asked: &HostId) -> Answer {
-    let runner = BoundedRunner::new(remote::BUDGET);
+fn ask(
+    runner: &dyn Runner,
+    state: Option<&std::path::Path>,
+    target: &str,
+    local: &HostId,
+    asked: &HostId,
+) -> Answer {
     let down = |why: String| Answer::Down {
         why,
         cache: load_cache(state, target, local, asked),
     };
-    match remote::fetch(&runner, target, Profile::Personal) {
+    // One connection per host, kept in tde's own state directory, when there is one.
+    let reuse = state.and_then(remote::reuse_dir);
+    match remote::fetch(runner, target, Profile::Personal, reuse.as_deref()) {
         Fetched::Up { snapshot, .. } => {
             // Nothing that fails the check is shown or kept.
             if let Err(why) = adapt(&snapshot, None, None, local, asked, &HashSet::new()) {
@@ -813,5 +823,33 @@ mod tests {
         let shown = items(&remotes, &HashSet::new(), &local());
         let ids: HashSet<_> = shown.iter().map(|i| i.id.clone()).collect();
         assert_eq!(ids.len(), shown.len(), "no id twice");
+    }
+
+    /// The ask goes over a kept connection when the state directory can hold one,
+    /// and is kept either way.
+    #[test]
+    #[cfg(unix)]
+    fn a_host_is_asked_over_a_kept_connection_in_the_state_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        use tde_adapters::{CommandOutput, FixtureRunner};
+        let state = std::path::PathBuf::from(format!("/tmp/tde-h{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).expect("state");
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let snap = serde_json::to_string(&snapshot()).expect("json");
+        let key = |dir: Option<&std::path::Path>| {
+            let (p, a) = remote::ssh_command("vps.example", "tde snapshot --json", dir);
+            std::iter::once(p).chain(a).collect::<Vec<_>>().join(" ")
+        };
+        let kept_dir = state.join("ssh");
+        let runner =
+            FixtureRunner::default().with(&key(Some(&kept_dir)), CommandOutput::ok(snap.clone()));
+        let got = ask(&runner, Some(&state), "vps.example", &local(), &asked());
+        assert!(matches!(got, Answer::Up(_)), "{got:?}");
+        // With no state directory there is nowhere to keep one: plain ssh.
+        let runner = FixtureRunner::default().with(&key(None), CommandOutput::ok(snap));
+        let got = ask(&runner, None, "vps.example", &local(), &asked());
+        assert!(matches!(got, Answer::Up(_)), "{got:?}");
+        let _ = std::fs::remove_dir_all(&state);
     }
 }

@@ -9,7 +9,13 @@
 //! ssh never asks for a password or a host key (`BatchMode`), since nothing here
 //! owns a terminal. `--` ends ssh's options before the host, so a name can never
 //! be read as one (the config refuses a leading `-` too).
+//!
+//! Given a private directory ([`reuse_dir`]), ssh keeps one connection per host open
+//! (`ControlMaster=auto`, `ControlPersist`): the next ask, of the same host, from
+//! this process or another, is a command on a connection that is already there, not
+//! a new handshake. Without one it connects each time, as it did.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tde_core::text::clean_line;
@@ -24,6 +30,14 @@ pub const BUDGET: Duration = Duration::from_secs(2);
 
 /// How long ssh may take to connect, in seconds: the same budget.
 const CONNECT_TIMEOUT: &str = "ConnectTimeout=2";
+
+/// How long ssh keeps a connection open with no command on it, in seconds: long
+/// enough for the next refresh or portal, short enough to leave nothing behind.
+const PERSIST: &str = "ControlPersist=60";
+
+/// The longest directory that leaves room for ssh's socket name (`%C`, 40
+/// characters) under the 104 a unix socket path may hold.
+const MAX_REUSE_DIR: usize = 60;
 
 /// What a host would not say, as the empty state shows it.
 const NO_ANSWER: &str = "no answer in 2 s";
@@ -55,27 +69,63 @@ pub enum Fetched {
     Down(String),
 }
 
-/// The program and arguments that run `remote` on `host`.
-fn ssh_argv(host: &str, remote: &str) -> (String, Vec<String>) {
-    (
-        "ssh".to_owned(),
-        [
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            CONNECT_TIMEOUT,
-            "--",
-            host,
-            remote,
-        ]
+/// The directory ssh keeps its connections in, under tde's state directory `state`:
+/// `<state>/ssh`, made private (`0700`) if it is not there. `None` when it cannot be
+/// trusted, and ssh then connects each time: a directory that is not a plain
+/// directory of ours (a link, group or world access, another owner), a path ssh
+/// would misread in `ControlPath` (a `%` or white space) or that leaves no room for
+/// a socket's name, or a system that is not unix.
+pub fn reuse_dir(state: &Path) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        let dir = state.join("ssh");
+        let text = dir.to_str()?;
+        if text.len() > MAX_REUSE_DIR || text.contains('%') || text.contains(char::is_whitespace) {
+            return None;
+        }
+        if std::fs::symlink_metadata(&dir).is_err() {
+            std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+        }
+        let meta = std::fs::symlink_metadata(&dir).ok()?;
+        let ours = std::fs::metadata(state).ok()?.uid();
+        (meta.is_dir() && meta.mode() & 0o077 == 0 && meta.uid() == ours).then_some(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = state;
+        None
+    }
+}
+
+/// The program and arguments that run `remote` on `host`, over the connections in
+/// `reuse` ([`reuse_dir`]) when there is a directory for them. Public so a test can
+/// name the command a fixture answers.
+#[doc(hidden)]
+pub fn ssh_command(host: &str, remote: &str, reuse: Option<&Path>) -> (String, Vec<String>) {
+    ssh_argv(host, remote, reuse)
+}
+
+fn ssh_argv(host: &str, remote: &str, reuse: Option<&Path>) -> (String, Vec<String>) {
+    let mut args: Vec<String> = ["-o", "BatchMode=yes", "-o", CONNECT_TIMEOUT]
         .map(str::to_owned)
-        .to_vec(),
-    )
+        .into();
+    if let Some(dir) = reuse {
+        args.extend(["-o", "ControlMaster=auto", "-o", PERSIST].map(str::to_owned));
+        args.extend(["-o".to_owned(), format!("ControlPath={}/%C", dir.display())]);
+    }
+    args.extend(["--", host, remote].map(str::to_owned));
+    ("ssh".to_owned(), args)
 }
 
 /// Run `remote` on `host`: `Err` is why it could not be asked, on one line.
-fn ask(runner: &dyn Runner, host: &str, remote: &str) -> Result<CommandOutput, String> {
-    let (program, args) = ssh_argv(host, remote);
+fn ask(
+    runner: &dyn Runner,
+    host: &str,
+    remote: &str,
+    reuse: Option<&Path>,
+) -> Result<CommandOutput, String> {
+    let (program, args) = ssh_argv(host, remote, reuse);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     runner.run(&program, &args).map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
@@ -102,9 +152,10 @@ fn failure(program: &str, out: &CommandOutput) -> String {
 
 /// Ask `host` (as ssh names it) for its items, which carry `profile` when it has
 /// to make them up (the tmux way). `tde snapshot --json` first; a host that has no
-/// `tde` is asked for its tmux sessions.
-pub fn fetch(runner: &dyn Runner, host: &str, profile: Profile) -> Fetched {
-    let out = match ask(runner, host, "tde snapshot --json") {
+/// `tde` is asked for its tmux sessions. `reuse` is where ssh keeps connections
+/// ([`reuse_dir`]), if anywhere.
+pub fn fetch(runner: &dyn Runner, host: &str, profile: Profile, reuse: Option<&Path>) -> Fetched {
+    let out = match ask(runner, host, "tde snapshot --json", reuse) {
         Ok(out) => out,
         Err(why) => return Fetched::Down(why),
     };
@@ -116,7 +167,7 @@ pub fn fetch(runner: &dyn Runner, host: &str, profile: Profile) -> Fetched {
             },
             Err(why) => Fetched::Down(why),
         },
-        Some(NOT_FOUND) => via_tmux(runner, host, profile),
+        Some(NOT_FOUND) => via_tmux(runner, host, profile, reuse),
         _ => Fetched::Down(failure("ssh", &out)),
     }
 }
@@ -142,9 +193,9 @@ fn read_snapshot(text: &str) -> Result<Snapshot, String> {
 
 /// The sessions of tmux on `host`, as items under the host. The format puts the
 /// attached count first, so a name with a `:` in it stays whole.
-fn via_tmux(runner: &dyn Runner, host: &str, profile: Profile) -> Fetched {
+fn via_tmux(runner: &dyn Runner, host: &str, profile: Profile, reuse: Option<&Path>) -> Fetched {
     let remote = "tmux list-sessions -F '#{session_attached}:#{session_name}'";
-    let out = match ask(runner, host, remote) {
+    let out = match ask(runner, host, remote, reuse) {
         Ok(out) => out,
         Err(why) => return Fetched::Down(why),
     };
@@ -212,7 +263,7 @@ mod tests {
     const SNAP: &str = r#"{"version":1,"items":[{"id":"host:laptop","name":"laptop","host":"laptop","profile":"personal","kind":"host","local":true}]}"#;
 
     fn key(remote: &str) -> String {
-        let (program, args) = ssh_argv("my-host", remote);
+        let (program, args) = ssh_argv("my-host", remote, None);
         std::iter::once(program)
             .chain(args)
             .collect::<Vec<_>>()
@@ -242,7 +293,7 @@ mod tests {
 
     #[test]
     fn ssh_ends_its_options_before_the_host_and_never_asks_a_question() {
-        let (program, args) = ssh_argv("my-host", "tde snapshot --json");
+        let (program, args) = ssh_argv("my-host", "tde snapshot --json", None);
         assert_eq!(program, "ssh");
         assert_eq!(
             args,
@@ -259,9 +310,119 @@ mod tests {
     }
 
     #[test]
+    fn with_a_directory_ssh_keeps_one_connection_per_host() {
+        let dir = Path::new("/state/ssh");
+        let (_, args) = ssh_argv("my-host", "tde snapshot --json", Some(dir));
+        assert_eq!(
+            args,
+            [
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=2",
+                "-o",
+                "ControlMaster=auto",
+                "-o",
+                "ControlPersist=60",
+                "-o",
+                "ControlPath=/state/ssh/%C",
+                "--",
+                "my-host",
+                "tde snapshot --json"
+            ],
+            "the options come before `--`, the host and command after it"
+        );
+        // Without one, nothing about connections is asked of ssh.
+        let (_, plain) = ssh_argv("my-host", "x", None);
+        assert!(!plain.iter().any(|a| a.contains("Control")), "{plain:?}");
+    }
+
+    #[test]
+    fn a_fetch_over_a_directory_runs_the_same_commands_over_the_kept_connection() {
+        let dir = Path::new("/state/ssh");
+        let key = |remote: &str| {
+            let (p, a) = ssh_argv("my-host", remote, Some(dir));
+            std::iter::once(p).chain(a).collect::<Vec<_>>().join(" ")
+        };
+        let runner =
+            FixtureRunner::default().with(&key("tde snapshot --json"), CommandOutput::ok(SNAP));
+        let got = fetch(&runner, "my-host", Profile::Personal, Some(dir));
+        assert!(matches!(got, Fetched::Up { via: Via::Tde, .. }), "{got:?}");
+    }
+
+    #[cfg(unix)]
+    mod reuse {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+        use super::*;
+
+        fn scratch(name: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!("tde-reuse-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&dir)
+                .expect("scratch");
+            dir
+        }
+
+        #[test]
+        fn the_directory_is_made_private_and_reused() {
+            let state = scratch("make");
+            let dir = reuse_dir(&state).expect("a directory");
+            assert_eq!(dir, state.join("ssh"));
+            let mode = std::fs::metadata(&dir).expect("made").permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+            assert_eq!(reuse_dir(&state), Some(dir), "found again, not an error");
+            let _ = std::fs::remove_dir_all(&state);
+        }
+
+        #[test]
+        fn a_directory_others_can_reach_or_that_is_a_link_is_not_trusted() {
+            let state = scratch("open");
+            std::fs::DirBuilder::new()
+                .mode(0o755)
+                .create(state.join("ssh"))
+                .expect("open dir");
+            std::fs::set_permissions(state.join("ssh"), std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+            assert_eq!(reuse_dir(&state), None, "group and world may reach it");
+            std::fs::remove_dir(state.join("ssh")).expect("rm");
+            let elsewhere = scratch("elsewhere");
+            std::os::unix::fs::symlink(&elsewhere, state.join("ssh")).expect("link");
+            assert_eq!(reuse_dir(&state), None, "a link to somewhere else");
+            let _ = std::fs::remove_dir_all(&state);
+            let _ = std::fs::remove_dir_all(&elsewhere);
+        }
+
+        #[test]
+        fn a_path_ssh_would_misread_or_that_leaves_no_room_for_a_socket_gets_none() {
+            let state = scratch("odd");
+            for odd in ["with space", "with%percent"] {
+                let under = state.join(odd);
+                std::fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&under)
+                    .expect("odd");
+                assert_eq!(reuse_dir(&under), None, "{odd}");
+            }
+            let long = state.join("x".repeat(80));
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&long)
+                .expect("long");
+            assert_eq!(reuse_dir(&long), None, "too long for a socket's name");
+            // No state directory at all: nothing to put it in.
+            assert_eq!(reuse_dir(&state.join("missing")), None);
+            let _ = std::fs::remove_dir_all(&state);
+        }
+    }
+
+    #[test]
     fn a_host_with_tde_gives_its_snapshot() {
         let runner = FixtureRunner::default().with(&snapshot_key(), CommandOutput::ok(SNAP));
-        let Fetched::Up { snapshot, via } = fetch(&runner, "my-host", Profile::Personal) else {
+        let Fetched::Up { snapshot, via } = fetch(&runner, "my-host", Profile::Personal, None)
+        else {
             panic!("host should be up");
         };
         assert_eq!(via, Via::Tde);
@@ -274,6 +435,7 @@ mod tests {
             &Broken(io::ErrorKind::TimedOut),
             "my-host",
             Profile::Personal,
+            None,
         );
         assert_eq!(down, Fetched::Down("no answer in 2 s".to_owned()));
     }
@@ -284,7 +446,7 @@ mod tests {
         out.stderr = "ssh: connect to host my-host port 22: Connection refused\n".to_owned();
         let runner = FixtureRunner::default().with(&snapshot_key(), out);
         assert_eq!(
-            fetch(&runner, "my-host", Profile::Personal),
+            fetch(&runner, "my-host", Profile::Personal, None),
             Fetched::Down("ssh: connect to host my-host port 22: Connection refused".to_owned())
         );
     }
@@ -294,7 +456,7 @@ mod tests {
         let mut out = CommandOutput::failed(255, "");
         out.stderr = "denied\u{1b}[2J\n".to_owned();
         let runner = FixtureRunner::default().with(&snapshot_key(), out);
-        let Fetched::Down(why) = fetch(&runner, "my-host", Profile::Personal) else {
+        let Fetched::Down(why) = fetch(&runner, "my-host", Profile::Personal, None) else {
             panic!("host should be down");
         };
         assert!(!why.contains('\u{1b}'), "{why:?}");
@@ -305,7 +467,7 @@ mod tests {
         let newer = r#"{"version":2,"items":[],"extra":true}"#;
         let runner = FixtureRunner::default().with(&snapshot_key(), CommandOutput::ok(newer));
         assert_eq!(
-            fetch(&runner, "my-host", Profile::Personal),
+            fetch(&runner, "my-host", Profile::Personal, None),
             Fetched::Down("tde-proto version 2 on the host, 1 here".to_owned())
         );
     }
@@ -316,7 +478,7 @@ mod tests {
             let runner = FixtureRunner::default().with(&snapshot_key(), CommandOutput::ok(text));
             assert!(
                 matches!(
-                    fetch(&runner, "my-host", Profile::Personal),
+                    fetch(&runner, "my-host", Profile::Personal, None),
                     Fetched::Down(_)
                 ),
                 "{text:?}"
@@ -332,7 +494,7 @@ mod tests {
                 CommandOutput::failed(127, "tde: not found"),
             )
             .with(&tmux_key(), CommandOutput::ok("1:work\n0:a:b\n"));
-        let Fetched::Up { snapshot, via } = fetch(&runner, "my-host", Profile::Work) else {
+        let Fetched::Up { snapshot, via } = fetch(&runner, "my-host", Profile::Work, None) else {
             panic!("host should be up");
         };
         assert_eq!(via, Via::Tmux);
@@ -357,7 +519,8 @@ mod tests {
                 &tmux_key(),
                 CommandOutput::failed(1, "no server running on /tmp/tmux-1000/default"),
             );
-        let Fetched::Up { snapshot, .. } = fetch(&runner, "my-host", Profile::Personal) else {
+        let Fetched::Up { snapshot, .. } = fetch(&runner, "my-host", Profile::Personal, None)
+        else {
             panic!("host should be up");
         };
         assert_eq!(snapshot.items.len(), 1);
@@ -369,7 +532,7 @@ mod tests {
             .with(&snapshot_key(), CommandOutput::failed(127, ""))
             .with(&tmux_key(), CommandOutput::failed(127, ""));
         assert_eq!(
-            fetch(&runner, "my-host", Profile::Personal),
+            fetch(&runner, "my-host", Profile::Personal, None),
             Fetched::Down("neither tde nor tmux is on the host".to_owned())
         );
     }
@@ -379,7 +542,8 @@ mod tests {
         let runner = FixtureRunner::default()
             .with(&snapshot_key(), CommandOutput::failed(127, ""))
             .with(&tmux_key(), CommandOutput::ok("0:\nno colon\n0:ok\n"));
-        let Fetched::Up { snapshot, .. } = fetch(&runner, "my-host", Profile::Personal) else {
+        let Fetched::Up { snapshot, .. } = fetch(&runner, "my-host", Profile::Personal, None)
+        else {
             panic!("host should be up");
         };
         assert_eq!(snapshot.items.len(), 2);
