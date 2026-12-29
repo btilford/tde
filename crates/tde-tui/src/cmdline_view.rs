@@ -641,6 +641,39 @@ mod tests {
     }
 
     #[test]
+    fn mode_completion_says_what_each_mode_lists() {
+        let got = draw(":mode ", 120).join("\n");
+        for (mode, says) in [
+            ("sessions", "one row per session"),
+            ("agents", "one row per agent, and saved conversations"),
+            ("history", "every saved conversation"),
+            ("all", "everything but the agent rows"),
+        ] {
+            let row = got
+                .lines()
+                .find(|l| l.trim_start().starts_with(mode))
+                .unwrap_or_else(|| panic!("no {mode} row in\n{got}"));
+            assert!(row.contains(says), "{row:?}");
+        }
+        assert!(!got.contains("show "), "no `show … rows` left:\n{got}");
+    }
+
+    #[test]
+    fn the_portal_draws_the_same_completion_rows_as_the_standalone_line() {
+        // One drawing for both: the portal's rows are the standalone line's, less
+        // its input and the rule under the rows (the portal has its own mode line).
+        let look = Look::new(Theme::default(), IconSet::Unicode);
+        for w in [120, 80, 50] {
+            let line = ":send @agents:blocked \"yes\"";
+            let (e, c) = (LineEdit::with(line), complete(line, &ctx()));
+            let said = Said::default();
+            let (all, _) = lines(&e, &c, &said, &look, w, 1000);
+            let above = above(&e, &c, &said, &look, w, 1000);
+            assert_eq!(above.as_slice(), &all[..all.len() - 2], "{w}");
+        }
+    }
+
+    #[test]
     fn nothing_to_show_is_the_input_line_alone() {
         let look = Look::new(Theme::default(), IconSet::Unicode);
         let e = LineEdit::with(":keys");

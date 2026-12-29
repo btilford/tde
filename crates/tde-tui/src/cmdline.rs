@@ -463,12 +463,7 @@ impl Ctx {
             surface,
             modes: crate::mode::Mode::ALL
                 .iter()
-                .map(|m| {
-                    (
-                        m.label().to_ascii_lowercase(),
-                        format!("show {} rows", m.label().to_ascii_lowercase()),
-                    )
-                })
+                .map(|m| (m.label().to_ascii_lowercase(), m.about().to_owned()))
                 .collect(),
             lenses: Vec::new(),
             actions: Vec::new(),
