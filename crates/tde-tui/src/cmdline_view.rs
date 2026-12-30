@@ -64,15 +64,22 @@ fn question(r: &TargetRow) -> String {
     }
 }
 
+/// The columns a target row's lead takes before its name: the state glyph and the
+/// space after it. A group word (`@agents:blocked`) is padded to the name column
+/// plus these, so the words and the rows after them share one meta column.
+const LEAD: usize = 2;
+
 /// The width of the name column for rows `w` wide: the longest target name among
-/// `cands`, never under the usual 12 (16 when wide) and never over 28 (16 when
-/// narrow), so one long name does not push the rest out of line.
+/// `cands` (or the longest group word, less the lead it has no glyph for), never
+/// under the usual 12 (16 when wide) and never over 28 (16 when narrow), so one
+/// long name does not push the rest out of line.
 fn name_width(cands: &[Cand], w: usize) -> usize {
     let (least, most) = if w > 60 { (16, 28) } else { (12, 16) };
     let longest = cands
         .iter()
         .filter_map(|c| match c {
             Cand::Target(r) => Some(r.name().chars().count()),
+            Cand::Word { text, .. } => Some((text.chars().count() + 1).saturating_sub(LEAD + 1)),
             _ => None,
         })
         .max()
@@ -113,12 +120,21 @@ fn target_row(r: &TargetRow, look: &Look, w: usize, now: i64, name_w: usize) -> 
         ));
     }
     left.push(Span::raw(asks));
-    let right = r
+    let age = r
         .since
         .filter(|_| w > 40)
-        .map(|at| vec![Span::styled(format!("  {}", age(now, at)), look.muted())])
-        .unwrap_or_default();
-    spread(left, right, w)
+        .map(|at| Span::styled(format!("  {}", age(now, at)), look.muted()));
+    // The age sits next to what the row asks while there is room for both, so the
+    // eye does not cross the row; else it keeps the right edge and the question
+    // gives way.
+    match age {
+        Some(a) if width(&left) + width(std::slice::from_ref(&a)) <= w => {
+            left.push(a);
+            spread(left, Vec::new(), w)
+        }
+        Some(a) => spread(left, vec![a], w),
+        None => spread(left, Vec::new(), w),
+    }
 }
 
 /// One completion row, `selected` when `Tab` put it in the line.
@@ -146,7 +162,7 @@ fn cand_row(
         }
         Cand::Word { text, about } => spread(
             vec![
-                Span::styled(pad(text, 17), look.accent()),
+                Span::styled(pad(text, name_w + LEAD + 1), look.accent()),
                 Span::styled(about.clone(), look.muted()),
             ],
             Vec::new(),
@@ -671,6 +687,93 @@ mod tests {
             let above = above(&e, &c, &said, &look, w, 1000);
             assert_eq!(above.as_slice(), &all[..all.len() - 2], "{w}");
         }
+    }
+
+    #[test]
+    fn the_age_sits_next_to_the_question_until_there_is_no_room_for_both() {
+        let got = draw(":send @agents:blocked \"yes\"", 120);
+        assert!(got[2].contains("rm -rf dist/  2m"), "{:?}", got[2]);
+        // A long question fills the row: the age keeps the right edge instead.
+        let mut c = ctx();
+        c.scope.rows = vec![row("api", &format!("approval: Bash: {}", "x".repeat(80)))];
+        let look = Look::new(Theme::default(), IconSet::Unicode);
+        let line = ":send @agents:blocked \"yes\"";
+        let (all, _) = lines(
+            &LineEdit::with(line),
+            &complete(line, &c),
+            &Said::default(),
+            &look,
+            70,
+            1000,
+        );
+        let all: Vec<String> = all.iter().map(|l| text(l)).collect();
+        let target = all.iter().find(|l| l.contains("claude")).expect("the row");
+        assert!(target.contains('…'), "{target:?}");
+        assert!(target.trim_end().ends_with("2m"), "{target:?}");
+    }
+
+    #[test]
+    fn group_words_and_target_rows_share_one_meta_column() {
+        let got = draw(":send @a", 120);
+        let word = got
+            .iter()
+            .find(|l| l.contains("@agents"))
+            .unwrap_or_else(|| panic!("{got:#?}"));
+        let target = got.iter().find(|l| l.contains("claude")).expect("a row");
+        let start = |l: &str, at: &str| l.find(at).map(|b| l[..b].chars().count());
+        // The word's description starts where the target's program does.
+        let about = word
+            .split_once("@agents:blocked")
+            .map(|(_, rest)| rest.trim_start())
+            .expect("words");
+        let first = about.split_whitespace().next().expect("an about");
+        assert_eq!(
+            start(word, &format!(" {first}")).map(|c| c + 1),
+            start(target, "claude"),
+            "{got:#?}"
+        );
+    }
+
+    #[test]
+    fn a_send_to_a_working_agent_says_the_guard_checks_it_is_still_not_blocked() {
+        let mut working = row("web", "");
+        working.guard = None;
+        working.state = Some(State::Working);
+        working.message = None;
+        let mut c = ctx();
+        c.scope.rows = vec![working.clone()];
+        let line = ":send @web \"go on\"";
+        let comp = complete(line, &c);
+        let said = comp.preview.as_deref().unwrap_or_default();
+        assert!(
+            said.contains("sends it after the send guard checks it is still not blocked"),
+            "{said:?}"
+        );
+        assert!(
+            comp.preview_short
+                .as_deref()
+                .is_some_and(|s| s.contains("rechecks it")),
+            "{:?}",
+            comp.preview_short
+        );
+        // A mix of blocked and working agents says what it can: unchanged.
+        c.scope.rows = vec![working, row("api", "approval: Bash: ls")];
+        let comp = complete(":send @web @api \"go on\"", &c);
+        let said = comp.preview.as_deref().unwrap_or_default();
+        assert!(said.contains("checks it is unchanged"), "{said:?}");
+        // A pane that runs no agent is sent to as typed: no guard to mention.
+        let mut c = ctx();
+        c.scope.rows = vec![TargetRow::pane(
+            ItemId::new("pane:host-a:%1"),
+            "logs",
+            "host-a",
+        )];
+        let comp = complete(":send @logs hi", &c);
+        let said = comp.preview.as_deref().unwrap_or_default();
+        assert!(
+            said.ends_with("⏎ sends it") && comp.preview_short.is_none(),
+            "{said:?}"
+        );
     }
 
     #[test]

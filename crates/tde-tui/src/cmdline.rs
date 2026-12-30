@@ -548,18 +548,38 @@ fn whom(rows: &[TargetRow]) -> String {
     }
 }
 
+/// What the send guard checks again right before a send to `rows`, said as the end
+/// of the preview's sentence: `still blocked` for blocked agents, `still not
+/// blocked` for the others (a working or idle agent), `unchanged` for a mix.
+/// `None` when no row runs an agent: it is sent to as typed.
+fn rechecked(rows: &[TargetRow]) -> Option<&'static str> {
+    let blocked = rows.iter().filter(|r| r.guard.is_some()).count();
+    let free = rows
+        .iter()
+        .filter(|r| r.guard.is_none() && r.agent_id.is_some())
+        .count();
+    match (blocked, free) {
+        (0, 0) => None,
+        (_, 0) => Some("still blocked"),
+        (0, _) => Some("still not blocked"),
+        _ => Some("unchanged"),
+    }
+}
+
 /// What `⏎` does for a line that names its targets.
 fn preview(verb: &Verb, rows: &[TargetRow], text: &str) -> Option<String> {
-    let guarded = rows.iter().any(|r| r.guard.is_some());
+    let recheck = rechecked(rows);
     Some(match verb.name {
         "send" if text.is_empty() => return None,
-        "send" if guarded && rows.len() > 1 => format!(
-            "send \"{text}\" to {}? ⏎ sends to each after the send guard checks it is still blocked",
-            whom(rows)
+        "send" if recheck.is_some() && rows.len() > 1 => format!(
+            "send \"{text}\" to {}? ⏎ sends to each after the send guard checks it is {}",
+            whom(rows),
+            recheck.unwrap_or_default()
         ),
-        "send" if guarded => format!(
-            "send \"{text}\" to {}? ⏎ sends it after the send guard checks it is still blocked",
-            whom(rows)
+        "send" if recheck.is_some() => format!(
+            "send \"{text}\" to {}? ⏎ sends it after the send guard checks it is {}",
+            whom(rows),
+            recheck.unwrap_or_default()
         ),
         "send" => format!("send \"{text}\" to {}? ⏎ sends it", whom(rows)),
         "kill" => format!("kill {}? ⏎ kills, and cannot be undone", whom(rows)),
@@ -574,8 +594,7 @@ fn preview(verb: &Verb, rows: &[TargetRow], text: &str) -> Option<String> {
 /// [`preview`] in fewer words, where it has a long sentence to shorten: the send
 /// guard's.
 fn preview_short(verb: &Verb, rows: &[TargetRow], text: &str) -> Option<String> {
-    let guarded = rows.iter().any(|r| r.guard.is_some());
-    (verb.name == "send" && guarded && !text.is_empty()).then(|| {
+    (verb.name == "send" && rechecked(rows).is_some() && !text.is_empty()).then(|| {
         let again = if rows.len() > 1 { "each" } else { "it" };
         format!(
             "send \"{text}\" to {}? ⏎ sends · rechecks {again}",
