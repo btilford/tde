@@ -65,6 +65,18 @@ impl Mode {
         }
     }
 
+    /// What the mode lists, said for `:mode` completion.
+    pub const fn about(self) -> &'static str {
+        match self {
+            Self::All => "everything but the agent rows",
+            Self::Sessions => "one row per session",
+            Self::Agents => "one row per agent, and saved conversations",
+            Self::Projects => "your projects",
+            Self::Bookmarks => "your bookmarked items",
+            Self::History => "every saved conversation",
+        }
+    }
+
     /// The entity kind whose glyph labels the tab when full words do not fit (review
     /// finding 10: icons plus counts, not abbreviations). `None` for All, which keeps
     /// its word.
