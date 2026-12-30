@@ -302,6 +302,10 @@ it is sent to only while it is as it was when the line was typed:
 - one that was not blocked (working, idle) must still not be blocked, so a line
   typed to a working agent never answers a permission prompt that came up since.
 
+The preview under the completion says which check each send gets: `still blocked`,
+`still not blocked`, or `unchanged` for a mix of both. A pane that runs no agent has
+no check, and the preview says nothing of one.
+
 A target that fails the check is skipped, nothing is sent to it, and the result line
 names it and why:
 
