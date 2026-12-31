@@ -202,6 +202,90 @@ fn the_guard_reads_each_target_right_before_its_own_send() {
     );
 }
 
+/// A read that answers `read` after `delay`.
+fn slow(delay: std::time::Duration, answer: Read) -> BlockedOn {
+    Arc::new(move |_: &ItemId| {
+        std::thread::sleep(delay);
+        answer.clone()
+    })
+}
+
+#[test]
+fn a_read_that_hangs_skips_its_target_as_late_and_the_line_goes_on() {
+    use std::time::{Duration, Instant};
+    let rows = [
+        agent("api", State::Blocked, "approval: Bash", 100),
+        agent("web", State::Blocked, "approval: Bash", 100),
+        agent("docs", State::Blocked, "approval: Bash", 100),
+    ];
+    // Only `web` is slow: its read takes far longer than a read may.
+    let read: BlockedOn = Arc::new(|a: &ItemId| {
+        if a.as_str().ends_with("web") {
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        blocked("approval: Bash", 100)
+    });
+    let mut mux = RecordingMux::default();
+    let t = Instant::now();
+    let sent = send_each_within(
+        rows.iter().map(|r| (&r.target, r.expect())),
+        "yes",
+        Some(&read),
+        &mut mux,
+        Duration::from_millis(80),
+        Duration::from_secs(10),
+    );
+    assert!(
+        t.elapsed() < Duration::from_millis(400),
+        "{:?}",
+        t.elapsed()
+    );
+    assert_eq!(mux.calls, ["send api yes", "send docs yes"]);
+    assert_eq!(
+        sent.skipped,
+        [("web".to_owned(), "it did not read in time".to_owned())]
+    );
+}
+
+#[test]
+fn the_reads_of_one_line_share_a_budget() {
+    use std::time::{Duration, Instant};
+    // Five agents, each read takes 100 ms and may take 1 s alone: but the line's
+    // reads together have 250 ms, so the first are sent to and the rest are late.
+    let rows: Vec<TargetRow> = (0..5)
+        .map(|i| agent(&format!("a{i}"), State::Blocked, "approval: Bash", 100))
+        .collect();
+    let read = slow(Duration::from_millis(100), blocked("approval: Bash", 100));
+    let mut mux = RecordingMux::default();
+    let t = Instant::now();
+    let sent = send_each_within(
+        rows.iter().map(|r| (&r.target, r.expect())),
+        "yes",
+        Some(&read),
+        &mut mux,
+        Duration::from_secs(1),
+        Duration::from_millis(250),
+    );
+    assert!(
+        t.elapsed() < Duration::from_millis(450),
+        "{:?}",
+        t.elapsed()
+    );
+    assert!(
+        !sent.sent.is_empty() && sent.sent.len() < 5,
+        "{:?}",
+        sent.sent
+    );
+    assert_eq!(sent.sent.len() + sent.skipped.len(), 5);
+    assert!(
+        sent.skipped
+            .iter()
+            .all(|(_, why)| why == "it did not read in time"),
+        "{:?}",
+        sent.skipped
+    );
+}
+
 fn scope() -> Scope {
     Scope {
         rows: vec![

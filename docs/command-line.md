@@ -306,6 +306,11 @@ The preview under the completion says which check each send gets: `still blocked
 `still not blocked`, or `unchanged` for a mix of both. A pane that runs no agent has
 no check, and the preview says nothing of one.
 
+A read that does not come back is a late read, as it is for a card: it waits at most
+two seconds for one agent, and ten for the whole line, so a slow or hung status log
+cannot hold the portal. The target is skipped (`it did not read in time`) and the
+line goes on to the next.
+
 A target that fails the check is skipped, nothing is sent to it, and the result line
 names it and why:
 

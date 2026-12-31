@@ -19,6 +19,7 @@
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use tde_core::cmdline::{self as table, GROUP_SPECS};
 pub use tde_core::cmdline::{Arg, Line, ParseError, Surface, TargetSpec, VERBS, Verb, parse};
@@ -281,22 +282,59 @@ fn skip_reason(v: &Verdict) -> String {
     }
 }
 
+/// How long the whole of one `:send` waits on its reads: once it is spent, each
+/// agent not yet read is skipped as late. Each read alone waits at most
+/// [`RECHECK`](crate::card::RECHECK), as a card's does.
+pub const SEND_READS: Duration = Duration::from_secs(10);
+
+/// Read `agent` through `read` on a worker, and wait at most `wait` for it. `None`
+/// when it is late: the worker is left to finish and its answer is dropped.
+fn read_within(read: &BlockedOn, agent: &ItemId, wait: Duration) -> Option<crate::card::Read> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (read, agent) = (std::sync::Arc::clone(read), agent.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(read(&agent));
+    });
+    rx.recv_timeout(wait).ok()
+}
+
 /// Send `text` then Enter to each target, in order. Right before each send, every
 /// agent target is read again through `read`: one that was blocked is sent to only
 /// while it is still blocked on the same message, since the same time, and one that
 /// was not only while it is still not blocked. A row that fails the check is
 /// skipped, and nothing is sent to it. Without `read`, no agent target is sent to.
+///
+/// A read that does not come back in time (a slow or hung status log) is a late
+/// read, and the target is skipped like a card's: the line is never held longer than
+/// [`SEND_READS`] by its reads, and no one read longer than a card's.
 pub fn send_each<'a>(
     rows: impl IntoIterator<Item = (&'a Target, Option<Expect>)>,
     text: &str,
     read: Option<&BlockedOn>,
     mux: &mut dyn MuxActions,
 ) -> Sent {
+    send_each_within(rows, text, read, mux, crate::card::RECHECK, SEND_READS)
+}
+
+/// [`send_each`] with its own deadlines: `each` for one read, `all` for every read
+/// of the line together.
+fn send_each_within<'a>(
+    rows: impl IntoIterator<Item = (&'a Target, Option<Expect>)>,
+    text: &str,
+    read: Option<&BlockedOn>,
+    mux: &mut dyn MuxActions,
+    each: Duration,
+    all: Duration,
+) -> Sent {
+    let started = Instant::now();
     let mut out = Sent::default();
     for (target, expect) in rows {
         if let Some(x) = expect {
             let v = match read {
-                Some(read) => x.verdict(read(x.agent())),
+                Some(read) => {
+                    let wait = each.min(all.saturating_sub(started.elapsed()));
+                    read_within(read, x.agent(), wait).map_or(Verdict::Late, |r| x.verdict(r))
+                }
                 None => Verdict::Failed("its state cannot be read again".to_owned()),
             };
             if v != Verdict::Same {
