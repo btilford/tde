@@ -574,15 +574,57 @@ fn colon_e_completes_paths_with_tab_directories_going_on() {
 fn colon_e_completion_splits_multibyte_input_on_char_boundaries() {
     let ctx = edit_ctx();
     let h = History::in_memory(&[]);
-    // A no-break space (two bytes) and an ideographic space (three) end a word.
+    // A no-break space (two bytes) and an ideographic space (three) are part of the
+    // path being typed: nothing is named so, and nothing panics.
     for sp in ['\u{a0}', '\u{3000}'] {
         let mut e = LineEdit::with(&format!("e notes{sp}sr"));
         e.key(Key::Tab, &h, &ctx);
-        assert_eq!(e.text(), format!("e notes{sp}src/"));
+        assert_eq!(e.text(), format!("e notes{sp}sr"));
     }
     // A multibyte name being typed lists nothing and does not panic.
     let c = complete("e données/é", &ctx);
     assert!(c.cands.is_empty() && c.problem.is_none(), "{c:?}");
+}
+
+#[test]
+fn colon_e_completes_names_with_spaces_quotes_and_no_break_spaces() {
+    let dir = scratch("e-spaces");
+    // Its own repository, so the workspace's `.gitignore` (which hides `target/`) does
+    // not apply.
+    std::fs::create_dir_all(dir.join(".git")).expect("a repository");
+    for f in [
+        "my notes.md",
+        "my\u{a0}plan.md",
+        "it's.md",
+        "my dir/inner.rs",
+    ] {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().expect("a parent")).expect("its directory");
+        std::fs::write(&p, "").expect("a file");
+    }
+    let mut ctx = Ctx::new(Surface::Portal, 1000);
+    ctx.edit = Some(EditRow {
+        name: "api".to_owned(),
+        dir: Some(dir.clone()),
+    });
+    let h = History::in_memory(&[]);
+    for (typed, want) in [
+        // The whole rest is the path, so a space does not start a new word.
+        ("e my no", "e my notes.md"),
+        // A quote opened is not part of the name, and stays in the line.
+        ("e \"my no", "e \"my notes.md"),
+        ("e 'my no", "e 'my notes.md"),
+        // A no-break space is part of a name too.
+        ("e my\u{a0}pl", "e my\u{a0}plan.md"),
+        // A directory with a space in it goes on.
+        ("e my dir/in", "e my dir/inner.rs"),
+        ("e it's", "e it's.md"),
+    ] {
+        let mut e = LineEdit::with(typed);
+        e.key(Key::Tab, &h, &ctx);
+        assert_eq!(e.text(), want, "{typed}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -623,4 +665,34 @@ fn while_the_targets_load_the_line_spins_where_they_go_and_fills_in_after() {
     assert_ne!(comp.count.as_deref(), Some("sessions ⠹"));
     assert!(comp.problem.is_none());
     assert!(!comp.cands.is_empty());
+}
+
+#[test]
+fn lines_saved_at_the_same_time_are_all_kept() {
+    let dir = scratch("history-race");
+    let path = dir.join(HISTORY_FILE);
+    let workers: Vec<_> = (0..8)
+        .map(|w| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                // Each opens the history before any saves, as separate tde processes do.
+                let mut h = History::load(&path);
+                for i in 0..10 {
+                    h.push(&format!(":send @api w{w}-{i}")).expect("saved");
+                }
+            })
+        })
+        .collect();
+    for w in workers {
+        w.join().expect("worker");
+    }
+    let kept = History::load(&path);
+    for w in 0..8 {
+        for i in 0..10 {
+            let line = format!(":send @api w{w}-{i}");
+            assert!(kept.lines().contains(&line), "{line} was lost");
+        }
+    }
+    assert_eq!(kept.lines().len(), 80);
+    let _ = std::fs::remove_dir_all(&dir);
 }

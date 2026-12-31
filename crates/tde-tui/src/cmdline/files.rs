@@ -94,11 +94,14 @@ fn anchor(typed: &str) -> (Anchor, &str) {
         };
         return (a, "");
     }
+    // Slashes after the anchor change nothing: `%//x` is `%/x`, not `/x` (a joined
+    // absolute path would replace the row's directory), so opening and completing
+    // name the same file.
     if let Some(rest) = typed.strip_prefix("%/") {
-        return (Anchor::Row, rest);
+        return (Anchor::Row, rest.trim_start_matches('/'));
     }
     if let Some(rest) = typed.strip_prefix("~/") {
-        return (Anchor::Home, rest);
+        return (Anchor::Home, rest.trim_start_matches('/'));
     }
     if typed.starts_with('/') || Path::new(typed).is_absolute() {
         return (Anchor::Root, typed);

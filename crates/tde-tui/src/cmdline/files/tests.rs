@@ -52,6 +52,11 @@ fn a_path_resolves_against_the_rows_directory_home_or_root() {
     // `%` and `~` are only special as the whole first part.
     assert_eq!(r("%x"), dir.join("%x"));
     assert_eq!(r("~x"), dir.join("~x"));
+    // Extra slashes after the anchor change nothing: they do not make the path
+    // absolute (a joined `/x` would replace the row's directory).
+    assert_eq!(r("%//x"), dir.join("x"));
+    assert_eq!(r("%///a/b"), dir.join("a/b"));
+    assert_eq!(r("~//x"), home.join("x"));
     assert!(resolve("~/x", dir, None).is_err(), "~ with no $HOME");
     assert_eq!(resolve("x", dir, None).expect("no ~ needed"), dir.join("x"));
 }
@@ -405,4 +410,17 @@ fn info_exclude_is_found_through_a_linked_worktrees_or_submodules_git_file() {
     let l = complete("", &root, None, Files::Disk, &Listings::default());
     assert_eq!(texts(&l), ["mods/", "b.md"]);
     let _ = fs::remove_dir_all(&common);
+}
+
+#[test]
+fn a_path_opens_what_completion_lists_after_extra_slashes() {
+    let root = tree("slashes", &["src/main.rs", "home/notes.md"]);
+    let home = root.join("home");
+    let row = root.clone();
+    for (typed, listed) in [("%//src/m", "%//src/main.rs"), ("~//n", "~//notes.md")] {
+        let l = complete(typed, &row, Some(&home), Files::Disk, &Listings::default());
+        assert_eq!(texts(&l), [listed], "{typed}");
+        let opened = resolve(listed, &row, Some(&home)).expect("resolves");
+        assert!(opened.is_file(), "{listed} opens {}", opened.display());
+    }
 }

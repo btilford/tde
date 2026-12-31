@@ -427,34 +427,54 @@ impl History {
         }
         let line = format!(":{body}");
         let line = line.as_str();
-        if let Some(p) = &self.path {
-            let now = Self::load(p);
-            self.unreadable = now.unreadable;
-            if !now.unreadable {
-                self.lines = now.lines;
-            }
-        }
-        if self.lines.last().map(String::as_str) != Some(line) {
-            self.lines.push(line.to_owned());
-        }
-        let over = self.lines.len().saturating_sub(HISTORY_CAP);
-        self.lines.drain(..over);
-        let Some(path) = &self.path else {
+        let Some(path) = self.path.clone() else {
+            self.add(line);
             return Ok(());
         };
+        let saved = self.save(&path, line);
+        if saved.is_err() && self.lines.last().map(String::as_str) != Some(line) {
+            self.add(line);
+        }
+        saved
+    }
+
+    /// Merge `line` into the file in `path`, under a lock on a file beside it: one
+    /// save at a time across every tde process, so the read, the merge and the write
+    /// cannot interleave and two lines saved together are both kept.
+    fn save(&mut self, path: &Path, line: &str) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path.with_extension("lock"))?;
+        lock.lock()?;
+        let now = Self::load(path);
+        self.unreadable = now.unreadable;
+        if !now.unreadable {
+            self.lines = now.lines;
+        }
+        self.add(line);
         if self.unreadable {
             return Err(io::Error::other(
                 "the history file does not read, so it is left as it is",
             ));
-        }
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
         let mut text = self.lines.join("\n");
         text.push('\n');
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, path)
+    }
+
+    /// `line` as the newest, once in a row, within the cap.
+    fn add(&mut self, line: &str) {
+        if self.lines.last().map(String::as_str) != Some(line) {
+            self.lines.push(line.to_owned());
+        }
+        let over = self.lines.len().saturating_sub(HISTORY_CAP);
+        self.lines.drain(..over);
     }
 }
 
@@ -673,6 +693,20 @@ fn after_last_space(text: &str) -> Option<usize> {
         .map(|(i, c)| i + c.len_utf8())
 }
 
+/// Where the path of an `:e` line starts: past the verb and the space after it, and
+/// past a quote opened there. The whole of it is the path being typed, spaces
+/// (and no-break spaces) included: `:e my no` completes `my notes.md`, `:e "my no`
+/// the same, as `Line::path` reads them.
+fn path_from(text: &str) -> usize {
+    let t = text.trim_start();
+    let t = t.strip_prefix(':').unwrap_or(t).trim_start();
+    let tail = t
+        .find(char::is_whitespace)
+        .map_or("", |i| t[i..].trim_start());
+    let from = text.len() - tail.len();
+    from + usize::from(tail.starts_with(['"', '\'']))
+}
+
 /// What to show over `text`, the line typed (with or without its `:`).
 pub fn complete(text: &str, ctx: &Ctx) -> Completion {
     let lead = text.len() - text.trim_start().len();
@@ -747,7 +781,10 @@ pub fn complete(text: &str, ctx: &Ctx) -> Completion {
                 .collect(),
         )),
         a if a.takes_targets() => targets(&line, word, word_from, ctx),
-        Arg::Path => paths(word, word_from, ctx),
+        Arg::Path => {
+            let from = path_from(text);
+            paths(&text[from..], from, ctx)
+        }
         _ => Completion::default(),
     }
 }
