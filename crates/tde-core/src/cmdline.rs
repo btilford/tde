@@ -452,9 +452,15 @@ pub struct Line {
 
 impl Line {
     /// The path `:e` names: the one word typed, its quotes taken off
-    /// (`:e "my notes.md"`), else the rest as typed (`:e my notes.md`). Empty for
-    /// none.
+    /// (`:e "my notes.md"`), else the rest as typed (`:e my notes.md`). A quote
+    /// opened and not closed (`:e "my notes`, the line completion works on) is not
+    /// part of the name. Empty for none.
     pub fn path(&self) -> String {
+        if let Some(q @ ('"' | '\'')) = self.rest.chars().next()
+            && !self.rest[1..].contains(q)
+        {
+            return self.rest[1..].to_owned();
+        }
         match self.words.as_slice() {
             [one] => one.clone(),
             _ => self.rest.clone(),
@@ -774,6 +780,16 @@ mod tests {
             .expect("reads")
             .expect("line");
         assert_eq!(e.path(), "it's.md");
+        // A quote opened and not closed is the line being typed: not in the name.
+        for (line, want) in [
+            (":e \"my notes", "my notes"),
+            (":e 'my notes", "my notes"),
+            (":e \"my", "my"),
+            (":e my it's.md", "my it's.md"),
+        ] {
+            let e = parse(Surface::Portal, line).expect("reads").expect("line");
+            assert_eq!(e.path(), want, "{line}");
+        }
         assert_eq!(parse(Surface::Portal, ":  ").expect("reads"), None);
         assert_eq!(
             parse(Surface::Portal, ":nope"),

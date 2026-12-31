@@ -220,9 +220,14 @@ the row under the cursor. `:e <path>` opens that file in `$EDITOR` instead:
 | `:e %/Cargo.toml` | the same: `%` is the row's directory |
 | `:e ~/notes.md` | a path under `$HOME` |
 | `:e /path/to/file` | an absolute path |
+| `:e %//x`, `:e ~//x` | the same as `%/x` and `~/x`: slashes after `%` or `~` change nothing |
 | `:e "my notes.md"`, `:e my notes.md` | a name with a space, quoted or not |
 
 - With several rows marked, `:e` uses the row under the cursor.
+- A path is not confined to the row's directory: an absolute path, `~/…` and `..`
+  open what the editor could open. Only completion is careful (symlinks, below).
+- A quote opened and not closed is not part of the name: `:e "my notes` opens
+  `my notes`.
 - A row with no directory (a host, an agent with no working directory) says
   `<name> has no directory` and opens nothing.
 - A path that does not exist opens `$EDITOR` on it as a new file, as vim does. tde
@@ -249,7 +254,13 @@ After `:e `, the rows over the line are the entries of the row's directory.
   the repository's root, the repository's `info/exclude` (in a linked worktree or a
   submodule, the one its `.git` file leads to) and your global excludes. Outside a
   git repository nothing is left out, as for git.
-- Dotfiles are hidden until the part being typed starts with `.`.
+- Dotfiles are hidden until the part being typed starts with `.`. Then `.git/` is
+  offered, as git does not ignore it. Only git's own ignore files are read:
+  `.ignore` and `.rgignore` files are not.
+- The whole of what follows `:e` is the path being typed, spaces and no-break
+  spaces included, quoted or not: `:e my no` offers `my notes.md`, and so does
+  `:e "my no`. `Tab` puts the name in the line as it is, so a quote you opened stays
+  open and `:e` reads it as above.
 - `%/`, `~/` and `/` complete the same way, from the row's directory, `$HOME` and
   the root.
 
@@ -285,7 +296,9 @@ The history is one file, `cmd-history` in tde's state directory
 the portal, the nav and `tde cmd`: a line run in one is offered by `↑` in the others.
 Each line is kept with its `:`, and the portal's and the nav's `:` show it without
 one, since their prompt opens with it. It keeps the newest 500 lines; a line typed
-twice in a row is kept once, and what another surface added meanwhile is kept. Under
+twice in a row is kept once, and what another surface added meanwhile is kept, even
+when two surfaces save at the same moment: a save reads, merges and writes under a
+lock (`cmd-history.lock`, beside the file), one at a time. Under
 `--fake` the history is kept in memory and never saved. A history file that does not
 read (not UTF-8, no permission) is never overwritten: the line is kept in memory for
 that run and the save says it did not happen.
